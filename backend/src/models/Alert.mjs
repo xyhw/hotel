@@ -1,0 +1,39 @@
+// src/models/Alert.mjs
+import mongoose from 'mongoose';
+
+const alertSchema = new mongoose.Schema({
+  userId:    { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  hotelId:   { type: String, required: true },
+  hotelName: { type: String, default: '' },
+  // 兼容旧逻辑：type 仍保留，新增 custom 便于扩展
+  type:      { type: String, enum: ['stock_low', 'price_change', 'sold_out', 'weekend_surge', 'custom'], required: true },
+  ruleId:    { type: mongoose.Schema.Types.ObjectId, ref: 'AlertRule', default: null },
+  scrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null, index: true },
+  ruleName:  { type: String, default: '' },
+  title:     { type: String, required: true },
+  detail:    { type: String, default: '' },
+  severity:  { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
+  status:    { type: String, enum: ['pending', 'processing', 'resolved', 'ignored'], default: 'pending', index: true },
+  basis:     { type: mongoose.Schema.Types.Mixed, default: null },
+  actionSuggestion: { type: String, default: '' },
+  actionUrl: { type: String, default: '' },
+  isRead:    { type: Boolean, default: false },
+  handledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  handledNote: { type: String, default: '' },
+  noteTag: { type: String, default: '' },
+  ignoreReason: { type: String, default: '' },
+  isFavorite: { type: Boolean, default: false, index: true },
+  handledAt: { type: Date, default: null },
+  sentAt:    { type: Date, default: Date.now },
+
+  // 推送结果（异步 fire-and-forget 完成后回写）
+  pushStatus: { type: String, enum: ['pending', 'pushed', 'skipped', 'failed'], default: 'pending', index: true },
+  pushSkipped: { type: String, default: '' }, // 跳过原因：no_openid / template_not_configured / no_mapping
+  pushError:   { type: String, default: '' }, // 推送异常信息
+  pushedAt:    { type: Date, default: null },
+}, { timestamps: true });
+
+alertSchema.index({ userId: 1, sentAt: -1 });
+alertSchema.index({ userId: 1, hotelId: 1, ruleId: 1, sentAt: -1 });
+
+export default mongoose.model('Alert', alertSchema);

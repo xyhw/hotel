@@ -1,0 +1,91 @@
+// src/models/ScrapeJob.mjs
+// 采集任务状态追踪：每次触发采集都创建一条记录
+import mongoose from 'mongoose';
+
+const ScrapeJobSchema = new mongoose.Schema({
+  // 关联
+  userId:    { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  hotelId:   { type: String, required: true, index: true },
+  hotelName: { type: String, default: '' },
+
+  // 触发来源：monitor_add=加入监控时立即采集 | manual=用户手动 | scheduler=定时调度 | future7d=未来7天定时任务 | competitor=主采成功后派生的竞争圈采集
+  source: {
+    type: String,
+    enum: ['monitor_add', 'manual', 'scheduler', 'future7d', 'competitor'],
+    required: true,
+    index: true,
+  },
+
+  // 任务类型：main=主采 | competitor=竞争圈补采 | future7d=未来7天价格
+  jobType: {
+    type: String,
+    enum: ['main', 'competitor', 'future7d'],
+    default: 'main',
+    index: true,
+  },
+
+  // 供应商通道：消费者按此分流并发控制（jinjiang/huazhu）
+  providerId: {
+    type: String,
+    default: '',
+    index: true,
+  },
+
+  // 父 job：竞争圈/future7d job 关联的主采 job
+  parentJobId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeJob', default: null },
+
+  // 竞争圈 job 采的竞争酒店 hotelId 列表（一个 job 采 3 家）
+  competitorHotelIds: { type: [String], default: [] },
+
+  // 共享主采时，子任务写回对应订阅用户自己的 ScrapeRecord
+  targetScrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null },
+
+  // 共享主采 job 的订阅用户列表；实际供应商请求只执行一次，再为每个用户持久化结果
+  sharedUserIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+
+  // 优先级：0=普通(scheduler)，1=高(manual/monitor_add)，越大越优先
+  priority: { type: Number, default: 0 },
+
+  // 任务状态
+  status: {
+    type: String,
+    enum: ['queued', 'running', 'success', 'failed'],
+    default: 'queued',
+    index: true,
+  },
+
+  // 时间线
+  queuedAt:   { type: Date, default: Date.now },
+  startedAt:  { type: Date, default: null },
+  finishedAt: { type: Date, default: null },
+
+  // 结果摘要
+  durationMs:    { type: Number, default: null },   // 采集耗时（ms）
+  scrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null },
+
+  // 失败原因
+  errorMessage: { type: String, default: '' },
+  errorCode:    { type: String, default: '' },
+  errorLayer:   { type: String, default: '' },
+  channelUsed:  { type: String, default: '' },
+  channelChain: { type: [String], default: [] },
+  cooldownHit:  { type: Boolean, default: false },
+
+  // 元数据
+  checkIn:  { type: String, default: '' },
+  checkOut: { type: String, default: '' },
+  retryCount: { type: Number, default: 0 },
+}, {
+  timestamps: true,
+});
+
+// 自动清理：保留最近 90 天
+ScrapeJobSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 3600 });
+
+// 常用查询索引
+ScrapeJobSchema.index({ userId: 1, hotelId: 1, queuedAt: -1 });
+ScrapeJobSchema.index({ status: 1, queuedAt: -1 });
+// 消费者拉取索引：按状态+供应商+优先级+入队时间
+ScrapeJobSchema.index({ status: 1, providerId: 1, priority: -1, queuedAt: 1 });
+
+export default mongoose.model('ScrapeJob', ScrapeJobSchema);

@@ -1,0 +1,557 @@
+// src/routes/monitor.mjs - 采集触发与状态查询
+import { Router } from 'express';
+import { authenticate, requirePlan } from '../middleware/auth.mjs';
+import MonitorList from '../models/MonitorList.mjs';
+import ScrapeRecord from '../models/ScrapeRecord.mjs';
+import OperationLog from '../models/OperationLog.mjs';
+import SystemConfig from '../models/SystemConfig.mjs';
+import AiAdviceFeedback from '../models/AiAdviceFeedback.mjs';
+import { triggerScrape } from '../services/scrapeService.mjs';
+import ScrapeJob from '../models/ScrapeJob.mjs';
+import { opLog } from '../middleware/logger.mjs';
+import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
+import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
+import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
+import { buildRangeAdviceCore, buildPointAdviceCore } from '../services/adviceCore.mjs';
+import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap, getUserEntitlements } from '../services/entitlements.mjs';
+import { normalizeProviderContext } from '../services/providerCatalog.mjs';
+import { buildNearbyDisplayItem, buildNearbyDisplayRows, resolveNearbySourceRows } from '../services/nearbyContext.mjs';
+import dayjs from 'dayjs';
+
+const router = Router();
+
+const PLAN_DEFAULTS = Object.fromEntries(DEFAULT_PLAN_DEFINITIONS.map((x) => [x.code, x]));
+
+function sanitizeRoomList(rooms, canSeeStock) {
+  const arr = Array.isArray(rooms) ? rooms : [];
+  return arr.map((r) => {
+    const x = { ...r };
+    if (!canSeeStock) {
+      delete x.stock;
+      if (x.status === '售罄' || x.status === '紧张' || x.status === '偏少') {
+        x.status = '';
+      }
+    }
+    return x;
+  });
+}
+
+function sanitizeRecord(record, canSeeStock) {
+  if (!record || typeof record !== 'object') return record;
+  const x = { ...record };
+  if (Array.isArray(x.rooms)) x.rooms = sanitizeRoomList(x.rooms, canSeeStock);
+  if (Array.isArray(x.futurePrices)) {
+    x.futurePrices = x.futurePrices.map((d) => {
+      const y = { ...d };
+      if (Array.isArray(y.rooms)) y.rooms = sanitizeRoomList(y.rooms, canSeeStock);
+      if (!canSeeStock) {
+        delete y.totalAvailableRooms;
+        delete y.soldOutRate;
+      }
+      return y;
+    });
+  }
+  if (!canSeeStock) {
+    delete x.soldOutRate;
+    delete x.totalAvailableRooms;
+  }
+  return x;
+}
+
+export function buildMonitorStatusItem(hotel = {}, latest = null, today = dayjs().format('YYYY-MM-DD')) {
+  const sparkline = Array.isArray(hotel?.sparkline) ? hotel.sparkline : [];
+  const provider = normalizeProviderContext(hotel);
+  return {
+    hotelId: provider.hotelId,
+    providerId: provider.providerId,
+    providerHotelId: provider.providerHotelId,
+    name: hotel.name,
+    city: hotel.city || '',
+    brand: hotel.brand || '',
+    isActive: hotel.isActive !== false,
+    lastScrape: latest?.scrapedAt || null,
+    lastDate: latest?.date || null,
+    hasToday: latest?.date === today,
+    sparkline,
+  };
+}
+
+export function buildMonitorDetailHotel(hotelId, selected = {}, hotelMeta = {}, monitorItem = null) {
+  const provider = normalizeProviderContext({
+    hotelId,
+    providerId: selected?.providerId || monitorItem?.providerId,
+    providerHotelId: selected?.providerHotelId || monitorItem?.providerHotelId,
+  });
+  return {
+    hotelId: provider.hotelId,
+    providerId: provider.providerId,
+    providerHotelId: provider.providerHotelId,
+    hotelName: selected?.hotelName || monitorItem?.name || '',
+    city: selected?.city || monitorItem?.city || '',
+    brand: selected?.brand || monitorItem?.brand || '',
+    address: selected?.address || monitorItem?.address || '',
+    roomCount: hotelMeta.roomCount ?? monitorItem?.roomCount ?? null,
+    renovationTime: hotelMeta.renovationTime || monitorItem?.renovationTime || '',
+  };
+}
+
+export function buildMonitorNearbyItem(row = {}, selectedScrapedAt = null) {
+  return buildNearbyDisplayItem(row, selectedScrapedAt);
+}
+
+export function resolveMonitorNearbySourceRows(selected = null, monitorItem = null) {
+  return resolveNearbySourceRows(selected, monitorItem);
+}
+// GET /api/monitor/status
+router.get('/status', authenticate, async (req, res, next) => {
+  try {
+    const { status = 'all', includeTrend = '' } = req.query;
+    const query = { userId: req.user._id };
+    if (status === 'active') query.isActive = true;
+    if (status === 'paused') query.isActive = false;
+
+    const hotels = await MonitorList.find(query).lean();
+    const today = dayjs().format('YYYY-MM-DD');
+    const shouldIncludeTrend = ['1', 'true', 'yes', 'y', 'on'].includes(String(includeTrend || '').trim().toLowerCase());
+
+    // 避免 N+1：一次聚合取每个 hotelId 最近一条采集记录
+    const hotelIds = hotels.map(h => h.hotelId);
+    const latestRecords = hotelIds.length
+      ? await ScrapeRecord.aggregate([
+          { $match: { userId: req.user._id, hotelId: { $in: hotelIds } } },
+          { $sort: { scrapedAt: -1 } },
+          {
+            $group: {
+              _id: '$hotelId',
+              scrapedAt: { $first: '$scrapedAt' },
+              date: { $first: '$date' },
+            }
+          }
+        ])
+      : [];
+
+    const latestMap = new Map(latestRecords.map(r => [String(r._id), r]));
+    let sparklineMap = new Map();
+
+    if (shouldIncludeTrend && hotelIds.length) {
+      const since7d = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
+      const sparklineRows = await ScrapeRecord.aggregate([
+        { $match: { userId: req.user._id, hotelId: { $in: hotelIds }, date: { $gte: since7d }, minPrice: { $gt: 0 } } },
+        { $sort: { hotelId: 1, date: -1, scrapedAt: -1 } },
+        {
+          $group: {
+            _id: '$hotelId',
+            prices: { $push: '$minPrice' },
+          }
+        }
+      ]);
+      sparklineMap = new Map(
+        sparklineRows.map((row) => [
+          String(row._id),
+          (Array.isArray(row.prices) ? row.prices : [])
+            .map((value) => Number(value || 0))
+            .filter((value) => Number.isFinite(value) && value > 0)
+            .slice(0, 7)
+            .reverse(),
+        ])
+      );
+    }
+
+    const statuses = hotels.map((h) => {
+      const latest = latestMap.get(String(h.hotelId));
+      return buildMonitorStatusItem({ ...h, sparkline: sparklineMap.get(String(h.hotelId)) || [] }, latest, today);
+    });
+
+    res.json({ statuses });
+  } catch (err) { next(err); }
+});
+
+// POST /api/monitor/refresh - 手动触发采集（专业版+，含次数限制）
+router.post('/refresh',
+  authenticate,
+  requirePlan('pro', 'enterprise', 'api'),
+  opLog('scrape.trigger', (req) => ({ target: req.body.hotelId || 'all', hotelId: req.body.hotelId })),
+  async (req, res, next) => {
+    try {
+      const { hotelId } = req.body;
+      const hotels = hotelId
+        ? await MonitorList.find({ userId: req.user._id, hotelId, isActive: true })
+        : await MonitorList.find({ userId: req.user._id, isActive: true });
+
+      if (hotels.length === 0) return res.status(404).json({ error: '未找到监控酒店' });
+
+      // 专业版限制“立即采集”日次数（enterprise/api 不限）
+      const entitlements = await getUserEntitlements(req.user);
+      const dailyLimit = Number(entitlements?.instantScrapeDailyLimit ?? 0);
+      if (Number.isFinite(dailyLimit) && dailyLimit > 0 && req.user.plan !== 'enterprise' && req.user.plan !== 'api') {
+        const dayStart = dayjs().startOf('day').toDate();
+        const used = await OperationLog.countDocuments({
+          userId: req.user._id,
+          action: 'scrape.trigger',
+          createdAt: { $gte: dayStart },
+          result: 'success',
+        });
+        if (used >= dailyLimit) {
+          return res.status(429).json({ error: `${req.user.plan === 'pro' ? '专业版' : '当前套餐'}今日立即采集次数已用完（${dailyLimit}次）` });
+        }
+      }
+
+      triggerScrape(req.user, hotels, { manual: true }).catch(e => console.error('[scrape]', e.message));
+      res.json({ ok: true, message: `已触发立即采集（${hotels.length} 家），结果将在1-3分钟内更新` });
+    } catch (err) { next(err); }
+  }
+);
+
+// GET /api/monitor/history/:hotelId
+router.get('/history/:hotelId', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId } = req.params;
+    const { days = 7 } = req.query;
+    const since = dayjs().subtract(parseInt(days), 'day').format('YYYY-MM-DD');
+    const records = await ScrapeRecord.find(
+      { userId: req.user._id, hotelId, date: { $gte: since } },
+      { raw: 0 },
+      { sort: { date: -1, scrapedAt: -1 } }
+    ).lean();
+
+    const planMap = await getPlanDefinitionsMap();
+    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
+    const canSeeStock = planDef.stockFieldVisible === true;
+
+    res.json({ records: records.map((r) => sanitizeRecord(r, canSeeStock)) });
+  } catch (err) { next(err); }
+});
+
+// GET /api/monitor/detail/:hotelId?scope=today|yesterday|7d&slot=ISO
+// 详情页全部从本地数据库读，不触发实时采集
+router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId } = req.params;
+    const scope = String(req.query.scope || 'today');
+    const slot = req.query.slot ? new Date(String(req.query.slot)) : null;
+    const recordId = String(req.query.recordId || '').trim();
+
+    const today = dayjs().format('YYYY-MM-DD');
+    const yesterday = dayjs().subtract(1, 'day').format('YYYY-MM-DD');
+    const since7d = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
+
+    let dateQuery = { $gte: since7d };
+    if (scope === 'today') dateQuery = today;
+    if (scope === 'yesterday') dateQuery = yesterday;
+    if (scope === 'future7d') dateQuery = today;
+
+    const monitorItem = await MonitorList.findOne(
+      { userId: req.user._id, hotelId },
+      {
+        providerId: 1,
+        providerHotelId: 1,
+        name: 1,
+        brand: 1,
+        city: 1,
+        address: 1,
+        roomCount: 1,
+        renovationTime: 1,
+        competitorHotels: 1,
+        nearbyCandidates: 1,
+      }
+    ).lean();
+    if (!monitorItem) {
+      return res.status(404).json({ error: '监控酒店不存在' });
+    }
+
+    const records = await ScrapeRecord.find(
+      { userId: req.user._id, hotelId, date: dateQuery },
+      { raw: 0 },
+      { sort: { date: -1, scrapedAt: -1 } }
+    ).lean();
+
+    const slots = records
+      .map(r => r.scrapedAt)
+      .filter(Boolean)
+      .map(t => new Date(t).toISOString());
+
+    let selected = records[0] || null;
+    if (recordId) {
+      selected = records.find(r => String(r._id) === recordId) || selected;
+    }
+    if ((!selected || !recordId) && slot && !Number.isNaN(slot.getTime())) {
+      const slotIso = slot.toISOString();
+      selected = records.find(r => new Date(r.scrapedAt).toISOString() === slotIso) || selected;
+    }
+
+    const planMap = await getPlanDefinitionsMap();
+    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
+    const canSeeStock = planDef.stockFieldVisible === true;
+
+    const pointAdvice = selected?.pointAdvice || { summary: '', trend: '', inventory: '', action: '', generatedAt: null };
+    const hotelMeta = {
+      roomCount: selected?.hotelMeta?.roomCount ?? monitorItem?.roomCount ?? null,
+      renovationTime: selected?.hotelMeta?.renovationTime || monitorItem?.renovationTime || '',
+    };
+
+    // 近7天房型价格序列：用于前端折线/K线展示
+    const roomTrendsMap = new Map();
+    const forTrend = await ScrapeRecord.find(
+      { userId: req.user._id, hotelId, date: { $gte: since7d } },
+      { rooms: 1, date: 1, scrapedAt: 1 },
+      { sort: { date: 1, scrapedAt: 1 } }
+    ).lean();
+
+    for (const rec of forTrend) {
+      const rooms = Array.isArray(rec.rooms) ? rec.rooms : [];
+      for (const room of rooms) {
+        const key = room.name || '未命名房型';
+        if (!roomTrendsMap.has(key)) roomTrendsMap.set(key, []);
+        roomTrendsMap.get(key).push({ date: rec.date, price: room.minPrice ?? null, scrapedAt: rec.scrapedAt });
+      }
+    }
+
+    const roomTrends = Array.from(roomTrendsMap.entries()).map(([name, points]) => ({ name, points }));
+
+    const nearby = buildNearbyDisplayRows(selected, monitorItem, hotelId, selected?.scrapedAt || null, 3);
+
+    let latestRooms = selected?.rooms || [];
+    let futurePrices = selected?.futurePrices || [];
+
+    if (scope === 'future7d') {
+      const roomMap = new Map();
+      for (const day of futurePrices || []) {
+        for (const r of day.rooms || []) {
+          const key = r.name || '未命名房型';
+          if (!roomMap.has(key)) roomMap.set(key, []);
+          const p = Number(r.minPrice || 0);
+          if (p > 0) roomMap.get(key).push(p);
+        }
+      }
+      latestRooms = Array.from(roomMap.entries()).map(([name, prices]) => ({
+        name,
+        minPrice: prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : 0,
+        stock: null,
+        status: '',
+      }));
+    }
+
+    latestRooms = sanitizeRoomList(latestRooms, canSeeStock);
+    futurePrices = (futurePrices || []).map((d) => {
+      const x = { ...d };
+      x.rooms = sanitizeRoomList(x.rooms || [], canSeeStock);
+      if (!canSeeStock) {
+        delete x.totalAvailableRooms;
+        delete x.soldOutRate;
+      }
+      return x;
+    });
+    const recordsOut = (records || []).map((r) => sanitizeRecord(r, canSeeStock));
+
+    const feedbackScope = normalizeAdviceFeedbackScope(scope);
+    const ruleConfig = await getAiRuleConfig();
+    const feedback = await getFeedbackBundle({ userId: req.user._id, hotelId, scope: feedbackScope });
+    const pointSignalWeights = await getFeedbackSignalWeights({
+      scope: feedbackScope,
+      hotelId,
+      reasonSignals: getCandidateSignalsForScope(feedbackScope),
+      maxDays: 7,
+    });
+    const pointDynamicThresholdsRaw = getDynamicThresholds(feedbackScope, pointSignalWeights);
+    const pointDynamicThresholds = {
+      ...pointDynamicThresholdsRaw,
+      soldOutHold: ruleConfig?.point?.soldOutHold ?? pointDynamicThresholdsRaw.soldOutHold,
+      gapVsNearbyUp: ruleConfig?.point?.gapVsNearbyUp ?? pointDynamicThresholdsRaw.gapVsNearbyUp,
+      gapVsNearbyDown: ruleConfig?.point?.gapVsNearbyDown ?? pointDynamicThresholdsRaw.gapVsNearbyDown,
+    };
+    const pointAdviceDynamic = (scope === 'today' || scope === 'yesterday')
+      ? {
+          ...pointAdvice,
+          action: Number(pointAdvice?.basis?.soldOutAvg || 0) >= pointDynamicThresholds.soldOutHold
+            ? '建议收紧折扣，优先保库存。'
+            : Number(pointAdvice?.basis?.gapVsNearby || 0) <= pointDynamicThresholds.gapVsNearbyUp
+              ? '建议相对竞争圈小步提价 2%~5% 观察转化。'
+              : Number(pointAdvice?.basis?.gapVsNearby || 0) >= pointDynamicThresholds.gapVsNearbyDown
+                ? '建议按房型分层回调高价房。'
+                : pointAdvice?.action,
+          dynamicThresholds: pointDynamicThresholds,
+        }
+      : pointAdvice;
+    const pointAdviceOut = applyFeedbackSignalToAdvice({ ...pointAdviceDynamic, sampleCount: 1, scope: feedbackScope }, {
+      feedbackSummary: feedback.summary,
+      signalWeights: pointSignalWeights,
+    });
+    const rangeSignalWeightsBase = await getFeedbackSignalWeights({
+      scope: feedbackScope,
+      hotelId,
+      reasonSignals: getCandidateSignalsForScope(feedbackScope),
+      maxDays: 7,
+    });
+    const rangeDynamicThresholdsRaw = getDynamicThresholds(feedbackScope, rangeSignalWeightsBase);
+    const rangeDynamicThresholds = {
+      ...rangeDynamicThresholdsRaw,
+      holdOrUpSoldOutAvg: ruleConfig?.range?.holdOrUpSoldOutAvg ?? rangeDynamicThresholdsRaw.holdOrUpSoldOutAvg,
+      holdOrUpTightRate: ruleConfig?.range?.holdOrUpTightRate ?? rangeDynamicThresholdsRaw.holdOrUpTightRate,
+      weekendPremiumUp: ruleConfig?.range?.weekendPremiumUp ?? rangeDynamicThresholdsRaw.weekendPremiumUp,
+      gapVsNearbyUp: ruleConfig?.range?.gapVsNearbyUp ?? rangeDynamicThresholdsRaw.gapVsNearbyUp,
+    };
+    const rangeBaseAdvice = buildRangeAdviceCore(scope, recordsOut, futurePrices, rangeDynamicThresholds);
+    const rangeAdviceRaw = await applyLlmAdviceIfEnabled({
+      scope,
+      hotel: {
+        hotelId,
+        hotelName: selected?.hotelName || monitorItem?.name || '',
+        roomCount: hotelMeta.roomCount,
+        renovationTime: hotelMeta.renovationTime || '',
+      },
+      baseAdvice: rangeBaseAdvice,
+      extra: {
+        futurePrices: (futurePrices || []).slice(0, 7),
+        slot: selected?.scrapedAt || null,
+      }
+    });
+    const rangeAdvice = applyFeedbackSignalToAdvice({ ...rangeAdviceRaw, scope: feedbackScope, dynamicThresholds: rangeDynamicThresholds }, {
+      feedbackSummary: feedback.summary,
+      signalWeights: rangeSignalWeightsBase,
+    });
+
+    res.json({
+      scope,
+      slots,
+      selectedSlot: selected?.scrapedAt || null,
+      selectedRecordId: selected?._id || null,
+      hotel: buildMonitorDetailHotel(hotelId, selected, hotelMeta, monitorItem),
+      latestRooms,
+      futurePrices,
+      nearby,
+      records: recordsOut,
+      roomTrends,
+      pointAdvice: pointAdviceOut,
+      rangeAdvice,
+      feedback,
+      entitlement: {
+        stockFieldVisible: canSeeStock,
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+// GET /api/monitor/jobs - 查询当前用户的采集任务状态
+router.get('/jobs', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId, status, limit = 20 } = req.query;
+    const query = { userId: req.user._id };
+    if (hotelId) query.hotelId = hotelId;
+    if (status) query.status = status;
+    const jobs = await ScrapeJob.find(query)
+      .sort({ queuedAt: -1 })
+      .limit(Math.min(Number(limit), 100))
+      .lean();
+    res.json({
+      jobs: jobs.map(j => ({
+        id: j._id,
+        hotelId: j.hotelId,
+        hotelName: j.hotelName,
+        source: j.source,
+        status: j.status,
+        queuedAt: j.queuedAt,
+        startedAt: j.startedAt,
+        finishedAt: j.finishedAt,
+        durationMs: j.durationMs,
+        errorMessage: j.errorMessage || '',
+        errorCode: j.errorCode || '',
+        errorLayer: j.errorLayer || '',
+        scrapeRecordId: j.scrapeRecordId || null,
+      })),
+    });
+  } catch (err) { next(err); }
+});
+
+// GET /api/monitor/jobs/latest/:hotelId - 查询某酒店最近一次采集状态
+router.get('/jobs/latest/:hotelId', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId } = req.params;
+    const job = await ScrapeJob.findOne(
+      { userId: req.user._id, hotelId },
+      null,
+      { sort: { queuedAt: -1 } }
+    ).lean();
+    if (!job) return res.json({ job: null });
+    res.json({
+      job: {
+        id: job._id,
+        hotelId: job.hotelId,
+        hotelName: job.hotelName,
+        source: job.source,
+        status: job.status,
+        queuedAt: job.queuedAt,
+        startedAt: job.startedAt,
+        finishedAt: job.finishedAt,
+        durationMs: job.durationMs,
+        errorMessage: job.errorMessage || '',
+        errorCode: job.errorCode || '',
+        errorLayer: job.errorLayer || '',
+        scrapeRecordId: job.scrapeRecordId || null,
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+router.post('/detail/:hotelId/feedback', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId } = req.params;
+    const scope = normalizeAdviceFeedbackScope(String(req.body?.scope || 'today'));
+    const feedback = String(req.body?.feedback || '').trim();
+    const note = String(req.body?.note || '').trim().slice(0, 300);
+    if (!['like', 'dislike'].includes(feedback)) {
+      return res.status(400).json({ error: 'feedback 必须是 like 或 dislike' });
+    }
+
+    const today = dayjs().format('YYYY-MM-DD');
+    const yesterday = dayjs().subtract(1, 'day').format('YYYY-MM-DD');
+    const targetDate = scope === 'yesterday' ? yesterday : today;
+    const selected = await ScrapeRecord.findOne(
+      { userId: req.user._id, hotelId, date: targetDate },
+      { raw: 0 },
+      { sort: { scrapedAt: -1 } }
+    ).lean();
+
+    if (!selected) return res.status(404).json({ error: '未找到该酒店的监控记录' });
+
+    const pointAdvice = selected?.pointAdvice || {};
+    const reasonSignals = extractAdviceReasonSignals(pointAdvice)
+    await AiAdviceFeedback.findOneAndUpdate(
+      { userId: req.user._id, hotelId, scope },
+      {
+        userId: req.user._id,
+        hotelId,
+        hotelName: selected?.hotelName || '',
+        scope,
+        feedback,
+        note,
+        planCode: req.user.plan || 'free',
+        confidence: null,
+        priorityScore: null,
+        headline: pointAdvice.summary || '',
+        actionLine: pointAdvice.action || '',
+        reasonSignals,
+        patternKeys: buildRulePatternKeys(reasonSignals, scope),
+        promptVersion: pointAdvice?.llmMeta?.promptVersion || '',
+        cacheKey: pointAdvice?.llmMeta?.cacheKey || '',
+        model: pointAdvice?.llmMeta?.model || '',
+        source: 'monitor_detail',
+      },
+      { upsert: true, new: true }
+    );
+
+    const bundle = await getFeedbackBundle({ userId: req.user._id, hotelId, scope });
+    res.json({ ok: true, feedback: bundle });
+  } catch (err) { next(err); }
+});
+
+router.delete('/detail/:hotelId/feedback', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId } = req.params;
+    const scope = normalizeAdviceFeedbackScope(String(req.query.scope || 'today'));
+    await AiAdviceFeedback.deleteOne({ userId: req.user._id, hotelId, scope });
+    const bundle = await getFeedbackBundle({ userId: req.user._id, hotelId, scope });
+    res.json({ ok: true, feedback: bundle });
+  } catch (err) { next(err); }
+});
+
+export default router;

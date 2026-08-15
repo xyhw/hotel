@@ -1,0 +1,23 @@
+{
+  "apps": [
+    {
+      "name": "hotelradar-backend",
+      "script": "src/app.mjs",
+      "cwd": "/home/bttme/hotelradar-v1.01/backend",
+      "interpreter": "node",
+      "watch": false,
+      "instances": 1,
+      "autorestart": true,
+      "max_restarts": 10,
+      "restart_delay": 3000,
+      "error_file": "/home/bttme/.pm2/logs/hotelradar-backend-error.log",
+      "out_file": "/home/bttme/.pm2/logs/hotelradar-backend-out.log",
+      "merge_logs": true,
+      "log_date_format": "YYYY-MM-DD HH:mm:ss",
+      "env": {
+        "NODE_ENV": "production",
+        "PORT": "3000"
+      }
+    }
+  ]
+}

@@ -1,0 +1,190 @@
+<template>
+  <div class="page">
+    <div class="card" style="margin-bottom:12px;">
+      <div class="title">酒店搜索</div>
+      <div class="source-row">
+        <div class="source-label">集团</div>
+        <van-radio-group v-model="providerId" direction="horizontal">
+          <van-radio name="jinjiang">锦江</van-radio>
+          <van-radio name="huazhu">华住</van-radio>
+        </van-radio-group>
+      </div>
+      <van-field v-model="city" placeholder="城市" />
+      <van-field v-model="q" :placeholder="keywordPlaceholder" />
+      <van-button type="primary" block :loading="loading" @click="doSearch">搜索</van-button>
+    </div>
+
+    <div class="card search-result-card">
+      <div v-if="!loading && results.length" class="result-summary">{{ resultSummary }}</div>
+      <div v-if="!loading && resultHint" class="result-hint">{{ resultHint }}</div>
+      <van-empty v-if="!loading && results.length===0" :description="emptyDescription" />
+      <div v-else class="result-list compact">
+        <div v-for="item in results" :key="item.id || item.hotelId || item.name" class="result-row">
+          <div class="result-left">
+            <div class="result-title">{{ item.name }}</div>
+            <div class="result-sub">{{ item.providerLabel || '锦江' }} · {{ item.city || item.address || '' }}</div>
+          </div>
+          <div class="result-right">
+            <van-button v-if="item._monitored" size="small" plain type="success" @click="goDetail(item)">查看详情</van-button>
+            <van-button v-else size="small" type="primary" @click="add(item)">加入监控</van-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { showToast } from 'vant'
+import { searchHotels, addMonitor, getMonitorList, type HotelSearchMeta } from '../services/hotels'
+
+const route = useRoute()
+const router = useRouter()
+const q = ref('')
+const city = ref('')
+const providerId = ref('')
+const results = ref<any[]>([])
+const loading = ref(false)
+const monitoredIds = ref<Set<string>>(new Set())
+const searchMeta = ref<HotelSearchMeta | null>(null)
+
+const keywordPlaceholder = computed(() => (
+  providerId.value === 'huazhu' ? '优先输入酒店全称，也支持商圈/地标' : '酒店官网店名全称'
+))
+
+const resultSummary = computed(() => {
+  if (!results.value.length) return ''
+  const sortText = String(searchMeta.value?.sortText || '').trim()
+  return sortText ? `${sortText}，共展示 ${results.value.length} 家` : `共展示 ${results.value.length} 家`
+})
+
+const resultHint = computed(() => String(searchMeta.value?.matchHint || '').trim())
+
+const emptyDescription = computed(() => (
+  providerId.value === 'huazhu'
+    ? '暂无结果，可先尝试酒店全称，再尝试商圈/地标词'
+    : '暂无结果，请尝试更完整店名'
+))
+
+async function loadMonitored() {
+  const list = await getMonitorList('all').catch(() => [])
+  monitoredIds.value = new Set((list || []).map((x: any) => String(x.hotelId)))
+}
+
+function markResultsMonitored() {
+  results.value = results.value.map((item: any) => ({
+    ...item,
+    _monitored: monitoredIds.value.has(String(item.id || item.hotelId)),
+  }))
+}
+
+const doSearch = async () => {
+  if (!providerId.value.trim()) return showToast('请先选择集团')
+  if (!q.value.trim()) return showToast('请输入关键词')
+  if (!city.value.trim()) return showToast('请选择城市')
+  loading.value = true
+  searchMeta.value = null
+  try {
+    await loadMonitored()
+    const response = await searchHotels(q.value.trim(), city.value.trim(), providerId.value)
+    results.value = response.results
+    searchMeta.value = response.meta
+    markResultsMonitored()
+  } catch (e: any) {
+    showToast(e.message || '搜索失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+const add = async (item: any) => {
+  try {
+    const payload = {
+      hotelId: item.id || item.hotelId,
+      providerId: item.providerId,
+      providerHotelId: item.providerHotelId,
+      name: item.name,
+      brand: item.brand,
+      city: item.city,
+      cityCode: item.cityCode,
+      lat: item.lat,
+      lng: item.lng,
+      address: item.address,
+      detailUrl: item.detailUrl,
+    }
+    await addMonitor(payload)
+    showToast('已加入监控，可在设置里自定义竞争圈酒店')
+    monitoredIds.value.add(String(payload.hotelId))
+    markResultsMonitored()
+  } catch (e: any) {
+    showToast(e.message || '加入失败')
+  }
+}
+
+const goDetail = (item: any) => {
+  const id = item.id || item.hotelId
+  if (id) router.push(`/hotel/${id}`)
+}
+
+onMounted(async () => {
+  q.value = String(route.query.q || '')
+  city.value = String(route.query.city || '')
+  providerId.value = String(route.query.providerId || '')
+  if (providerId.value && q.value && city.value) {
+    await doSearch()
+  }
+})
+</script>
+
+<style scoped>
+.search-result-card { padding-top: 10px; padding-bottom: 10px; }
+.result-summary { margin-bottom: 8px; color: #666; font-size: 12px; }
+.result-hint { margin-bottom: 10px; color: #999; font-size: 12px; line-height: 1.5; }
+.source-row {
+  margin: 10px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.source-label {
+  color: #666;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.result-list.compact { display: flex; flex-direction: column; }
+.result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #f2f3f5;
+}
+.result-row:last-child { border-bottom: none; }
+.result-left {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.result-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #222;
+  line-height: 1.35;
+}
+.result-sub {
+  color: #888;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.result-right {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+</style>

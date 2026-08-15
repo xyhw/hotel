@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.cache/
+.vite/
+.env
+.env.local
+.env.production
+.DS_Store
+*.log
+*.local
+*.tsbuildinfo
+
+# 本地历史部署归档与诊断脚本
+_archive/
+backend/_check/
+.codex

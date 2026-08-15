@@ -1,0 +1,36 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    container_name: hotelradar-app-min
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      MONGODB_URI: mongodb://mongo:27017/hotelradar
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-prod}
+      ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-true}
+      REDIS_DISABLED: ${REDIS_DISABLED:-true}
+      WX_APPID: ${WX_APPID:-test}
+      WX_SECRET: ${WX_SECRET:-test}
+      WX_MCHID: ${WX_MCHID:-test}
+      WX_MCH_KEY: ${WX_MCH_KEY:-test}
+      WX_NOTIFY_URL: ${WX_NOTIFY_URL:-https://example.com/api/orders/notify}
+      MOCK_OPENID: ${MOCK_OPENID:-h5-dev-openid}
+    depends_on:
+      - mongo
+
+  mongo:
+    image: mongo:7
+    container_name: hotelradar-mongo-min
+    restart: unless-stopped
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongo_data_min:/data/db
+
+volumes:
+  mongo_data_min:

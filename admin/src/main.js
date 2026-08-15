@@ -1,0 +1,150 @@
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import {
+  ElAlert,
+  ElAside,
+  ElAvatar,
+  ElBadge,
+  ElBreadcrumb,
+  ElBreadcrumbItem,
+  ElButton,
+  ElCard,
+  ElCol,
+  ElConfigProvider,
+  ElContainer,
+  ElDescriptions,
+  ElDescriptionsItem,
+  ElDialog,
+  ElDivider,
+  ElDrawer,
+  ElDropdown,
+  ElDropdownItem,
+  ElDropdownMenu,
+  ElEmpty,
+  ElForm,
+  ElFormItem,
+  ElHeader,
+  ElIcon,
+  ElInput,
+  ElInputNumber,
+  ElLoading,
+  ElMain,
+  ElMenu,
+  ElMenuItem,
+  ElOption,
+  ElPagination,
+  ElPopconfirm,
+  ElRadio,
+  ElRadioButton,
+  ElRadioGroup,
+  ElRow,
+  ElSelect,
+  ElStatistic,
+  ElSwitch,
+  ElTable,
+  ElTableColumn,
+  ElTabs,
+  ElTabPane,
+  ElTag,
+  ElText,
+  ElTimeSelect,
+} from 'element-plus'
+import 'element-plus/dist/index.css'
+import {
+  ArrowDown,
+  Bell,
+  ChatRound,
+  DataLine,
+  Document,
+  Expand,
+  Fold,
+  OfficeBuilding,
+  Refresh,
+  Search,
+  Setting,
+  ShoppingCart,
+  TrendCharts,
+  User,
+} from '@element-plus/icons-vue'
+
+import App from './App.vue'
+import router from './router'
+
+const app = createApp(App)
+const components = [
+  ElAlert,
+  ElAside,
+  ElAvatar,
+  ElBadge,
+  ElBreadcrumb,
+  ElBreadcrumbItem,
+  ElButton,
+  ElCard,
+  ElCol,
+  ElConfigProvider,
+  ElContainer,
+  ElDescriptions,
+  ElDescriptionsItem,
+  ElDialog,
+  ElDivider,
+  ElDrawer,
+  ElDropdown,
+  ElDropdownItem,
+  ElDropdownMenu,
+  ElEmpty,
+  ElForm,
+  ElFormItem,
+  ElHeader,
+  ElIcon,
+  ElInput,
+  ElInputNumber,
+  ElMain,
+  ElMenu,
+  ElMenuItem,
+  ElOption,
+  ElPagination,
+  ElPopconfirm,
+  ElRadio,
+  ElRadioButton,
+  ElRadioGroup,
+  ElRow,
+  ElSelect,
+  ElStatistic,
+  ElSwitch,
+  ElTable,
+  ElTableColumn,
+  ElTabs,
+  ElTabPane,
+  ElTag,
+  ElText,
+  ElTimeSelect,
+]
+const icons = [
+  ArrowDown,
+  Bell,
+  ChatRound,
+  DataLine,
+  Document,
+  Expand,
+  Fold,
+  OfficeBuilding,
+  Refresh,
+  Search,
+  Setting,
+  ShoppingCart,
+  TrendCharts,
+  User,
+]
+
+components.forEach((component) => {
+  app.component(component.name, component)
+})
+icons.forEach((icon) => {
+  app.component(icon.name, icon)
+})
+app.directive('loading', ElLoading.directive)
+
+app.use(createPinia())
+app.use(router)
+
+app.mount('#app')

@@ -61,4 +61,43 @@ describe('unified scrape queue model contract', () => {
     assert.equal(String(job.targetScrapeRecordId), targetScrapeRecordId);
     assert.equal(job.priority, 0);
   });
+
+  it('stores multi-target future7d records and writeback counters', () => {
+    const targetScrapeRecordIds = [
+      '507f191e810c19729de860ea',
+      '507f1f77bcf86cd799439012',
+      '507f1f77bcf86cd799439013',
+      '507f1f77bcf86cd799439014',
+    ];
+    const job = new ScrapeJob({
+      userId: '507f1f77bcf86cd799439011',
+      hotelId: 'WYN4514502',
+      source: 'future7d',
+      jobType: 'future7d',
+      providerId: 'jinjiang',
+      parentJobId: '507f1f77bcf86cd799439015',
+      targetScrapeRecordId: targetScrapeRecordIds[0],
+      targetScrapeRecordIds,
+    });
+
+    assert.deepEqual(job.targetScrapeRecordIds.map(String), targetScrapeRecordIds);
+    assert.equal(job.writeSuccessCount, 0);
+    assert.equal(job.writeFailureCount, 0);
+    assert.deepEqual(job.writeErrors, []);
+  });
+
+  it('keeps historical single-target future7d jobs compatible', () => {
+    const targetScrapeRecordId = '507f191e810c19729de860ea';
+    const job = new ScrapeJob({
+      userId: '507f1f77bcf86cd799439011',
+      hotelId: 'WYN4514502',
+      source: 'future7d',
+      jobType: 'future7d',
+      providerId: 'jinjiang',
+      targetScrapeRecordId,
+    });
+
+    assert.equal(String(job.targetScrapeRecordId), targetScrapeRecordId);
+    assert.deepEqual(job.targetScrapeRecordIds, []);
+  });
 });

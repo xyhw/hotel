@@ -40,6 +40,17 @@ const ScrapeJobSchema = new mongoose.Schema({
   // 共享主采时，子任务写回对应订阅用户自己的 ScrapeRecord
   targetScrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null },
 
+  // future7d job 的多目标写回列表（同一父主采任务的所有订阅用户 ScrapeRecord）
+  targetScrapeRecordIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord' }],
+
+  // future7d 多目标写回统计
+  writeSuccessCount: { type: Number, default: 0 },
+  writeFailureCount: { type: Number, default: 0 },
+  writeErrors: [{
+    recordId: mongoose.Schema.Types.ObjectId,
+    message: String,
+  }],
+
   // 共享主采 job 的订阅用户列表；实际供应商请求只执行一次，再为每个用户持久化结果
   sharedUserIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
 

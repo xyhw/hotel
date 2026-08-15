@@ -667,7 +667,8 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
   console.log(`[scrape] ✅ ${hotel.name} 主采完成 最低价:${minPrice}`);
 
   if (spawnChildren) {
-    await spawnDerivedJobs(job, user, hotel, saved, data);
+    await spawnCompetitorJob(job, user, hotel, saved, data);
+    await spawnFuture7dJob(job, user, hotel, [saved]);
   }
 
   checkAlerts(user._id, hotel.hotelId, {
@@ -855,7 +856,13 @@ export async function executeMainJob(job) {
 
   // 每个订阅用户可能有自己的竞争圈配置，分别派生子 job；供应商主采请求仍只执行一次
   for (const row of persisted) {
-    await spawnDerivedJobs(job, row.user, row.hotel, row.saved, data);
+    await spawnCompetitorJob(job, row.user, row.hotel, row.saved, data);
+  }
+
+  // future7d 只派生一次，绑定所有订阅用户的 ScrapeRecord
+  const allRecords = persisted.map(r => r.saved).filter(Boolean);
+  if (allRecords.length) {
+    await spawnFuture7dJob(job, persisted[0].user, persisted[0].hotel, allRecords);
   }
 }
 
@@ -892,7 +899,7 @@ export async function executeCompetitorJob(job) {
 }
 
 /**
- * 执行未来7天 job：采集未来7天价格写回主采 ScrapeRecord.futurePrices
+ * 执行未来7天 job：采集一次，结果写回所有目标 ScrapeRecord
  */
 export async function executeFuture7dJob(job) {
   const user = { _id: job.userId };
@@ -903,20 +910,51 @@ export async function executeFuture7dJob(job) {
   const scraper = await getScraper();
   const futurePrices = await collectFuture7d(scraper, { ...hotel, hotelId: hotel.hotelId }, today);
 
-  // 写回主采 ScrapeRecord
+  // 归一化目标集合：targetScrapeRecordIds → targetScrapeRecordId → parentJob.scrapeRecordId
   const parentJob = job.parentJobId ? await ScrapeJob.findById(job.parentJobId).lean() : null;
-  const recordId = job.targetScrapeRecordId || parentJob?.scrapeRecordId;
-  if (recordId) {
-    await ScrapeRecord.findByIdAndUpdate(recordId, { futurePrices });
+  const rawIds = Array.isArray(job.targetScrapeRecordIds) && job.targetScrapeRecordIds.length
+    ? job.targetScrapeRecordIds
+    : (job.targetScrapeRecordId ? [job.targetScrapeRecordId] : []);
+  const targetIds = (rawIds.length ? rawIds : (parentJob?.scrapeRecordId ? [parentJob.scrapeRecordId] : []))
+    .map(id => String(id))
+    .filter((id, i, arr) => arr.indexOf(id) === i);
+
+  if (!targetIds.length) throw new Error('no_target_scrape_record');
+
+  // 逐条写回，单独捕获异常
+  let successCount = 0, failureCount = 0;
+  const errors = [];
+  for (const rid of targetIds) {
+    try {
+      const updated = await ScrapeRecord.findByIdAndUpdate(rid, { futurePrices });
+      if (!updated) throw new Error('scrape_record_not_found');
+      successCount++;
+    } catch (e) {
+      failureCount++;
+      if (errors.length < 10) errors.push({ recordId: rid, message: e.message });
+    }
   }
-  console.log(`[queue] 📅 ${hotel.name} 未来7天采完 future:${futurePrices.length}`);
+
+  // 保存统计字段
+  await ScrapeJob.findByIdAndUpdate(job._id, {
+    writeSuccessCount: successCount,
+    writeFailureCount: failureCount,
+    writeErrors: errors,
+  });
+
+  console.log(`[queue] 📅 ${hotel.name} 未来7天采完 future:${futurePrices.length} targets:${targetIds.length} success:${successCount} failed:${failureCount}`);
+
+  // 全部写回失败：抛异常让 job 失败并重试
+  if (successCount === 0) {
+    throw new Error(`future7d_all_writeback_failed: ${failureCount} targets`);
+  }
 }
 
 /**
- * 主采成功后派生竞争圈 + 未来7天 job（在 persistSuccessfulScrape 内调用）
+ * 主采成功后派生竞争圈 job（按每用户配置分别派生）
  */
-async function spawnDerivedJobs(job, user, hotel, savedRecord, data) {
-  const { enqueueCompetitorJob, enqueueFuture7dJob } = await import('./scrapeQueue.mjs');
+async function spawnCompetitorJob(job, user, hotel, savedRecord, data) {
+  const { enqueueCompetitorJob } = await import('./scrapeQueue.mjs');
   const monitorConfig = await MonitorList.findOne({ userId: user._id, hotelId: hotel.hotelId }).lean();
   const competitorHotels = Array.isArray(monitorConfig?.competitorHotels) ? monitorConfig.competitorHotels : [];
   const competitorHotelIds = competitorHotels.map(c => c.hotelId).filter(Boolean);
@@ -926,13 +964,25 @@ async function spawnDerivedJobs(job, user, hotel, savedRecord, data) {
   if (competitorHotelIds.length && !snapshotNearbyHasPrice) {
     await enqueueCompetitorJob(job, user, hotel, savedRecord, competitorHotelIds);
   }
+}
 
-  const futureExists = await ScrapeRecord.exists({
-    userId: user._id, hotelId: hotel.hotelId,
-    date: job.checkIn, futurePrices: { $exists: true, $ne: [] },
-    _id: { $ne: savedRecord._id },
-  });
-  if (!futureExists) {
-    await enqueueFuture7dJob(job, user, hotel, savedRecord);
-  }
+/**
+ * 主采成功后派生 future7d job（只创建一个，绑定所有订阅用户记录）
+ */
+async function spawnFuture7dJob(job, user, hotel, savedRecords) {
+  const { enqueueFuture7dJob } = await import('./scrapeQueue.mjs');
+
+  // 任一记录缺 futurePrices 即需采集
+  const needCollect = await Promise.all(
+    savedRecords.map(r =>
+      ScrapeRecord.exists({
+        _id: r._id,
+        futurePrices: { $exists: true, $ne: [] },
+      })
+    )
+  );
+  const allHaveFuture = needCollect.every(Boolean);
+  if (allHaveFuture) return;
+
+  await enqueueFuture7dJob(job, user, hotel, savedRecords);
 }

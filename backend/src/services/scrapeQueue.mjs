@@ -65,9 +65,34 @@ export async function enqueueCompetitorJob(parentJob, user, hotel, savedRecord, 
 }
 
 /**
- * 主采成功后派生未来7天采集 job
+ * 主采成功后派生未来7天采集 job（支持多目标写回 + 去重）
+ * @param {Object} parentJob - 主采 ScrapeJob
+ * @param {Object} user - 用户（取第一个订阅用户即可）
+ * @param {Object} hotel - 酒店信息
+ * @param {Object|Array} savedRecords - 单个 ScrapeRecord 或数组
  */
-export async function enqueueFuture7dJob(parentJob, user, hotel, savedRecord = null) {
+export async function enqueueFuture7dJob(parentJob, user, hotel, savedRecords = []) {
+  const records = Array.isArray(savedRecords)
+    ? savedRecords.filter(Boolean)
+    : [savedRecords].filter(Boolean);
+  if (!records.length) return null;
+
+  // 去重检查：同一父任务已有 queued/running/success 的 future7d job 则跳过
+  const exists = await ScrapeJob.exists({
+    parentJobId: parentJob._id,
+    jobType: 'future7d',
+    status: { $in: ['queued', 'running', 'success'] },
+  });
+  if (exists) {
+    console.log(`[queue] future7d job 已存在，跳过: parentJob=${parentJob._id}`);
+    return null;
+  }
+
+  const recordIds = records
+    .map(r => r?._id || r)
+    .filter(Boolean)
+    .map(id => String(id))
+    .filter((id, i, arr) => arr.indexOf(id) === i);
   const hotelCtx = normalizeProviderContext(hotel);
   return enqueueScrapeJob({
     userId: user._id,
@@ -77,7 +102,8 @@ export async function enqueueFuture7dJob(parentJob, user, hotel, savedRecord = n
     jobType: 'future7d',
     providerId: hotelCtx.providerId,
     parentJobId: parentJob._id,
-    targetScrapeRecordId: savedRecord?._id || null,
+    targetScrapeRecordId: recordIds[0],
+    targetScrapeRecordIds: recordIds,
     priority: parentJob.priority || 0,
     checkIn: parentJob.checkIn,
     checkOut: parentJob.checkOut,

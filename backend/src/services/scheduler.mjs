@@ -272,36 +272,48 @@ async function runFuture7dScrapeOnce() {
   const users = await User.find({ isActive: true }).lean();
   let successCount = 0;
   let failCount = 0;
-  
+  const groupedByParent = new Map();
+
   for (const user of users) {
     try {
       const monitors = await MonitorList.find({ userId: user._id, isActive: true }).lean();
       if (!monitors.length) continue;
-      
-      // 每天兜底：为当天尚无 futurePrices 的最新主采记录补入 future7d job
+
+      // 每天兜底：收集尚无 futurePrices 的最新主采记录
       for (const hotel of monitors) {
         const latestRecord = await ScrapeRecord.findOne({ userId: user._id, hotelId: hotel.hotelId })
           .sort({ scrapedAt: -1 }).lean();
         if (!latestRecord || (Array.isArray(latestRecord.futurePrices) && latestRecord.futurePrices.length)) continue;
         const parentJob = await ScrapeJob.findOne({
-          userId: user._id,
+          $or: [
+            { userId: user._id },
+            { sharedUserIds: user._id },
+          ],
           hotelId: hotel.hotelId,
           jobType: 'main',
           status: 'success',
-          scrapeRecordId: latestRecord._id,
+          checkIn: latestRecord.checkIn || latestRecord.date,
         }).sort({ finishedAt: -1 }).lean();
         if (!parentJob) continue;
-        const exists = await ScrapeJob.exists({
-          parentJobId: parentJob._id,
-          jobType: 'future7d',
-          status: { $in: ['queued', 'running', 'success'] },
-        });
-        if (exists) continue;
-        await enqueueFuture7dJob(parentJob, user, hotel);
-        successCount++;
+        const key = String(parentJob._id);
+        if (!groupedByParent.has(key)) {
+          groupedByParent.set(key, { parentJob, user, hotel, records: [] });
+        }
+        groupedByParent.get(key).records.push(latestRecord);
       }
     } catch (err) {
       console.error(`[scheduler] 用户 ${user._id} 未来7天采集失败:`, err.message);
+      failCount++;
+    }
+  }
+
+  // 同一共享父任务的多个订阅记录合并为一个 future7d job
+  for (const { parentJob, user, hotel, records } of groupedByParent.values()) {
+    try {
+      const job = await enqueueFuture7dJob(parentJob, user, hotel, records);
+      if (job) successCount++;
+    } catch (err) {
+      console.error(`[scheduler] 父任务 ${parentJob._id} 未来7天采集失败:`, err.message);
       failCount++;
     }
   }

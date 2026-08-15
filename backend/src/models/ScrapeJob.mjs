@@ -99,4 +99,16 @@ ScrapeJobSchema.index({ status: 1, queuedAt: -1 });
 // 消费者拉取索引：按状态+供应商+优先级+入队时间
 ScrapeJobSchema.index({ status: 1, providerId: 1, priority: -1, queuedAt: 1 });
 
+// 数据库级去重：同一父任务最多一个活跃 future7d job（queued/running/success）
+ScrapeJobSchema.index(
+  { parentJobId: 1, jobType: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      jobType: 'future7d',
+      status: { $in: ['queued', 'running', 'success'] },
+    },
+  }
+);
+
 export default mongoose.model('ScrapeJob', ScrapeJobSchema);

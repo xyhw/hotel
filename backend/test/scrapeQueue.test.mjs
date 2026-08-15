@@ -100,4 +100,17 @@ describe('unified scrape queue model contract', () => {
     assert.equal(String(job.targetScrapeRecordId), targetScrapeRecordId);
     assert.deepEqual(job.targetScrapeRecordIds, []);
   });
+
+  it('enforces a unique partial index for active future7d jobs per parent', () => {
+    const indices = ScrapeJob.schema.indexes();
+    const match = indices.find(([fields, options]) =>
+      fields.parentJobId === 1 && fields.jobType === 1 && options?.unique
+    );
+    assert.ok(match, 'should have unique index on {parentJobId, jobType}');
+    assert.equal(match[1].unique, true);
+    assert.deepEqual(match[1].partialFilterExpression, {
+      jobType: 'future7d',
+      status: { $in: ['queued', 'running', 'success'] },
+    });
+  });
 });

@@ -94,20 +94,28 @@ export async function enqueueFuture7dJob(parentJob, user, hotel, savedRecords = 
     .map(id => String(id))
     .filter((id, i, arr) => arr.indexOf(id) === i);
   const hotelCtx = normalizeProviderContext(hotel);
-  return enqueueScrapeJob({
-    userId: user._id,
-    hotelId: hotel.hotelId,
-    hotelName: hotel.name || hotel.hotelName || '',
-    source: 'future7d',
-    jobType: 'future7d',
-    providerId: hotelCtx.providerId,
-    parentJobId: parentJob._id,
-    targetScrapeRecordId: recordIds[0],
-    targetScrapeRecordIds: recordIds,
-    priority: parentJob.priority || 0,
-    checkIn: parentJob.checkIn,
-    checkOut: parentJob.checkOut,
-  });
+  try {
+    return await enqueueScrapeJob({
+      userId: user._id,
+      hotelId: hotel.hotelId,
+      hotelName: hotel.name || hotel.hotelName || '',
+      source: 'future7d',
+      jobType: 'future7d',
+      providerId: hotelCtx.providerId,
+      parentJobId: parentJob._id,
+      targetScrapeRecordId: recordIds[0],
+      targetScrapeRecordIds: recordIds,
+      priority: parentJob.priority || 0,
+      checkIn: parentJob.checkIn,
+      checkOut: parentJob.checkOut,
+    });
+  } catch (err) {
+    if (err?.code === 11000) {
+      console.log(`[queue] future7d job 已被并发创建，跳过: parentJob=${parentJob._id}`);
+      return null;
+    }
+    throw err;
+  }
 }
 
 // ============ 消费者：拉取+执行 ============

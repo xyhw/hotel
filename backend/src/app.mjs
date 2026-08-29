@@ -116,6 +116,14 @@ async function start() {
   try {
     await connectDB();
 
+    // 启动时把 schema 声明的索引同步到 MongoDB（例如 future7d 去重唯一索引）
+    try {
+      const { syncMongoIndexes } = await import('./config/syncIndexes.mjs');
+      await syncMongoIndexes();
+    } catch (e) {
+      console.error('⚠️ 索引同步失败，继续启动:', e.message);
+    }
+
     // 回收上次进程异常退出遗留的僵尸采集任务（queued/running），最终一致性清理
     try {
       const { reapOrphanedScrapeJobs } = await import('./services/scrapeService.mjs');

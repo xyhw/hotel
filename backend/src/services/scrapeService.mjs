@@ -44,6 +44,7 @@ function normalizeErrorCode(err) {
 
 function normalizeErrorLayer(err) {
   const msg = String(err?.message || '');
+  if (String(err?.code || '').toUpperCase() === 'EXPIRED') return 'QUEUE';
   if (msg.includes('SCRAPE_CHAIN_FAILED')) {
     if (msg.includes('BROWSER:')) return 'BROWSER';
     if (msg.includes('URL_BROWSER:')) return 'URL_BROWSER';
@@ -67,6 +68,23 @@ function normalizeErrorLayer(err) {
 function isRetryableError(err) {
   const code = normalizeErrorCode(err);
   return ['TIMEOUT', 'NETWORK', 'RATE_LIMIT', 'UPSTREAM_5XX', 'EMPTY_ROOM_LIST', 'API_BLOCKED'].includes(code);
+}
+
+// 过期任务宽限期：checkIn 早于 N 天前仍会被执行，写入误导性历史数据（如进程中断多日的
+// 僵尸 queued job）。默认 2 天，环境变量可调；0 表示不做过期拦截。
+const SCRAPE_JOB_STALE_DAYS = Math.max(0, Number(process.env.SCRAPE_JOB_STALE_DAYS ?? 2));
+
+/**
+ * 判断 job 的 checkIn 是否已过期（超出宽限期）。checkIn 为空视为未过期。
+ * @param {Object} job - ScrapeJob（checkIn 字符串 YYYY-MM-DD）
+ * @returns {boolean}
+ */
+export function isScrapeJobExpired(job) {
+  if (SCRAPE_JOB_STALE_DAYS <= 0) return false;
+  const checkIn = String(job?.checkIn || '').trim();
+  if (!checkIn) return false;
+  const cutoff = dayjs().subtract(SCRAPE_JOB_STALE_DAYS, 'day').format('YYYY-MM-DD');
+  return checkIn < cutoff;
 }
 
 let _scraper = null;
@@ -98,6 +116,30 @@ export async function reapOrphanedScrapeJobs(model = ScrapeJob) {
       }
     );
     if (res?.modified) console.log(`[queue] 恢复 ${res.modified} 个中断任务到队列`);
+
+    // 中断多日的 queued job checkIn 已过期，执行只会写入误导性历史数据，直接标 failed
+    if (SCRAPE_JOB_STALE_DAYS > 0) {
+      const cutoff = dayjs().subtract(SCRAPE_JOB_STALE_DAYS, 'day').format('YYYY-MM-DD');
+      const expired = await model.updateMany(
+        {
+          status: 'queued',
+          checkIn: { $ne: '', $lt: cutoff },
+        },
+        {
+          $set: {
+            status: 'failed',
+            finishedAt: new Date(),
+            errorMessage: `expired_queued_job: checkIn=${cutoff} 之前`,
+            errorCode: 'EXPIRED',
+            errorLayer: 'QUEUE',
+            channelUsed: '',
+          },
+        }
+      );
+      if (expired?.modified) console.log(`[queue] 过期僵尸任务清理 ${expired.modified} 个（checkIn 早于 ${cutoff}）`);
+      return (res?.modified || 0) + (expired?.modified || 0);
+    }
+
     return res?.modified || 0;
   } catch (err) {
     console.error('[queue] 恢复中断任务失败:', err.message);

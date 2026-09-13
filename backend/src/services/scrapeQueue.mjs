@@ -219,6 +219,13 @@ function _runJob(providerKey, job) {
  */
 async function _executeJob(job) {
   try {
+    // 过期防护：checkIn 超出宽限期的任务执行只会写入误导性历史数据，直接失败不再重试
+    const { isScrapeJobExpired } = await import('./scrapeService.mjs');
+    if (isScrapeJobExpired(job)) {
+      const err = new Error(`expired_queued_job: checkIn=${job.checkIn} 超过宽限期`);
+      err.code = 'EXPIRED';
+      throw err;
+    }
     // 动态 import 避免循环依赖
     const scrapeService = await import('./scrapeService.mjs');
     if (job.jobType === 'main') {
@@ -234,6 +241,12 @@ async function _executeJob(job) {
     }
     _notifyCompletion(job._id, { status: 'success' });
   } catch (err) {
+    // 过期任务不重试（重试也不会变新鲜），直接终态
+    if (String(err?.code || '').toUpperCase() === 'EXPIRED' || String(err?.message || '').includes('expired_queued_job')) {
+      await _markJobFailed(job, err);
+      _notifyCompletion(job._id, { status: 'failed', error: err });
+      return;
+    }
     if (Number(job.retryCount || 0) < MAX_RETRIES) {
       await ScrapeJob.findByIdAndUpdate(job._id, {
         status: 'queued',

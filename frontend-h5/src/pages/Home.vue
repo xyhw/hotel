@@ -32,16 +32,12 @@
         <span>我的酒店 <b>{{ claimedHotels.length }}</b></span>
       </div>
 
-      <!-- 多店切换 chips（>1 家才显示） -->
-      <div v-if="claimedHotels.length > 1" class="hotel-chips">
-        <button
-          v-for="h in claimedHotels"
-          :key="h.hotelId"
-          class="chip"
-          :class="{ active: h.hotelId === currentHotelId }"
-          @click="switchHotel(h.hotelId)"
-        >
-          {{ h.name }}
+      <!-- 多店选择器（>1 家才显示） -->
+      <div v-if="claimedHotels.length > 1" class="hotel-selector-wrap">
+        <div class="selector-label">当前酒店</div>
+        <button class="hotel-selector" type="button" @click="showHotelSelector = true">
+          <span class="selector-name">{{ currentHotel?.name || '选择酒店' }}</span>
+          <span class="selector-arrow">⌄</span>
         </button>
       </div>
 
@@ -78,6 +74,29 @@
       <div v-if="canClaimMore" class="claim-more-row">
         <van-button size="small" plain type="primary" @click="goSearchPage">+ 认领酒店</van-button>
       </div>
+
+      <van-popup v-model:show="showHotelSelector" position="bottom" round :style="{ maxHeight: '64%' }">
+        <div class="hotel-picker">
+          <div class="picker-head">
+            <div class="picker-title">选择我的酒店</div>
+            <button class="picker-close" type="button" @click="showHotelSelector = false">关闭</button>
+          </div>
+          <button
+            v-for="hotel in claimedHotels"
+            :key="hotel.hotelId"
+            type="button"
+            class="picker-row"
+            :class="{ selected: String(hotel.hotelId) === currentHotelId }"
+            @click="selectHotel(String(hotel.hotelId))"
+          >
+            <span class="picker-copy">
+              <span class="picker-name">{{ hotel.name }}</span>
+              <span v-if="hotelMeta(hotel)" class="picker-meta">{{ hotelMeta(hotel) }}</span>
+            </span>
+            <span v-if="String(hotel.hotelId) === currentHotelId" class="picker-check">✓</span>
+          </button>
+        </div>
+      </van-popup>
     </template>
 
     <!-- 加载骨架 -->
@@ -107,6 +126,7 @@ const latestAlerts = ref<any[]>([])
 const monitorStatuses = ref<any[]>([])
 const hotelLimit = ref(1)
 const currentHotelId = ref('')
+const showHotelSelector = ref(false)
 
 // ---- 派生数据 ----
 const currentHotel = computed(() => (
@@ -146,6 +166,20 @@ function goDetail(item: any) { if (item) router.push(`/hotel/${item.hotelId}`) }
 function openAlert(a: any) {
   const url = a?.actionUrl || (a?.hotelId ? `/hotel/${a.hotelId}` : '/alerts')
   router.push(url)
+}
+
+function providerLabel(providerId?: string) {
+  return providerId === 'huazhu' ? '华住' : '锦江'
+}
+
+function hotelMeta(hotel: any) {
+  const location = String(hotel?.city || hotel?.brand || '').trim()
+  return [providerLabel(hotel?.providerId), location].filter(Boolean).join(' · ')
+}
+
+function selectHotel(id: string) {
+  showHotelSelector.value = false
+  switchHotel(id)
 }
 
 function switchHotel(id: string) {
@@ -225,32 +259,50 @@ onMounted(load)
 .cockpit-status-bar b { color: var(--text-strong); font-weight: 700; margin-left: 2px; }
 .cockpit-status-bar .pending-num { color: #cf1322; }
 
-.hotel-chips {
+.hotel-selector-wrap { display: grid; gap: 6px; margin-bottom: 12px; }
+.selector-label { padding-left: 2px; font-size: 12px; color: var(--text-muted); }
+.hotel-selector {
+  width: 100%;
   display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-.chip {
-  flex-shrink: 0;
-  max-width: 160px;
-  padding: 6px 14px;
-  border-radius: 999px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px;
   border: 1px solid var(--surface-border);
+  border-radius: 12px;
   background: var(--surface-elevated);
   color: var(--text-strong);
-  font-size: 12px;
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.chip.active {
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
-  background: rgba(25, 137, 250, 0.08);
+.selector-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; }
+.selector-arrow { flex-shrink: 0; color: var(--text-muted); }
+.hotel-picker { padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
+.picker-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  background: var(--surface-elevated);
 }
+.picker-title { color: var(--text-strong); font-size: 16px; font-weight: 700; }
+.picker-close { padding: 6px; border: 0; background: transparent; color: var(--accent-primary); font-size: 14px; }
+.picker-row {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--surface-border);
+  background: transparent;
+  text-align: left;
+}
+.picker-row.selected { background: rgba(25, 137, 250, 0.08); }
+.picker-copy { display: grid; gap: 4px; min-width: 0; }
+.picker-name { color: var(--text-strong); font-size: 14px; font-weight: 700; }
+.picker-meta { color: var(--text-muted); font-size: 12px; }
+.picker-check { color: var(--accent-primary); font-size: 18px; }
 
 .claim-more-row { display: flex; justify-content: center; padding: 4px 0 12px; }
 

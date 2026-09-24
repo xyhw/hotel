@@ -125,7 +125,7 @@ router.get('/monitor', authenticate, async (req, res, next) => {
 router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next) => {
   try {
     const item = await MonitorList.findOne({ userId: req.user._id, hotelId: req.params.hotelId });
-    if (!item) return res.status(404).json({ error: '监控酒店不存在' });
+    if (!item) return res.status(404).json({ error: '我的酒店不存在' });
 
     const entitlements = await getUserEntitlements(req.user);
     const forceRefresh = parseRefreshFlag(req.query.refresh);
@@ -202,7 +202,7 @@ router.put('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
 
     const { competitors = [] } = req.body || {};
     const item = await MonitorList.findOne({ userId: req.user._id, hotelId: req.params.hotelId });
-    if (!item) return res.status(404).json({ error: '监控酒店不存在' });
+    if (!item) return res.status(404).json({ error: '我的酒店不存在' });
 
     if (item.competitorNextAdjustAt && new Date(item.competitorNextAdjustAt).getTime() > Date.now()) {
       return res.status(403).json({ error: '竞争圈酒店 7 天内仅可调整 1 次' });
@@ -299,7 +299,7 @@ router.post('/monitor',
     triggerScrape(req.user, [item], { manual: true, source: 'monitor_add' })
       .catch((e) => console.error('[monitor.add] immediate scrape failed:', e?.message || e));
 
-    res.json({ ok: true, item, nearbyCandidates, message: '已加入监控，可在设置里自定义竞争圈酒店' });
+    res.json({ ok: true, item, nearbyCandidates, message: '认领成功，可在设置里自定义竞争圈酒店' });
   } catch (err) { next(err); }
 });
 
@@ -312,7 +312,7 @@ router.delete('/monitor/:hotelId',
       const removed = await MonitorList.findOneAndDelete(
         { userId: req.user._id, hotelId: req.params.hotelId }
       );
-      if (!removed) return res.status(404).json({ error: '监控酒店不存在' });
+      if (!removed) return res.status(404).json({ error: '我的酒店不存在' });
       res.json({ ok: true });
     } catch (err) { next(err); }
   }
@@ -333,7 +333,7 @@ router.patch('/monitor/:hotelId/status',
         { isActive },
         { new: true }
       );
-      if (!item) return res.status(404).json({ error: '监控酒店不存在' });
+      if (!item) return res.status(404).json({ error: '我的酒店不存在' });
       res.json({ ok: true, item, message: isActive ? '已恢复监控' : '已暂停监控' });
     } catch (err) { next(err); }
   }

@@ -41,11 +41,11 @@
 
     <div class="card">
       <div class="title-row">
-        <div class="title">我的监控</div>
+        <div class="title">我的酒店</div>
         <van-button size="small" plain type="primary" @click="router.push('/monitors')">查看全部</van-button>
       </div>
       <van-skeleton v-if="loading" title :row="3" />
-      <van-empty v-else-if="list.length===0" description="暂无监控酒店" />
+      <van-empty v-else-if="list.length===0" description="还没有认领酒店，先认领你的酒店开始监控" />
       <van-cell-group v-else>
         <van-cell v-for="item in list.slice(0, 8)" :key="item.hotelId"
           :title="item.name" :label="`${providerLabel(item.providerId)} · ${item.city || item.brand || ''}`"

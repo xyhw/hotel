@@ -38,7 +38,7 @@
         <div class="stats-row">
           <div class="stat-item">
             <div class="stat-value">{{ stats.monitorCount }}</div>
-            <div class="stat-label">监控酒店</div>
+            <div class="stat-label">我的酒店</div>
           </div>
           <div class="stat-item">
             <div class="stat-value">{{ stats.pendingAlerts }}</div>

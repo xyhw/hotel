@@ -235,8 +235,8 @@
           <span>操作日志 <el-tag size="small" type="info">共 {{ total }} 条</el-tag></span>
           <div style="display:flex;gap:12px;align-items:center">
             <el-select v-model="filterAction" placeholder="操作类型" clearable style="width:150px" @change="loadLogs">
-              <el-option label="添加监控" value="monitor.add" />
-              <el-option label="删除监控" value="monitor.remove" />
+              <el-option label="认领酒店" value="monitor.add" />
+              <el-option label="移除酒店" value="monitor.remove" />
               <el-option label="触发采集" value="scrape.trigger" />
               <el-option label="修改套餐" value="admin.user.plan" />
             </el-select>
@@ -368,8 +368,8 @@ const exceptionSummary = computed(() => {
 })
 
 const ACTION_LABELS = {
-  'monitor.add': '添加监控',
-  'monitor.remove': '删除监控',
+  'monitor.add': '认领酒店',
+  'monitor.remove': '移除酒店',
   'scrape.trigger': '触发采集',
   'admin.user.plan': '修改套餐',
 }

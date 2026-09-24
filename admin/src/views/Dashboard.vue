@@ -9,7 +9,7 @@
 
     <section class="cards">
       <div class="card">
-        <div class="label">监控酒店数</div>
+        <div class="label">我的酒店数（监控项）</div>
         <div class="value">{{ stats.hotels }}</div>
       </div>
       <div class="card">
@@ -35,7 +35,7 @@
         <thead>
           <tr>
             <th>集团</th>
-            <th>监控酒店</th>
+            <th>我的酒店（监控项）</th>
             <th>订阅数</th>
             <th>活跃订阅</th>
             <th>今日采集</th>

@@ -256,7 +256,7 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       }
     ).lean();
     if (!monitorItem) {
-      return res.status(404).json({ error: '监控酒店不存在' });
+      return res.status(404).json({ error: '我的酒店不存在' });
     }
 
     const records = await ScrapeRecord.find(

@@ -3,8 +3,8 @@
     <div class="card monitor-toolbar" style="margin-bottom:12px;">
       <div class="title-row">
         <div>
-          <div class="title">监控列表</div>
-          <div class="toolbar-sub">统一管理监控状态、采集状态与酒店操作</div>
+          <div class="title">我的酒店</div>
+          <div class="toolbar-sub">统一管理我的酒店、采集状态与竞争圈</div>
         </div>
         <van-button size="small" type="primary" @click="refreshAll" :loading="loading">刷新采集</van-button>
       </div>
@@ -20,7 +20,7 @@
     </div>
 
     <div v-else-if="list.length===0" class="card">
-      <van-empty description="暂无监控酒店" />
+      <van-empty description="还没有认领酒店" />
     </div>
 
     <div v-else class="monitor-list">
@@ -140,7 +140,7 @@ const toggleStatus = async (item: any) => {
 
 const remove = async (item: any) => {
   try {
-    await showConfirmDialog({ title: '确认删除', message: `确认删除监控酒店「${item.name}」？` })
+    await showConfirmDialog({ title: '确认移除', message: `确认移除我的酒店「${item.name}」？移除后不再采集与预警` })
   } catch {
     return
   }

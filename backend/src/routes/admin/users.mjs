@@ -459,7 +459,7 @@ export function createAdminUsersRouter() {
           { isActive },
           { new: true }
         ).lean();
-        if (!item) return res.status(404).json({ error: '监控酒店不存在' });
+        if (!item) return res.status(404).json({ error: '我的酒店不存在' });
         res.json({ ok: true, item, message: isActive ? '已恢复监控' : '已暂停监控' });
       } catch (err) {
         next(err);
@@ -477,7 +477,7 @@ export function createAdminUsersRouter() {
           { isActive: false },
           { new: true }
         ).lean();
-        if (!item) return res.status(404).json({ error: '监控酒店不存在' });
+        if (!item) return res.status(404).json({ error: '我的酒店不存在' });
         res.json({ ok: true, item, message: '已移除监控' });
       } catch (err) {
         next(err);

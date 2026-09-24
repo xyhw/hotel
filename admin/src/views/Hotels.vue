@@ -55,7 +55,7 @@
       </el-table>
 
       <div class="table-footer">
-        <div class="table-summary">这里展示的是所有用户监控酒店的全局聚合视图，不再是当前管理员自己的监控列表。</div>
+        <div class="table-summary">这里展示的是所有用户“我的酒店”（监控项）的全局聚合视图。</div>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -138,7 +138,7 @@ async function loadHotels() {
     hotels.value = res.list || []
     total.value = Number(res.total || 0)
   } catch (e) {
-    ElMessage.error('获取全局监控酒店失败')
+    ElMessage.error('获取全局我的酒店（监控项）失败')
   } finally {
     loading.value = false
   }

@@ -137,7 +137,7 @@
         <van-field label="生效范围">
           <template #input>
             <van-radio-group v-model="ruleForm.scope" direction="horizontal">
-              <van-radio name="global">全部监控酒店</van-radio>
+              <van-radio name="global">全部我的酒店</van-radio>
               <van-radio name="hotel">单个酒店</van-radio>
             </van-radio-group>
           </template>
@@ -146,7 +146,7 @@
         <van-field v-if="ruleForm.scope==='hotel'" label="选择酒店">
           <template #input>
             <select v-model="ruleForm.hotelId" class="plain-select">
-              <option value="">请选择监控酒店</option>
+              <option value="">请选择我的酒店</option>
               <option v-for="h in monitorOptions" :key="h.hotelId" :value="h.hotelId">
                 {{ providerLabel(h.providerId) }} · {{ h.name || h.hotelName || h.hotelId }}
               </option>
@@ -339,7 +339,7 @@ const generatedRuleName = computed(() => {
 
 const rulePreviewText = computed(() => {
   const trigger = currentTrigger.value
-  const scopeText = ruleForm.scope === 'hotel' ? `监控酒店【${getHotelOptionName(ruleForm.hotelId)}】` : '全部监控酒店'
+  const scopeText = ruleForm.scope === 'hotel' ? `我的酒店【${getHotelOptionName(ruleForm.hotelId)}】` : '全部我的酒店'
   const operatorText = availableOperatorOptions.value.find((op) => op.value === ruleForm.operator)?.label || ''
   const thresholdText = trigger.fixedThreshold !== undefined
     ? '触发时'
@@ -437,7 +437,7 @@ const opSymbolMap: Record<string, string> = {
 }
 
 const getAlertTitle = (item: any) => {
-  const hotel = item?.hotelName || '监控酒店'
+  const hotel = item?.hotelName || '我的酒店'
   const rule = item?.ruleName || '预警规则'
   return `${hotel} · ${rule}`
 }
@@ -651,7 +651,7 @@ const removeRule = async (rule: any) => {
 }
 
 const saveRule = async () => {
-  if (ruleForm.scope === 'hotel' && !ruleForm.hotelId?.trim()) return showToast('请选择一个监控酒店')
+  if (ruleForm.scope === 'hotel' && !ruleForm.hotelId?.trim()) return showToast('请选择一家我的酒店')
 
   savingRule.value = true
   try {

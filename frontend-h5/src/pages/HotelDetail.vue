@@ -471,7 +471,7 @@ async function loadDetail() {
   } catch (e: any) {
     const message = e.message || '加载失败'
     showToast(message)
-    if (message === '监控酒店不存在') {
+    if (message === '监控酒店不存在' || message === '我的酒店不存在') {
       router.replace('/monitors')
     }
   } finally {

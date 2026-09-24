@@ -14,7 +14,7 @@
 
       <div class="hero-metrics" v-if="overviewCards.length">
         <div class="hero-metric">
-          <div class="hero-metric-label">监控酒店</div>
+          <div class="hero-metric-label">我的酒店</div>
           <div class="hero-metric-value">{{ stats.monitorCount }}</div>
         </div>
         <div class="hero-metric">
@@ -77,8 +77,8 @@
     </template>
 
     <div v-else class="card">
-      <van-empty description="暂无监控酒店，先去添加一家的监控" />
-      <van-button block type="primary" style="margin-top:12px;" @click="goSearch">去添加监控</van-button>
+      <van-empty description="还没有认领酒店，先认领你的酒店开始监控" />
+      <van-button block type="primary" style="margin-top:12px;" @click="goSearch">去认领酒店</van-button>
     </div>
   </div>
 </template>

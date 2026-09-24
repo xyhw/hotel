@@ -60,6 +60,11 @@
             <el-switch v-model="row.competitorManageEnabled" size="small" />
           </template>
         </el-table-column>
+        <el-table-column label="竞争圈上限" width="110" align="center">
+          <template #default="{ row }">
+            <el-input-number v-model="row.competitorLimit" :min="1" size="small" controls-position="right" />
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
   </div>

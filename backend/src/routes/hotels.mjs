@@ -128,8 +128,9 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
     if (!item) return res.status(404).json({ error: '我的酒店不存在' });
 
     const entitlements = await getUserEntitlements(req.user);
+    const competitorLimit = Number(entitlements?.competitorLimit) || 3;
     const forceRefresh = parseRefreshFlag(req.query.refresh);
-    const normalizedState = normalizeCompetitorResponseState(item);
+    const normalizedState = normalizeCompetitorResponseState(item, competitorLimit);
     let nearbyCandidates = normalizedState.nearbyCandidates;
     let competitorHotels = normalizedState.competitorHotels;
     let nearbySource = nearbyCandidates.length ? 'cache' : 'empty';
@@ -159,13 +160,13 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
     }
 
     if ((!Array.isArray(item.competitorHotels) || item.competitorHotels.length === 0) && nearbyCandidates.length) {
-      const defaultCompetitors = normalizeCompetitorRows(nearbyCandidates);
+      const defaultCompetitors = normalizeCompetitorRows(nearbyCandidates, competitorLimit);
       competitorHotels = defaultCompetitors;
       item.competitorHotels = defaultCompetitors;
       item.nearbyHotelIds = defaultCompetitors.map((x) => x.hotelId).filter(Boolean);
       shouldPersist = true;
     } else {
-      competitorHotels = normalizeCompetitorRows(item.competitorHotels || []);
+      competitorHotels = normalizeCompetitorRows(item.competitorHotels || [], competitorLimit);
       if (JSON.stringify(item.competitorHotels || []) !== JSON.stringify(competitorHotels)) {
         item.competitorHotels = competitorHotels;
         item.nearbyHotelIds = competitorHotels.map((x) => x.hotelId).filter(Boolean);
@@ -187,6 +188,7 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
       competitorNextAdjustAt: item.competitorNextAdjustAt || null,
       canAdjustNow,
       competitorManageEnabled: entitlements?.competitorManageEnabled === true,
+      competitorLimit,
       nearbySource,
     });
   } catch (err) { next(err); }
@@ -209,6 +211,10 @@ router.put('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
     }
 
     const normalized = normalizeCompetitorRows(competitors);
+    const competitorLimit = Number(entitlements?.competitorLimit) || 3;
+    if (normalized.length > competitorLimit) {
+      return res.status(400).json({ error: `竞争圈酒店数量超出当前套餐上限（${competitorLimit}）` });
+    }
     const expectedProviderId = normalizeProviderId(item.providerId);
     if (normalized.some((row) => normalizeProviderId(row.providerId) !== expectedProviderId)) {
       return res.status(400).json({ error: '当前版本仅支持同集团竞争圈对比' });
@@ -262,7 +268,7 @@ router.post('/monitor',
         cityCode: String(cityCode || '').trim(),
       }).catch(() => []);
       nearbyCandidates = normalizeNearbyCandidateRows(nearbyRows, ctx.hotelId);
-      defaultCompetitors = normalizeCompetitorRows(nearbyCandidates);
+      defaultCompetitors = normalizeCompetitorRows(nearbyCandidates, Number(entitlements?.competitorLimit) || 3);
     }
 
     const resolvedDetailUrl = String(detailUrl || rateUrl || '').trim() || buildHotelDetailUrl(ctx.hotelId, {

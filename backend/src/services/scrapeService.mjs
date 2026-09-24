@@ -9,6 +9,7 @@ import { normalizeProviderContext } from './providerCatalog.mjs';
 import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
 import dayjs from 'dayjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
+import { getUserEntitlements } from './entitlements.mjs';
 
 const SCRAPE_TASK_TIMEOUT_MS = Math.max(10_000, Number(process.env.SCRAPE_TASK_TIMEOUT_MS || 90_000));
 const SCHEDULER_RETRY_MAX = Math.max(0, Number(process.env.SCHEDULER_RETRY_MAX || 0));
@@ -377,7 +378,7 @@ async function collectFuture7d(scraper, hotel, today) {
         soldOutRate: rooms.length ? Math.round((soldOut / rooms.length) * 100) : null,
         rooms,
       });
-    } catch (_) {}
+    } catch {}
   }
   return future;
 }
@@ -395,7 +396,9 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
     const checkOut = dayjs(checkIn).add(1, 'day').format('YYYY-MM-DD');
 
     const monitorConfig = await MonitorList.findOne({ userId: user._id, hotelId: hotel.hotelId }).lean();
-    let selectedCompetitors = Array.isArray(monitorConfig?.competitorHotels) ? monitorConfig.competitorHotels : [];
+    const entitlements = await getUserEntitlements(user);
+    const competitorLimit = Number(entitlements?.competitorLimit) || 3;
+    let selectedCompetitors = Array.isArray(monitorConfig?.competitorHotels) ? monitorConfig.competitorHotels.slice(0, competitorLimit) : [];
     const requestedIds = Array.isArray(options.competitorHotelIds)
       ? options.competitorHotelIds.map(String).filter(Boolean)
       : [];
@@ -446,14 +449,14 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
             minPrice: n.price || n.minPrice || null,
             distance: normalizeProviderDistanceMeters(n.providerId || hotelCtx.providerId, n.distance),
           }));
-        } catch (_) {}
+        } catch {}
       }
     }
 
     nearby = (nearby || [])
       .filter(n => (n.hotelId || '') !== hotel.hotelId)
       .sort((a, b) => Number(a.distance ?? 999999) - Number(b.distance ?? 999999))
-      .slice(0, 3);
+      .slice(0, competitorLimit);
 
     if (!nearby.length) return;
 
@@ -506,7 +509,7 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
           const nPrices = (nr.data.rooms || []).flatMap((r) => (r.rates || []).map(rt => Number(rt.price || 0))).filter(v => v > 0);
           n.minPrice = nPrices.length ? Math.min(...nPrices) : null;
         }
-      } catch (_) {}
+      } catch {}
     }
 
     // 写入本轮缓存，供同一酒店的其他订阅用户复用
@@ -607,7 +610,7 @@ async function fetchHotelSnapshot(hotel, { manual, checkIn, checkOut, jobIds = [
   return { data: result.data, fetchRetryUsed };
 }
 
-async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed, today, checkIn, checkOut, manual, markJobSuccess = true, spawnChildren = true }) {
+async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed, today, checkIn, checkOut, manual: _manual, markJobSuccess = true, spawnChildren = true }) {
   const hotelCtx = normalizeProviderContext(hotel);
   const rooms = (data.rooms || []).map(r => {
     const rates = r.rates || [];
@@ -650,10 +653,13 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
     }
   );
 
+  // 快照 nearby 截断上限：按用户套餐的竞争圈上限
+  const nearbyEntitlements = await getUserEntitlements(user);
+  const nearbyLimit = Number(nearbyEntitlements?.competitorLimit) || 3;
   const nearby = Array.isArray(data?.nearby)
     ? (data.nearby || [])
         .filter(n => (n.hotelId || n.id || '') !== hotel.hotelId)
-        .slice(0, 3)
+        .slice(0, nearbyLimit)
         .map((n) => ({
           hotelId: n.hotelId || n.id || '',
           providerId: n.providerId || hotelCtx.providerId,
@@ -727,27 +733,6 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
   }).catch(e => console.error('[alert]', e.message));
 
   return { saved, minPrice };
-}
-
-async function persistFailedScrape({ job, hotel, err }) {
-  const errorCode = normalizeErrorCode(err);
-  const errorLayer = normalizeErrorLayer(err);
-  const errorMessage = err?.message || String(err);
-  const channelUsed = String(err?.channelUsed || '').toUpperCase();
-  const channelChain = Array.isArray(err?.channelChain) ? err.channelChain.map((x) => String(x).toUpperCase()) : [];
-  const cooldownHit = err?.cooldownHit === true;
-
-  console.error(`[scrape] ❌ ${hotel.name} 采集失败:`, errorMessage, `(code=${errorCode}, layer=${errorLayer}, channel=${channelUsed || '-'}, cooldown=${cooldownHit})`);
-  await ScrapeJob.findByIdAndUpdate(job._id, {
-    status: 'failed',
-    finishedAt: new Date(),
-    errorMessage,
-    errorCode,
-    errorLayer,
-    channelUsed,
-    channelChain,
-    cooldownHit,
-  }).catch(() => {});
 }
 
 /**
@@ -944,7 +929,6 @@ export async function executeCompetitorJob(job) {
  * 执行未来7天 job：采集一次，结果写回所有目标 ScrapeRecord
  */
 export async function executeFuture7dJob(job) {
-  const user = { _id: job.userId };
   const hotel = await MonitorList.findOne({ userId: job.userId, hotelId: job.hotelId }).lean();
   if (!hotel) throw new Error(`monitor_not_found: ${job.hotelId}`);
 

@@ -20,7 +20,8 @@ export function buildNearbyDisplayItem(row = {}, selectedScrapedAt = null) {
   };
 }
 
-export function normalizeCompetitorRows(rows = []) {
+export function normalizeCompetitorRows(rows = [], limit = 3) {
+  const maxCount = Number.isFinite(Number(limit)) ? Math.max(1, Math.floor(Number(limit))) : 3;
   return (rows || [])
     .map((row) => {
       const provider = normalizeProviderContext(row);
@@ -37,7 +38,7 @@ export function normalizeCompetitorRows(rows = []) {
     })
     .filter((row) => row.hotelId && row.name)
     .sort((a, b) => Number(a.distance ?? Number.POSITIVE_INFINITY) - Number(b.distance ?? Number.POSITIVE_INFINITY))
-    .slice(0, 3);
+    .slice(0, maxCount);
 }
 
 export function normalizeNearbyCandidateRows(rows = [], currentHotelId = '') {
@@ -79,10 +80,10 @@ export function buildNearbyDisplayRows(selected = null, monitorItem = null, curr
     .slice(0, Math.max(1, Number(limit) || 3));
 }
 
-export function normalizeCompetitorResponseState(item = {}) {
+export function normalizeCompetitorResponseState(item = {}, limit = 3) {
   const hotelId = String(item?.hotelId || '').trim();
   const nearbyCandidates = normalizeNearbyCandidateRows(item?.nearbyCandidates || [], hotelId);
-  const competitorHotels = normalizeCompetitorRows(item?.competitorHotels || []);
+  const competitorHotels = normalizeCompetitorRows(item?.competitorHotels || [], limit);
   const nearbyHotelIds = competitorHotels.map((row) => row.hotelId).filter(Boolean);
   return {
     nearbyCandidates,

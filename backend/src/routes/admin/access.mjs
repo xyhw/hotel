@@ -367,6 +367,11 @@ export function createAdminAccessRouter() {
         if (req.body?.multiChannelEnabled !== undefined) {
           nextPlan.multiChannelEnabled = req.body.multiChannelEnabled === true;
         }
+        if (req.body?.competitorLimit !== undefined) {
+          const n = Number(req.body.competitorLimit);
+          if (!Number.isFinite(n) || n < 1) return res.status(400).json({ error: 'competitorLimit 必须>=1' });
+          nextPlan.competitorLimit = Math.floor(n);
+        }
         plans[idx] = nextPlan;
         await savePlanDefinitions(plans);
         res.json({ ok: true, plan: nextPlan });

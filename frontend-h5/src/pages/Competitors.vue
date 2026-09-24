@@ -11,7 +11,7 @@
       </div>
 
       <div v-if="!competitorManageEnabled" class="permission-tip">
-        当前套餐暂不支持自定义竞争圈酒店，系统会自动使用同集团最近的 3 家酒店作为默认竞争圈。
+        当前套餐暂不支持自定义竞争圈酒店，系统会自动使用同集团最近的 {{ competitorLimit }} 家酒店作为默认竞争圈。
       </div>
 
       <van-skeleton v-if="loading" title :row="3" />
@@ -23,7 +23,7 @@
             <div class="monitor-sub">{{ providerLabel(item.providerId) }} · {{ item.city || item.brand || '未设置城市/品牌' }}</div>
           </div>
           <div class="monitor-side">
-            <div class="monitor-meta">已选 {{ item._competitorCount || 0 }}/3</div>
+            <div class="monitor-meta">已选 {{ item._competitorCount || 0 }}/{{ competitorLimit }}</div>
             <div class="monitor-meta" v-if="item._nextAdjustAt">下次可调：{{ formatTime(item._nextAdjustAt) }}</div>
             <van-button size="small" plain type="primary">
               {{ competitorManageEnabled ? '设置' : '查看默认值' }}
@@ -39,10 +39,10 @@
         <div class="popup-sub">{{ currentMonitor?.name || '' }}</div>
         <div class="popup-tip">
           <template v-if="competitorManageEnabled">
-            最多选择 3 家。{{ currentNextAdjustAt ? `下次可调整：${formatTime(currentNextAdjustAt)}` : '' }}
+            最多选择 {{ competitorLimit }} 家。{{ currentNextAdjustAt ? `下次可调整：${formatTime(currentNextAdjustAt)}` : '' }}
           </template>
           <template v-else>
-            当前套餐不可自定义，系统默认取同集团最近的 3 家酒店作为竞争圈。
+            当前套餐不可自定义，系统默认取同集团最近的 {{ competitorLimit }} 家酒店作为竞争圈。
           </template>
         </div>
         <div class="popup-toolbar">
@@ -85,6 +85,7 @@ const currentMonitor = ref<any>(null)
 const currentNextAdjustAt = ref('')
 const canAdjustNow = ref(true)
 const competitorManageEnabled = ref(false)
+const competitorLimit = ref(3)
 const candidates = ref<any[]>([])
 const selectedIds = ref<string[]>([])
 const candidateLoading = ref(false)
@@ -126,7 +127,7 @@ function toggleSelected(id: string) {
     selectedIds.value = selectedIds.value.filter((x) => x !== id)
     return
   }
-  if (selectedIds.value.length >= 3) return showToast('最多选择 3 家')
+  if (selectedIds.value.length >= competitorLimit.value) return showToast(`最多选择 ${competitorLimit.value} 家`)
   selectedIds.value = [...selectedIds.value, id]
 }
 
@@ -158,6 +159,8 @@ async function loadCompetitorEditor(item: any, refresh = false) {
     currentNextAdjustAt.value = data?.competitorNextAdjustAt || ''
     canAdjustNow.value = Boolean(data?.canAdjustNow ?? true)
     competitorManageEnabled.value = Boolean(data?.competitorManageEnabled ?? competitorManageEnabled.value)
+    const limit = Number(data?.competitorLimit)
+    if (Number.isFinite(limit) && limit >= 1) competitorLimit.value = Math.floor(limit)
     candidates.value = Array.isArray(data?.nearbyCandidates) ? data.nearbyCandidates : []
     selectedIds.value = Array.isArray(data?.competitorHotels) ? data.competitorHotels.map((x: any) => String(x.hotelId)) : []
     candidateSource.value = (data?.nearbySource as any) || ''

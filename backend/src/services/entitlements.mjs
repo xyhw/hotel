@@ -17,6 +17,7 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     advancedAlertEnabled: false,
     multiChannelEnabled: false,
     competitorManageEnabled: false,
+    competitorLimit: 3,
   },
   {
     code: 'pro',
@@ -32,6 +33,7 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     advancedAlertEnabled: true,
     multiChannelEnabled: false,
     competitorManageEnabled: true,
+    competitorLimit: 3,
   },
   {
     code: 'enterprise',
@@ -47,6 +49,7 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     advancedAlertEnabled: true,
     multiChannelEnabled: true,
     competitorManageEnabled: true,
+    competitorLimit: 3,
   },
   {
     code: 'api',
@@ -62,6 +65,7 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     advancedAlertEnabled: true,
     multiChannelEnabled: true,
     competitorManageEnabled: true,
+    competitorLimit: 3,
   },
 ];
 
@@ -71,7 +75,8 @@ export async function getMonitorIntervalMinLimit() {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 15;
 }
 
-function mergePlanDefinition(base, saved = {}, minLimit = 15) {
+// 合并套餐定义（默认值 + 后台保存覆盖）；导出供测试使用
+export function mergePlanDefinition(base, saved = {}, minLimit = 15) {
   const monitorIntervalMinRaw = Number(saved?.monitorIntervalMin);
   const monitorIntervalMin = Number.isFinite(monitorIntervalMinRaw)
     ? Math.max(minLimit, Math.floor(monitorIntervalMinRaw))
@@ -91,6 +96,7 @@ function mergePlanDefinition(base, saved = {}, minLimit = 15) {
     advancedAlertEnabled: saved?.advancedAlertEnabled === undefined ? base.advancedAlertEnabled : saved.advancedAlertEnabled === true,
     multiChannelEnabled: saved?.multiChannelEnabled === undefined ? base.multiChannelEnabled : saved.multiChannelEnabled === true,
     competitorManageEnabled: saved?.competitorManageEnabled === undefined ? base.competitorManageEnabled : saved.competitorManageEnabled === true,
+    competitorLimit: Number.isFinite(Number(saved?.competitorLimit)) && Number(saved.competitorLimit) >= 1 ? Math.floor(Number(saved.competitorLimit)) : base.competitorLimit,
   };
 }
 

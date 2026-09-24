@@ -140,6 +140,7 @@ const currentStatus = computed(() => {
 
 // 本店今日价 + 竞争圈带价：复用 detail 接口（scope=today 响应已含 latestRooms/nearby，零后端改动）
 const currentDetail = ref<any>(null)
+let detailRequestSeq = 0
 
 const currentPrice = computed(() => {
   const rooms = currentDetail.value?.latestRooms || []
@@ -192,13 +193,14 @@ function switchHotel(id: string) {
 async function loadCurrentDetail(hotelId: string) {
   if (!hotelId) return
   const requestedHotelId = String(hotelId)
+  const requestSeq = ++detailRequestSeq
   currentDetail.value = null
   try {
     const detail = await getMonitorDetail(requestedHotelId, 'today')
-    if (currentHotelId.value !== requestedHotelId) return
+    if (requestSeq !== detailRequestSeq || currentHotelId.value !== requestedHotelId) return
     currentDetail.value = detail || null
   } catch {
-    if (currentHotelId.value !== requestedHotelId) return
+    if (requestSeq !== detailRequestSeq || currentHotelId.value !== requestedHotelId) return
     currentDetail.value = null
   }
 }
@@ -213,6 +215,10 @@ const load = async () => {
       getAlertSummary().catch(() => ({ unreadCount: 0, pendingCount: 0 })),
     ])
     claimedHotels.value = Array.isArray(monitors) ? monitors : []
+    alertSummary.value = {
+      unreadCount: Number(alertResp?.unreadCount || 0),
+      pendingCount: Number(alertResp?.pendingCount || 0),
+    }
     currentHotelId.value = claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : ''
 
     // 已认领才拉：趋势/预警/套餐信息

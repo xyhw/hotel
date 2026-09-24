@@ -26,6 +26,18 @@ describe('h5 auth mode', () => {
     assert.equal(profileViewSource.includes('解绑微信'), false);
   });
 
+  it('uses tabs to switch between login and register forms', () => {
+    // 登录/注册改为 van-tabs 切换，不再同屏展开两个表单
+    assert.equal(loginViewSource.includes('<van-tabs'), true);
+    assert.equal(loginViewSource.includes('title="登录"'), true);
+    assert.equal(loginViewSource.includes('title="注册"'), true);
+    assert.equal(loginViewSource.includes('activeTab'), true);
+  });
+
+  it('supports deep link to register tab via query param', () => {
+    assert.equal(loginViewSource.includes("route.query.tab === 'register'"), true);
+  });
+
   it('shows offline notice on auth callback page without starting new OAuth flow', () => {
     assert.equal(authCallbackViewSource.includes('微信登录已下线'), true);
     assert.equal(authCallbackViewSource.includes('open.weixin.qq.com'), false);

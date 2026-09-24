@@ -90,6 +90,7 @@ const candidates = ref<any[]>([])
 const selectedIds = ref<string[]>([])
 const candidateLoading = ref(false)
 const candidateSource = ref<'cache' | 'live' | 'empty' | ''>('')
+let editorRequestSeq = 0
 
 function providerLabel(providerId?: string) {
   return providerId === 'huazhu' ? '华住' : '锦江'
@@ -152,9 +153,11 @@ async function load() {
 }
 
 async function loadCompetitorEditor(item: any, refresh = false) {
+  const requestSeq = ++editorRequestSeq
   candidateLoading.value = true
   try {
     const data = await getCompetitors(item.hotelId, { refresh })
+    if (requestSeq !== editorRequestSeq) return
     currentMonitor.value = item
     currentNextAdjustAt.value = data?.competitorNextAdjustAt || ''
     canAdjustNow.value = Boolean(data?.canAdjustNow ?? true)
@@ -179,9 +182,10 @@ async function loadCompetitorEditor(item: any, refresh = false) {
         : row
     ))
   } catch (e: any) {
+    if (requestSeq !== editorRequestSeq) return
     showToast(e.message || '加载失败')
   } finally {
-    candidateLoading.value = false
+    if (requestSeq === editorRequestSeq) candidateLoading.value = false
   }
 }
 
@@ -244,7 +248,7 @@ onMounted(load)
 .monitor-sub { margin-top: 4px; font-size: 12px; color: #888; }
 .monitor-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .monitor-meta { font-size: 12px; color: #999; }
-.popup-wrap { padding: 16px; overflow: auto; height: 100%; box-sizing: border-box; }
+.popup-wrap { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); overflow: auto; height: 100%; box-sizing: border-box; }
 .popup-title { font-size: 16px; font-weight: 700; color: #222; }
 .popup-sub { margin-top: 6px; font-size: 13px; color: #666; }
 .popup-tip { margin-top: 6px; margin-bottom: 12px; font-size: 12px; color: #999; line-height: 1.6; }

@@ -2,7 +2,7 @@
   <div class="comp-strip">
     <div class="comp-head">
       <div class="comp-title">竞争圈（{{ competitors.length }} 家）</div>
-      <span class="comp-manage" @click="$emit('manage')">调整竞争圈</span>
+      <button type="button" class="comp-manage" @click="$emit('manage')">调整竞争圈</button>
     </div>
 
     <div v-if="!competitors.length" class="comp-empty">
@@ -59,7 +59,7 @@ defineExpose({ priced })
 .comp-strip { display: grid; gap: 8px; position: relative; z-index: 1; }
 .comp-head { display: flex; justify-content: space-between; align-items: center; }
 .comp-title { font-size: 13px; font-weight: 700; color: var(--text-strong); }
-.comp-manage { font-size: 12px; color: var(--accent-primary); cursor: pointer; }
+.comp-manage { border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--accent-primary); cursor: pointer; }
 .comp-empty { font-size: 12px; color: var(--text-muted); padding: 8px 0; }
 .comp-list { display: grid; gap: 2px; }
 .comp-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--surface-border); }

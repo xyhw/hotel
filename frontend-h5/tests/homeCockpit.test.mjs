@@ -30,6 +30,7 @@ describe('h5 home cockpit three states', () => {
     assert.ok(homeSource.includes('当前酒店'));
     assert.ok(homeSource.includes('选择我的酒店'));
     assert.ok(homeSource.includes('van-popup'));
+    assert.ok(homeSource.includes('teleport="body"'));
     assert.ok(homeSource.includes('showHotelSelector'));
     assert.ok(homeSource.includes('selectHotel'));
     assert.equal(homeSource.includes('hotel-chips'), false);

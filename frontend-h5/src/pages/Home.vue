@@ -75,7 +75,7 @@
         <van-button size="small" plain type="primary" @click="goSearchPage">+ 添加其他酒店</van-button>
       </div>
 
-      <van-popup v-model:show="showHotelSelector" position="bottom" round :style="{ maxHeight: '64%' }">
+      <van-popup v-model:show="showHotelSelector" position="bottom" round teleport="body" :style="{ maxHeight: '64%' }">
         <div class="hotel-picker">
           <div class="picker-head">
             <div class="picker-title">选择我的酒店</div>

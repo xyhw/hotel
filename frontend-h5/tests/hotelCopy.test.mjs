@@ -15,6 +15,26 @@ const sources = {
 
 const userFacing = Object.values(sources).join('\n');
 
+describe('competitor editor quality contract', () => {
+  it('uses latest-request-wins for editor loading and state updates', () => {
+    assert.ok(sources.competitors.includes('let editorRequestSeq = 0'));
+    assert.ok(sources.competitors.includes('const requestSeq = ++editorRequestSeq'));
+    assert.ok(sources.competitors.includes('requestSeq !== editorRequestSeq'));
+    assert.ok(sources.competitors.includes('requestSeq === editorRequestSeq'));
+  });
+
+  it('keeps popup actions above the device safe area', () => {
+    assert.ok(sources.competitors.includes('padding: 16px 16px calc(16px + env(safe-area-inset-bottom));'));
+  });
+
+  it('uses native button semantics for the manage action', () => {
+    assert.ok(sources.strip.includes('<button type="button" class="comp-manage"'));
+    for (const reset of ['border: 0', 'background: transparent', 'padding: 0', 'font: inherit']) {
+      assert.ok(sources.strip.includes(reset), `缺少按钮样式重置：${reset}`);
+    }
+  });
+});
+
 describe('hotel add copy', () => {
   it('uses add-my-hotel copy across user-facing pages', () => {
     assert.ok(sources.home.includes('添加你的酒店，开启价格监控'));

@@ -98,6 +98,15 @@ describe('h5 home data sources', () => {
 
   it('guards multi-hotel detail requests against stale responses', () => {
     assert.ok(homeSource.includes('requestedHotelId'));
+    assert.ok(homeSource.includes('let detailRequestSeq = 0'));
+    assert.ok(homeSource.includes('const requestSeq = ++detailRequestSeq'));
+    assert.ok(homeSource.includes('requestSeq !== detailRequestSeq'));
     assert.ok(homeSource.includes('currentHotelId.value !== requestedHotelId'));
+  });
+
+  it('writes the normalized alert summary returned by the API', () => {
+    assert.ok(homeSource.includes('alertSummary.value ='));
+    assert.ok(homeSource.includes('unreadCount: Number(alertResp?.unreadCount || 0)'));
+    assert.ok(homeSource.includes('pendingCount: Number(alertResp?.pendingCount || 0)'));
   });
 });

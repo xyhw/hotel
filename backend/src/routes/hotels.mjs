@@ -147,12 +147,19 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
     }
 
     if (shouldRefreshCompetitorCandidates(item, forceRefresh)) {
-      const nearbyRows = await searchNearby(Number(item.lat), Number(item.lng), 3, String(item.city || ''), {
-        providerId: String(item.providerId || '').trim(),
-        providerHotelId: String(item.providerHotelId || '').trim(),
-        hotelId: String(item.hotelId || '').trim(),
-        cityCode: String(item.cityCode || '').trim(),
-      }).catch(() => []);
+      let nearbyRows = [];
+      try {
+        nearbyRows = await searchNearby(Number(item.lat), Number(item.lng), 3, String(item.city || ''), {
+          providerId: String(item.providerId || '').trim(),
+          providerHotelId: String(item.providerHotelId || '').trim(),
+          hotelId: String(item.hotelId || '').trim(),
+          cityCode: String(item.cityCode || '').trim(),
+        });
+      } catch {
+        if (forceRefresh) {
+          return res.status(502).json({ error: '候选酒店刷新失败，请稍后重试' });
+        }
+      }
       nearbyCandidates = normalizeNearbyCandidateRows(nearbyRows, item.hotelId);
       item.nearbyCandidates = nearbyCandidates;
       nearbySource = 'live';

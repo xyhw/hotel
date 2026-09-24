@@ -25,10 +25,6 @@
       <van-field v-model="loginForm.username" label="账号" placeholder="请输入用户名或邮箱" />
       <van-field v-model="loginForm.password" label="密码" type="password" placeholder="请输入密码" />
       <van-button block type="primary" :loading="loadingLogin" @click="onLogin">登录</van-button>
-      <div class="wechat-login-row">
-        <van-button block type="success" :loading="loadingWechat" @click="onWechatLogin">微信登录</van-button>
-      </div>
-      <div class="helper-text">首次使用微信登录将自动创建账号。</div>
       <div class="link-row">
         <span class="link-btn" @click="forgotVisible = true">忘记密码？</span>
       </div>
@@ -71,7 +67,6 @@ const devResetUrl = ref('')
 const loadingLogin = ref(false)
 const loadingRegister = ref(false)
 const loadingForgot = ref(false)
-const loadingWechat = ref(false)
 
 function nextPath() {
   return normalizeRelativeRedirect(route.query.redirect, '/')
@@ -88,34 +83,6 @@ const onLogin = async () => {
     showToast(e.message || '登录失败')
   } finally {
     loadingLogin.value = false
-  }
-}
-
-const onWechatLogin = async () => {
-  loadingWechat.value = true
-  try {
-    const appId = import.meta.env.VITE_WX_MP_APPID
-    const h5BaseUrl = import.meta.env.VITE_H5_BASE_URL || window.location.origin
-    
-    if (!appId) {
-      showToast('微信登录未配置')
-      return
-    }
-    
-    // 构建微信授权 URL
-    const callbackUrl = `${h5BaseUrl}/auth/callback`
-    const encodedCallback = encodeURIComponent(callbackUrl)
-    const state = encodeURIComponent(nextPath())
-    const scope = 'snsapi_base' // 静默授权
-    
-    const oauthUrl = `https://open.weixin.qq.com/connect/oauth2/authorize?appid=${appId}&redirect_uri=${encodedCallback}&response_type=code&scope=${scope}&state=${state}#wechat_redirect`
-    
-    // 跳转到微信授权页
-    window.location.href = oauthUrl
-  } catch (e: any) {
-    showToast(e.message || '微信登录失败')
-  } finally {
-    loadingWechat.value = false
   }
 }
 
@@ -165,7 +132,6 @@ async function onForgotPassword() {
 .auth-point span { font-size: 11px; letter-spacing: 0.12em; color: var(--text-soft); }
 .auth-point strong { font-size: 13px; line-height: 1.5; color: var(--text-strong); }
 .auth-panel { position: relative; }
-.wechat-login-row { margin-top: 12px; }
 .link-row { margin-top: 10px; text-align: right; }
 .link-btn { font-size: 13px; color: var(--accent-primary); }
 .popup-title { font-size: 16px; font-weight: 700; margin-bottom: 12px; color: var(--text-strong); }

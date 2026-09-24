@@ -1,6 +1,6 @@
 # HotelRadar 生产 RUNBOOK
 
-更新时间：2026-08-03
+更新时间：2026-09-24
 
 > 主目录仅为生产交付树：`backend` / `admin` / `frontend-h5` / `shared`。  
 > 开发说明、冻结小程序、旧 compose 均在 `_archive/`。
@@ -10,7 +10,7 @@
 | 服务 | 端口 |
 |---|---|
 | backend API | `3000` |
-| Mongo（compose 映射） | 宿主机 `27018` → 容器 `27017` |
+| Mongo（宿主直启容器，host 网络） | `27018`（mongod 直接监听宿主端口，无端口映射；容器内 `27017` 不通） |
 | admin 预览（可选） | `5175` |
 | H5 预览（可选） | `5173` |
 
@@ -43,7 +43,7 @@ cd /home/bttme/hotelradar-v1.01/backend
 npm ci --omit=dev
 npm start
 
-# 可选：PM2（仅托管 backend；NODE_ENV=production）
+# 可选：PM2 托管三应用（backend / H5 / admin；NODE_ENV=production）
 cd /home/bttme/hotelradar-v1.01
 # 请确保 JWT_SECRET 等已在环境或 .env 中配置
 pm2 startOrReload ecosystem.config.json
@@ -57,7 +57,8 @@ cd frontend-h5 && npm ci && npm run build
 cd ../admin && npm ci && npm run build
 ```
 `Dockerfile.app` 已包含 H5；Admin 通常单独 Nginx/静态托管。  
-`ecosystem.config.json` 只守护 backend，不再拉起 Vite 开发服。
+`ecosystem.config.json` 托管三应用：backend、H5、Admin（H5/Admin 为 Vite dev server 预览）。  
+当前生产 Mongo 为手工直启的 host 网络容器（`mongod --port 27018 --replSet rs0`），与 compose 文件中的端口映射写法不同，勿照搬 compose 重启。
 
 ## 三、验收
 

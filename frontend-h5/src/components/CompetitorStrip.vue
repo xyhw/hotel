@@ -6,7 +6,7 @@
     </div>
 
     <div v-if="!competitors.length" class="comp-empty">
-      尚无竞争圈数据，认领后会自动按同集团就近填充
+      尚无竞争圈数据，添加酒店后会自动按同集团就近建立竞争圈
     </div>
 
     <div v-else class="comp-list">

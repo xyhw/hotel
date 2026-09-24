@@ -26,7 +26,7 @@
           </div>
           <div class="result-right">
             <van-button v-if="item._monitored" size="small" plain type="success" @click="goDetail(item)">查看详情</van-button>
-            <van-button v-else size="small" type="primary" @click="add(item)">加入监控</van-button>
+            <van-button v-else size="small" type="primary" @click="add(item)">添加为我的酒店</van-button>
           </div>
         </div>
       </div>
@@ -116,11 +116,11 @@ const add = async (item: any) => {
       detailUrl: item.detailUrl,
     }
     await addMonitor(payload)
-    showToast('已加入监控，可在设置里自定义竞争圈酒店')
+    showToast('酒店添加成功，接下来可以设置竞争圈。')
     monitoredIds.value.add(String(payload.hotelId))
     markResultsMonitored()
   } catch (e: any) {
-    showToast(e.message || '加入失败')
+    showToast(e.message || '添加失败')
   }
 }
 

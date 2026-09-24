@@ -20,7 +20,7 @@
     </div>
 
     <div v-else-if="list.length===0" class="card">
-      <van-empty description="还没有认领酒店" />
+      <van-empty description="还没有添加酒店" />
     </div>
 
     <div v-else class="monitor-list">

@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import type { RouteRecordRaw } from 'vue-router'
 import Home from '../pages/Home.vue'
 import Search from '../pages/Search.vue'
 import MonitorList from '../pages/MonitorList.vue'
@@ -18,7 +19,7 @@ import AuthCallback from '../pages/AuthCallback.vue'
 import { getAdminRouteRecords } from '../admin/featureMap.js'
 import { getMe } from '../services/auth'
 
-const routes = [
+const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'Login', component: Login },
   { path: '/reset-password', name: 'ResetPassword', component: ResetPassword },
   { path: '/verify-email', name: 'VerifyEmail', component: VerifyEmail },

@@ -17,9 +17,9 @@
         </div>
       </div>
       <div class="card claim-guide">
-        <div class="claim-title">认领你的酒店，开始监控</div>
-        <div class="claim-sub">添加后自动开始采集价格与库存，并配置你的竞争圈。</div>
-        <van-button type="primary" block @click="goSearchPage">立即认领</van-button>
+        <div class="claim-title">添加你的酒店，开启价格监控</div>
+        <div class="claim-sub">添加酒店后，系统将自动采集价格、库存，并为你建立竞争圈。</div>
+        <van-button type="primary" block @click="goSearchPage">添加我的酒店</van-button>
       </div>
     </template>
 
@@ -72,7 +72,7 @@
 
       <!-- 多店入口（hotelLimit>1 才显示） -->
       <div v-if="canClaimMore" class="claim-more-row">
-        <van-button size="small" plain type="primary" @click="goSearchPage">+ 认领酒店</van-button>
+        <van-button size="small" plain type="primary" @click="goSearchPage">+ 添加其他酒店</van-button>
       </div>
 
       <van-popup v-model:show="showHotelSelector" position="bottom" round :style="{ maxHeight: '64%' }">

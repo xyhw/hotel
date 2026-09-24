@@ -10,11 +10,11 @@ const competitorStrip = readFileSync(new URL('../src/components/CompetitorStrip.
 const latestAlertsCard = readFileSync(new URL('../src/components/LatestAlertsCard.vue', import.meta.url), 'utf8');
 
 describe('h5 home cockpit three states', () => {
-  it('renders claim guide when no hotel claimed', () => {
-    // 态一：未认领 → 引导卡 + 立即认领按钮
+  it('renders add-hotel guide when no hotel has been added', () => {
+    // 态一：未添加 → 引导卡 + 添加我的酒店按钮
     assert.ok(homeSource.includes('claimedHotels.length===0'));
-    assert.ok(homeSource.includes('认领你的酒店，开始监控'));
-    assert.ok(homeSource.includes('立即认领'));
+    assert.ok(homeSource.includes('添加你的酒店，开启价格监控'));
+    assert.ok(homeSource.includes('添加我的酒店'));
   });
 
   it('renders cockpit with competitor strip and latest alerts once claimed', () => {
@@ -46,7 +46,7 @@ describe('h5 home cockpit three states', () => {
   });
 
   it('gates claim-more entry by hotelLimit', () => {
-    // 免费用户不显示 [+ 认领酒店]，避免点击即 403
+    // 免费用户不显示添加其他酒店入口，避免点击即 403
     assert.ok(homeSource.includes('canClaimMore'));
     assert.ok(homeSource.includes('hotelLimit'));
   });

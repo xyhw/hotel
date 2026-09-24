@@ -77,8 +77,8 @@
     </template>
 
     <div v-else class="card">
-      <van-empty description="还没有认领酒店，先认领你的酒店开始监控" />
-      <van-button block type="primary" style="margin-top:12px;" @click="goSearch">去认领酒店</van-button>
+      <van-empty description="还没有添加酒店，请先添加酒店开始监控" />
+      <van-button block type="primary" style="margin-top:12px;" @click="goSearch">添加我的酒店</van-button>
     </div>
   </div>
 </template>

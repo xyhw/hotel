@@ -6,7 +6,7 @@
   </div>
   <van-tabbar v-if="showTabbar" v-model="active" route class="app-tabbar">
     <van-tabbar-item to="/">首页</van-tabbar-item>
-    <van-tabbar-item to="/monitors">监控列表</van-tabbar-item>
+    <van-tabbar-item to="/monitors">我的酒店</van-tabbar-item>
     <van-tabbar-item to="/alerts">预警</van-tabbar-item>
     <van-tabbar-item to="/analytics">AI建议</van-tabbar-item>
     <van-tabbar-item to="/profile">我的</van-tabbar-item>

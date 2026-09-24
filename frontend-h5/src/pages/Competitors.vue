@@ -15,7 +15,7 @@
       </div>
 
       <van-skeleton v-if="loading" title :row="3" />
-      <van-empty v-else-if="monitors.length===0" description="还没有认领酒店" />
+      <van-empty v-else-if="monitors.length===0" description="请先添加酒店" />
       <div v-else class="monitor-list">
         <div v-for="item in monitors" :key="item.hotelId" class="monitor-row" @click="openEditor(item)">
           <div class="monitor-main">

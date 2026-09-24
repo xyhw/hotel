@@ -86,7 +86,9 @@ Body 可选字段：
 ## 2) 酒店 hotels
 
 ### 2.1 搜索酒店
-`GET /api/hotels/search?q=关键词&city=城市`（需登录）
+`GET /api/hotels/search?providerId=jinjiang&q=关键词&city=城市`（需登录）
+
+`providerId` 为必填，可选值为 `jinjiang`、`huazhu`。
 
 ### 2.2 附近酒店
 `GET /api/hotels/nearby?lat=31.2&lng=121.4&radius=3`（需登录）
@@ -103,6 +105,8 @@ Body:
 ```json
 {
   "hotelId": "JJ123",
+  "providerId": "jinjiang",
+  "providerHotelId": "JJ123",
   "name": "酒店名",
   "brand": "可选",
   "city": "可选",

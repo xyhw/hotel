@@ -25,10 +25,18 @@ describe('h5 home cockpit three states', () => {
     assert.ok(homeSource.includes('最新预警'));
   });
 
-  it('supports multi-hotel switching with chips', () => {
-    // 态三：多店 chips 切换
+  it('uses a bottom-sheet selector for multiple hotels', () => {
     assert.ok(homeSource.includes('claimedHotels.length > 1'));
-    assert.ok(homeSource.includes('switchHotel'));
+    assert.ok(homeSource.includes('当前酒店'));
+    assert.ok(homeSource.includes('选择我的酒店'));
+    assert.ok(homeSource.includes('van-popup'));
+    assert.ok(homeSource.includes('showHotelSelector'));
+    assert.ok(homeSource.includes('selectHotel'));
+    assert.equal(homeSource.includes('hotel-chips'), false);
+  });
+
+  it('keeps the selector hidden for a single hotel', () => {
+    assert.ok(homeSource.includes('v-if="claimedHotels.length > 1"'));
   });
 
   it('removes legacy search box from home', () => {

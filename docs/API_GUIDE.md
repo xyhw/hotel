@@ -91,12 +91,12 @@ Body 可选字段：
 ### 2.2 附近酒店
 `GET /api/hotels/nearby?lat=31.2&lng=121.4&radius=3`（需登录）
 
-### 2.3 我的酒店列表（认领的监控项）
+### 2.3 我的酒店列表（用户添加的酒店）
 `GET /api/hotels/monitor`（需登录）
 
-> 语义说明：`MonitorList` 集合即用户认领的“我的酒店”；每条记录内嵌 `competitorHotels[]` 为其竞争圈。
+> 语义说明：`MonitorList` 集合表示用户添加的“我的酒店”；每条记录内嵌 `competitorHotels[]` 为其竞争圈。
 
-### 2.4 认领我的酒店
+### 2.4 添加我的酒店
 `POST /api/hotels/monitor`（需登录）
 
 Body:

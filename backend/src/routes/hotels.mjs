@@ -305,7 +305,12 @@ router.post('/monitor',
     triggerScrape(req.user, [item], { manual: true, source: 'monitor_add' })
       .catch((e) => console.error('[monitor.add] immediate scrape failed:', e?.message || e));
 
-    res.json({ ok: true, item, nearbyCandidates, message: '认领成功，可在设置里自定义竞争圈酒店' });
+    res.json({
+      ok: true,
+      item,
+      nearbyCandidates,
+      message: '酒店添加成功，接下来可以设置竞争圈。',
+    });
   } catch (err) { next(err); }
 });
 

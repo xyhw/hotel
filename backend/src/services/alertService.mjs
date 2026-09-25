@@ -6,6 +6,8 @@ import User from '../models/User.mjs';
 import dayjs from 'dayjs';
 import * as wechatMp from './wechatMpService.mjs';
 import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
+import MonitorList from '../models/MonitorList.mjs';
+import { buildCompareAlertSignals } from './compareService.mjs';
 
 const ALERT_TYPE_BY_METRIC = {
   price_change_pct: 'price_change',
@@ -156,6 +158,139 @@ export function buildMetricValue(metric, ctx) {
  * @param {string} hotelId
  * @param {Object} latest - 最新采集记录
  */
+// 对比类预警：竞对补采落库后触发。对比 metric 对所有套餐开放（免费留存钩子），
+// 因此这里不做 user.plan === 'free' 排除；主店类指标仍由 checkAlerts 保留 pro+ 限制。
+export async function checkCompareAlerts(userId, hotelId, latest) {
+  const user = await User.findById(userId);
+  if (!user || !user.isPlanActive()) return;
+
+  await ensureBaselineAlertRules(userId);
+
+  const monitor = await MonitorList.findOne({ userId, hotelId: String(hotelId) }).lean();
+  if (!monitor) return;
+
+  // 竞对列表：主店最新快照的 nearby（与 compare 口径一致）
+  const myLatest = await ScrapeRecord.findOne({ userId, hotelId: String(hotelId) })
+    .sort({ scrapedAt: -1 }).lean();
+  if (!myLatest) return;
+  const nearby = Array.isArray(myLatest.nearby) ? myLatest.nearby : [];
+  if (!nearby.length) return;
+
+  // 竞对房型数据：各竞对最新独立 ScrapeRecord
+  const compRecords = [];
+  for (const n of nearby) {
+    const compId = String(n.hotelId || n.providerHotelId || '');
+    if (!compId) continue;
+    const rec = await ScrapeRecord.findOne({ userId, hotelId: compId })
+      .sort({ scrapedAt: -1 }).lean();
+    if (rec && Array.isArray(rec.rooms) && rec.rooms.length) {
+      compRecords.push({
+        hotelId: compId,
+        hotelName: n.name || rec.hotelName || '',
+        minPrice: rec.minPrice ?? n.minPrice ?? null,
+        soldOutRate: rec.soldOutRate ?? null,
+        rooms: rec.rooms,
+      });
+    }
+  }
+  if (!compRecords.length) return;
+
+  const signals = buildCompareAlertSignals(
+    { minPrice: myLatest.minPrice, rooms: myLatest.rooms },
+    compRecords
+  );
+  if (!signals.length) return;
+
+  const rules = await AlertRule.find({
+    userId,
+    enabled: true,
+    metric: { $in: ['competitor_price_below_mine', 'competitor_soldout_chance'] },
+    $or: [{ scope: 'global' }, { scope: 'hotel', hotelId }],
+  }).lean();
+
+  for (const rule of rules) {
+    for (const sig of signals) {
+      // 价格低于我：对方对标房型比我便宜 pct = -gapPct
+      // 机会提醒：竞对售罄率达阈值且我价更低
+      const value = rule.metric === 'competitor_price_below_mine'
+        ? (sig.gapPct < 0 ? -sig.gapPct : 0)
+        : (sig.soldOutRate != null && sig.myPrice > 0 && sig.compPrice > sig.myPrice ? sig.soldOutRate : 0);
+      if (!value || !evaluateRule(rule, Number(value))) continue;
+
+      const cooldown = Math.max(1, Number(rule.cooldownMinutes || 60));
+      const since = new Date(Date.now() - cooldown * 60 * 1000);
+      const exists = await Alert.findOne({
+        userId, hotelId, ruleId: rule._id,
+        'basis.competitorHotelId': sig.competitorHotelId,
+        sentAt: { $gte: since },
+      });
+      if (exists) continue;
+
+      const hotelName = latest?.hotelName || myLatest.hotelName || '';
+      const gapYuan = Math.round((sig.myPrice - sig.compPrice) * 10) / 10;
+      const gapPctTxt = sig.myPrice > 0
+        ? Math.round((gapYuan / sig.myPrice) * 1000) / 10
+        : 0;
+      const detail = rule.metric === 'competitor_price_below_mine'
+        ? `竞对「${sig.competitorName}」${sig.roomName} ¥${sig.compPrice}，低于你 ¥${sig.myPrice} 约 ${gapPctTxt}%`
+        : `竞对「${sig.competitorName}」售罄率 ${sig.soldOutRate}%，你最低价低于它 ¥${gapYuan} —— 满房机会`;
+
+      const created = await Alert.create({
+        userId,
+        hotelId,
+        hotelName,
+        type: resolveAlertType(rule.metric),
+        ruleId: rule._id,
+        scrapeRecordId: myLatest?._id || null,
+        ruleName: rule.name,
+        title: `${hotelName} · ${rule.name}`,
+        detail,
+        severity: rule.severity || 'medium',
+        status: 'pending',
+        basis: {
+          metric: rule.metric,
+          value: Number(value),
+          operator: rule.operator,
+          threshold: rule.threshold,
+          thresholdMax: rule.thresholdMax ?? null,
+          competitorHotelId: sig.competitorHotelId,
+          competitorName: sig.competitorName,
+          roomName: sig.roomName,
+          myPrice: sig.myPrice,
+          competitorPrice: sig.compPrice,
+          gapPct: sig.gapPct,
+          soldOutRate: sig.soldOutRate,
+          eventDate: myLatest.date || null,
+          eventSlot: myLatest.scrapedAt || null,
+          eventScope: 'today',
+        },
+        actionSuggestion: rule.actionSuggestion || '',
+        actionUrl: `/circle/competitor/${sig.competitorHotelId}`,
+        sentAt: new Date(),
+      });
+
+      // 推送通道（微信）当前不可达，保持 skipped 兼容；智能体推送另立里程碑对接
+      if (rule.notifyMode !== 'silent') {
+        const alertId = created._id;
+        Promise.resolve()
+          .then(() => pushAlertNotification(user, rule, Number(value), latest, myLatest))
+          .then(async (res) => {
+            if (res?.success === true) {
+              await Alert.findByIdAndUpdate(alertId, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '' });
+            } else if (res?.skipped) {
+              await Alert.findByIdAndUpdate(alertId, { pushStatus: 'skipped', pushSkipped: res.skipped, pushError: '' });
+            }
+          })
+          .catch(async (err) => {
+            await Alert.findByIdAndUpdate(alertId, { pushStatus: 'failed', pushError: String(err?.message || err).slice(0, 500) }).catch(() => {});
+          });
+      }
+
+      console.log(`[alert] 对比预警: ${detail}`);
+    }
+  }
+}
+
 export async function checkAlerts(userId, hotelId, latest) {
   const user = await User.findById(userId);
   if (!user || !user.isPlanActive() || user.plan === 'free') return;

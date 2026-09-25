@@ -3,7 +3,7 @@ import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import ScrapeJob from '../models/ScrapeJob.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { checkScrapeWindowAsync } from '../utils/scheduleHelper.mjs';
-import { checkAlerts } from './alertService.mjs';
+import { checkAlerts, checkCompareAlerts } from './alertService.mjs';
 import { searchNearby } from './hotelSearch.mjs';
 import { normalizeProviderContext } from './providerCatalog.mjs';
 import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
@@ -552,6 +552,20 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
     // 写入本轮缓存，供同一酒店的其他订阅用户复用
     _competitorPriceCache.set(cacheKey, nearby);
     setTimeout(() => _competitorPriceCache.delete(cacheKey), COMPETITOR_CACHE_TTL_MS);
+
+    // v2 M3：竞对房型数据已落库，数据最新鲜——触发对比类预警（失败不阻断）
+    try {
+      await checkCompareAlerts(user._id, hotel.hotelId, savedRecord);
+    } catch (err) {
+      console.error('[scrape] 对比预警评估失败:', err?.message || err);
+    }
+
+    // v2 M3：竞对房型数据已落库，数据最新鲜——触发对比类预警（失败不阻断）
+    try {
+      await checkCompareAlerts(user._id, hotel.hotelId, savedRecord);
+    } catch (err) {
+      console.error('[scrape] 对比预警评估失败:', err?.message || err);
+    }
 
     await MonitorList.findOneAndUpdate(
       { userId: user._id, hotelId: hotel.hotelId },

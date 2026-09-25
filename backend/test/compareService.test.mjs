@@ -72,3 +72,10 @@ test('matchCounterpartRoom matches exact name, then contains, then lowest-price 
   // 兜底：对方无同名房型 → 对方最低价房型
   assert.deepEqual(matchCounterpartRoom(myRooms, [{ name: '商务双床房', minPrice: 315 }], '标准双床房'), { name: '商务双床房', minPrice: 315 })
 })
+
+test('monitor routes expose compare endpoints', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('../src/routes/monitor.mjs', import.meta.url), 'utf8')
+  assert.ok(src.includes('/compare/:hotelId'), '缺少 compare 路由')
+  assert.ok(src.includes('/compare/:hotelId/competitor/:competitorHotelId'), '缺少竞对下钻路由')
+  assert.ok(src.includes('buildComparePayload'), '路由应使用 compareService 装配函数')
+})

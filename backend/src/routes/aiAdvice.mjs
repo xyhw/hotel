@@ -8,7 +8,8 @@ import AiAdvicePageCache from '../models/AiAdvicePageCache.mjs';
 import AiAdviceFeedback from '../models/AiAdviceFeedback.mjs';
 import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys, buildThresholdSnapshot } from '../services/aiAdviceFeedback.mjs';
-import { buildRangeAdviceCore } from '../services/adviceCore.mjs';
+import { buildRangeAdviceCore, extractSignalsFromCompare } from '../services/adviceCore.mjs';
+import { buildPriceCompareMatrix } from '../services/compareService.mjs';
 import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap } from '../services/entitlements.mjs';
 import { buildNearbyDisplayRows } from '../services/nearbyContext.mjs';
@@ -667,7 +668,42 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
     weekendPremiumUp: ruleConfig?.range?.weekendPremiumUp ?? dynamicThresholdsRaw.weekendPremiumUp,
     gapVsNearbyUp: ruleConfig?.range?.gapVsNearbyUp ?? dynamicThresholdsRaw.gapVsNearbyUp,
   };
-  const rangeBaseAdvice = buildRangeAdviceCore('future7d', recordsOut, futurePrices, dynamicThresholds);
+  // v2 M3：注入竞争圈对比信号（房型级对标/集体降价/机会窗口），供 adviceCore 激活竞争配置位
+  let compareData = null;
+  try {
+    const monitor = await MonitorList.findOne({ userId, hotelId }).lean();
+    if (monitor) {
+      const myLatest = await ScrapeRecord.findOne({ userId, hotelId }).sort({ scrapedAt: -1 }).lean();
+      if (myLatest) {
+        const latestNearby = (myLatest.nearby || []).map(n => ({
+          hotelId: n.hotelId || n.providerHotelId || '',
+          hotelName: n.name || '',
+          minPrice: n.minPrice ?? null,
+        }));
+        const competitorRooms = {};
+        const competitorSeries = {};
+        for (const n of latestNearby) {
+          const compId = String(n.hotelId || '');
+          if (!compId) continue;
+          const compRecs = await ScrapeRecord.find({ userId, hotelId: compId }).sort({ scrapedAt: -1 }).limit(2).lean();
+          if (compRecs.length) {
+            competitorRooms[compId] = (compRecs[0].rooms || []).map(r => ({ name: r.name, minPrice: r.minPrice, soldOutRate: r.soldOutRate }));
+            competitorSeries[compId] = compRecs.slice().reverse().map(r => ({ date: r.date, price: Number(r.minPrice) > 0 ? Number(r.minPrice) : null }));
+          }
+        }
+        const myRooms = (myLatest.rooms || []).map(r => ({ name: r.name, minPrice: r.minPrice }));
+        compareData = {
+          matrix: buildPriceCompareMatrix({ minPrice: myLatest.minPrice, rooms: myRooms }, latestNearby),
+          competitorRooms,
+          competitorSeries,
+        };
+      }
+    }
+  } catch (err) {
+    console.error('[aiAdvice] 对比信号组装失败:', err?.message || err);
+  }
+  const compareSignals = compareData ? extractSignalsFromCompare(compareData) : null;
+  const rangeBaseAdvice = buildRangeAdviceCore('future7d', recordsOut, futurePrices, dynamicThresholds, { compareSignals });
   const rangeAdvice = await applyLlmAdviceIfEnabled({
     scope: 'future7d',
     hotel: {
@@ -680,6 +716,7 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
     extra: {
       futurePrices: (futurePrices || []).slice(0, 7),
       slot: selected?.scrapedAt || null,
+      compareSignals,
     }
   });
 

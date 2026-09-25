@@ -878,10 +878,22 @@ const restoreAlertsContext = async () => {
 }
 
 const goEventDetail = () => {
-  const hotelId = selectedAlert.value?.hotelId
+  const alert = selectedAlert.value
+  const hotelId = alert?.hotelId
   if (!hotelId) return showToast('该预警没有关联酒店')
 
-  const basis = selectedAlert.value?.basis || {}
+  const basis = alert?.basis || {}
+
+  // v2 M3：对比类预警（竞对价格低于我 / 竞对高售罄机会）直接跳竞对下钻页
+  const isCompareAlert = ['competitor_price_below_mine', 'competitor_soldout_chance'].includes(String(basis.metric))
+  const competitorHotelId = String(basis.competitorHotelId || '').trim()
+  if (isCompareAlert && competitorHotelId) {
+    saveAlertsContext()
+    showHandlePopup.value = false
+    router.push(`/circle/competitor/${competitorHotelId}?from=${encodeURIComponent(hotelId)}`)
+    return
+  }
+
   const scope = ['today', 'yesterday', '7d', 'future7d'].includes(String(basis.eventScope))
     ? String(basis.eventScope)
     : 'today'

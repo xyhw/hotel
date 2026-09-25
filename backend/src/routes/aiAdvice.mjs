@@ -671,9 +671,9 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
   // v2 M3：注入竞争圈对比信号（房型级对标/集体降价/机会窗口），供 adviceCore 激活竞争配置位
   let compareData = null;
   try {
-    const monitor = await MonitorList.findOne({ userId: req.user._id, hotelId }).lean();
+    const monitor = await MonitorList.findOne({ userId: user._id, hotelId }).lean();
     if (monitor) {
-      const myLatest = await ScrapeRecord.findOne({ userId: req.user._id, hotelId }).sort({ scrapedAt: -1 }).lean();
+      const myLatest = await ScrapeRecord.findOne({ userId: user._id, hotelId }).sort({ scrapedAt: -1 }).lean();
       if (myLatest) {
         const latestNearby = (myLatest.nearby || []).map(n => ({
           hotelId: n.hotelId || n.providerHotelId || '',
@@ -685,7 +685,7 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
         for (const n of latestNearby) {
           const compId = String(n.hotelId || '');
           if (!compId) continue;
-          const compRecs = await ScrapeRecord.find({ userId: req.user._id, hotelId: compId }).sort({ scrapedAt: -1 }).limit(2).lean();
+          const compRecs = await ScrapeRecord.find({ userId: user._id, hotelId: compId }).sort({ scrapedAt: -1 }).limit(2).lean();
           if (compRecs.length) {
             competitorRooms[compId] = (compRecs[0].rooms || []).map(r => ({ name: r.name, minPrice: r.minPrice, soldOutRate: r.soldOutRate }));
             competitorSeries[compId] = compRecs.slice().reverse().map(r => ({ date: r.date, price: Number(r.minPrice) > 0 ? Number(r.minPrice) : null }));

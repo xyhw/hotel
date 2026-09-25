@@ -80,11 +80,14 @@ app.use('/api/wechat', wechatRoutes);
 app.use('/api/admin', adminRoutes);
 
 // 健康检查
+const { version: APP_VERSION } = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+);
 const healthHandler = (req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    version: '0.1.0',
+    version: APP_VERSION,
     env: process.env.NODE_ENV || 'development'
   });
 };

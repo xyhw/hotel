@@ -466,6 +466,8 @@ const metricTextMap: Record<string, string> = {
   low_stock_count: '库存紧张房型数',
   consecutive_soldout_3d: '连续 3 天高售罄',
   weekend_surge_pct: '周末涨幅',
+  competitor_price_below_mine: '竞对价格低于我',
+  competitor_soldout_chance: '竞对高售罄机会',
 }
 
 const basisLabelMap: Record<string, string> = {

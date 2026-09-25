@@ -610,28 +610,34 @@ async function fetchHotelSnapshot(hotel, { manual, checkIn, checkOut, jobIds = [
   return { data: result.data, fetchRetryUsed };
 }
 
-async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed, today, checkIn, checkOut, manual: _manual, markJobSuccess = true, spawnChildren = true }) {
-  const hotelCtx = normalizeProviderContext(hotel);
-  const rooms = (data.rooms || []).map(r => {
-    const rates = r.rates || [];
-    const prices = rates.map(rt => rt.price).filter(p => p > 0);
-    const minPrice = prices.length ? Math.min(...prices) : 0;
-    const stock = r.maxRoom ?? r.stock ?? (rates[0]?.quota ?? 0);
-    return {
-      name: r.roomType || r.roomName || r.name,
-      area: r.area || '',
-      minPrice,
-      stock,
-      status: calcStatus(stock),
-    };
+// v2.0：房型归一化 + 统计公共口径，主采与竞对落库共用，避免两处漂移
+// 同时兼容采集器原始房型（带 rates[]）与已归一化房型（minPrice/stock 平铺）
+export function buildRoomsStats(rawRooms) {
+  const rooms = (rawRooms || []).map((r) => {
+    const hasRates = Array.isArray(r.rates) && r.rates.length > 0;
+    const name = r.roomType || r.roomName || r.name || '';
+    const area = r.area || '';
+    const minPrice = hasRates
+      ? (() => { const ps = (r.rates || []).map((rt) => rt.price).filter((p) => p > 0); return ps.length ? Math.min(...ps) : 0; })()
+      : Math.max(0, Number(r.minPrice) || 0);
+    const stock = hasRates
+      ? (r.maxRoom ?? r.stock ?? (r.rates[0]?.quota ?? 0))
+      : Math.max(0, Number(r.stock ?? 0) || 0);
+    return { name, area, minPrice, stock, status: calcStatus(stock) };
   });
 
-  const prices = rooms.map(r => r.minPrice).filter(p => p > 0);
+  const prices = rooms.map((r) => r.minPrice).filter((p) => p > 0);
   const minPrice = prices.length ? Math.min(...prices) : 0;
   const avgPrice = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : 0;
   const maxPrice = prices.length ? Math.max(...prices) : 0;
-  const soldOut = rooms.filter(r => r.status === '售罄').length;
-  const soldOutRate = rooms.length ? Math.round(soldOut / rooms.length * 100) : 0;
+  const soldOut = rooms.filter((r) => r.status === '售罄').length;
+  const soldOutRate = rooms.length ? Math.round((soldOut / rooms.length) * 100) : 0;
+  return { rooms, minPrice, avgPrice, maxPrice, soldOutRate };
+}
+
+async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed, today, checkIn, checkOut, manual: _manual, markJobSuccess = true, spawnChildren = true }) {
+  const hotelCtx = normalizeProviderContext(hotel);
+  const { rooms, minPrice, avgPrice, maxPrice, soldOutRate } = buildRoomsStats(data.rooms || []);
 
   const roomCount = Number(data?.roomCount || data?.hotelInfo?.roomCount || data?.base?.roomCount || 0) || null;
   const renovationTime = String(data?.renovationTime || data?.hotelInfo?.renovationTime || data?.base?.renovationTime || '').trim();

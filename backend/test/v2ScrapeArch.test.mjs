@@ -10,20 +10,21 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 describe('v2.0 scrape architecture contracts', () => {
   test('buildRoomsStats normalizes rooms and stats (shared by main + competitor)', async () => {
     const mod = await import('../src/services/scrapeService.mjs');
+    // 采集器原始房型格式（rates 数组），与主采同一口径
     const stats = mod.buildRoomsStats([
-      { name: '高级大床房', minPrice: 273, stock: 8 },
-      { name: '商务双床房', minPrice: 0, stock: 0 },
-      { name: '高级双床房', minPrice: 315, stock: 2 },
+      { roomType: '高级大床房', rates: [{ price: 273 }, { price: 281 }], maxRoom: 8 },
+      { roomType: '商务双床房', rates: [{ price: 0 }], quota: 0, stock: 0 },
+      { roomType: '高级双床房', rates: [{ price: 315 }], stock: 2 },
     ]);
     assert.equal(stats.minPrice, 273);
-    assert.equal(stats.avgPrice, Math.round((273 + 0 + 315) / 3));
+    assert.equal(stats.avgPrice, 294);
     assert.equal(stats.maxPrice, 315);
     assert.equal(stats.rooms.length, 3);
     // 库存 0 → 售罄；库存 2 → 紧张；库存 8 → 充足
     const byName = Object.fromEntries(stats.rooms.map((r) => [r.name, r]));
-    assert.equal(byName['高级双床房'].status, '紧张');
-    assert.equal(byName['商务双床房'].status, '售罄');
     assert.equal(byName['高级大床房'].status, '充足');
+    assert.equal(byName['商务双床房'].status, '售罄');
+    assert.equal(byName['高级双床房'].status, '紧张');
     // 空输入
     assert.deepEqual(mod.buildRoomsStats([]), { rooms: [], minPrice: 0, avgPrice: 0, maxPrice: 0, soldOutRate: 0 });
   });

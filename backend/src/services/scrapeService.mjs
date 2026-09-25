@@ -481,6 +481,13 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
         const pointAdvice = buildAiAdvice(latest7d, { rooms: savedRecord?.rooms || [], nearby: cached });
         await ScrapeRecord.findByIdAndUpdate(savedRecord._id, { nearby: cached, pointAdvice });
         console.log(`[scrape] ♻️ ${hotel.name} 竞争圈补采命中缓存 nearby:${cached.length}`);
+
+        // v2 M3：缓存命中分支同样触发对比预警（竞对数据本轮已落库或已存在）
+        try {
+          await checkCompareAlerts(user._id, hotel.hotelId, savedRecord);
+        } catch (err) {
+          console.error('[scrape] 对比预警评估失败:', err?.message || err);
+        }
         return cached;
       }
     }

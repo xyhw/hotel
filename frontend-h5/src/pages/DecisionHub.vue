@@ -374,6 +374,8 @@ const triggerOptions = [
   { key: 'low_stock_room_count', label: '库存紧张房型数达到 x 个', metric: 'low_stock_count', defaultOperator: 'gte', operators: ['gte', 'gt'], thresholdLabel: '房型数量', thresholdPlaceholder: '例如 3' },
   { key: 'weekend_surge', label: '周末涨幅超过 x%', metric: 'weekend_surge_pct', defaultOperator: 'gte', operators: ['gte', 'gt'], thresholdLabel: '周末涨幅(%)', thresholdPlaceholder: '例如 12' },
   { key: 'soldout_3d', label: '连续3天高售罄', metric: 'consecutive_soldout_3d', defaultOperator: 'eq', operators: ['eq'], fixedThreshold: 1, thresholdLabel: '固定值', thresholdPlaceholder: '固定为1（触发）' },
+  { key: 'competitor_price_below_mine', label: '竞对价格低于我 x%', metric: 'competitor_price_below_mine', defaultOperator: 'gte', operators: ['gte', 'gt'], thresholdLabel: '低于幅度(%)', thresholdPlaceholder: '例如 5（表示竞对低于我超过5%）' },
+  { key: 'competitor_soldout_chance', label: '竞对高售罄机会', metric: 'competitor_soldout_chance', defaultOperator: 'gte', operators: ['gte', 'gt'], thresholdLabel: '竞对售罄率(%)', thresholdPlaceholder: '例如 80（竞对接近满房且我价更低）' },
 ]
 
 const opLabelMap: Record<string, string> = {

@@ -1,6 +1,6 @@
 {
   "name": "hotelradar-backend",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "HotelRadar 后端 API 服务",
   "type": "module",
   "main": "src/app.mjs",

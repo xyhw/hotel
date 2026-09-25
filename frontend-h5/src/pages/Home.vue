@@ -56,7 +56,7 @@
         <CompetitorStrip
           :competitors="currentNearby"
           :my-price="currentPrice"
-          @manage="router.push('/competitors')"
+          @manage="router.push('/circle')"
         />
       </div>
 
@@ -65,7 +65,7 @@
         <LatestAlertsCard
           :alerts="latestAlerts"
           :pending-count="alertSummary.pendingCount"
-          @all="router.push('/alerts')"
+          @all="router.push('/decision')"
           @open="openAlert"
         />
       </div>
@@ -162,10 +162,10 @@ const canClaimMore = computed(() => hotelLimit.value > 1 || claimedHotels.value.
 
 // ---- 跳转 ----
 function goSearchPage() { router.push('/search') }
-function goDetail(item: any) { if (item) router.push(`/hotel/${item.hotelId}`) }
+function goDetail(item: any) { if (item) router.push('/hotel') }
 
 function openAlert(a: any) {
-  const url = a?.actionUrl || (a?.hotelId ? `/hotel/${a.hotelId}` : '/alerts')
+  const url = a?.actionUrl || (a?.hotelId ? '/hotel' : '/decision')
   router.push(url)
 }
 

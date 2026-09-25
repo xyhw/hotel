@@ -6,8 +6,7 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const sources = {
   home: read('../src/pages/Home.vue'),
   search: read('../src/pages/Search.vue'),
-  monitors: read('../src/pages/MonitorList.vue'),
-  analytics: read('../src/pages/Analytics.vue'),
+  workspace: read('../src/pages/HotelWorkspace.vue'),
   competitors: read('../src/pages/Competitors.vue'),
   strip: read('../src/components/CompetitorStrip.vue'),
   app: read('../src/App.vue'),
@@ -51,7 +50,7 @@ describe('hotel add copy', () => {
   });
 
   it('labels the bottom navigation as 我的酒店', () => {
-    assert.ok(sources.app.includes('<van-tabbar-item to="/monitors">我的酒店</van-tabbar-item>'));
+    assert.ok(sources.app.includes('<van-tabbar-item to="/hotel">我的酒店</van-tabbar-item>'));
     assert.equal(sources.app.includes('>监控列表</van-tabbar-item>'), false);
   });
 });

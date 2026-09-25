@@ -61,7 +61,7 @@
       <div class="section-group">
         <div class="section-title">功能与服务</div>
         <van-cell-group inset>
-          <van-cell title="竞争圈酒店管理" is-link to="/competitors" />
+          <van-cell title="竞争圈酒店管理" is-link to="/circle/manage" />
           <van-cell title="积分/套餐" is-link to="/orders" />
           <van-cell title="账户安全" is-link to="/settings" />
           <van-cell v-if="profile.role === 'admin' || profile.role === 'super_admin'" title="运营后台" is-link to="/admin" />

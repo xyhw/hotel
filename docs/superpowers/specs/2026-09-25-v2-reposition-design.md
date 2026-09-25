@@ -8,57 +8,73 @@
 
 使用者 = 酒店店长 / 收益负责人。核心价值链：**认领我的酒店 → 建竞争圈 → 采集数据 → 对比分析 + 预警 → 调价决策**。一人一店为常态（free hotelLimit=1），多店为高级功能。
 
-## 一、H5 信息架构（Q2=A 单店中心制）
+## 一、H5 信息架构（Q2=A 单店中心制 + 新导航方案：竞争圈一级模块 + 预警/AI 合并决策中心）
 
-### 底部菜单（不变）
+### 底部菜单（新）
 
-首页｜我的酒店｜预警｜AI建议｜我的
+首页｜我的酒店｜竞争圈｜决策中心｜我的
+
+导航心智：看现状（首页）→ 看我的店（我的酒店）→ 看对手（竞争圈）→ 做决策（决策中心）→ 我自己（我的）
 
 ### 页面地图
 
 ```
-首页（驾驶舱，P3 已完成）
+首页（驾驶舱，P3 已完成，微调）
   └→ 添加我的酒店 / 切换酒店
 
-我的酒店（原 MonitorList + HotelDetail 合并升级为"酒店工作台"）
+我的酒店（原 MonitorList + HotelDetail 合并升级，瘦身两 Tab）
   ├─ 顶部：酒店卡片（当前价、趋势、新鲜度）+ 多店切换器（复用 P4 组件）
-  ├─ Tab1 概览：本店关键指标 + 竞争圈速览（复用 CompetitorStrip）
-  ├─ Tab2 分析：竞争圈对比分析（见第三节）
-  ├─ Tab3 竞争圈：竞对管理（现有 Competitors 功能迁入）
-  └─ Tab4 历史：价格/库存历史走势（现有 Analytics 内容迁入）
-  单店用户直达工作台；多店用户经选择器切换
+  ├─ Tab1 概览：本店关键指标 + 竞争圈速览（复用 CompetitorStrip，点击入竞争圈模块）
+  └─ Tab2 历史：价格/库存历史走势（现有 Analytics 内容迁入）
+  单店用户直达；多店用户经选择器切换
 
-预警（Alerts）
-  ├─ 预警列表（增加对比预警类型卡片）
-  └─ 预警设置（增加"竞对降价预警"开关 + 阈值滑块）
+竞争圈（M2 新建 CompetitorHub，一级页面）
+  ├─ 圈内竞对列表：速览矩阵（价差/排名，每行可点下钻）
+  ├─ 对比分析区：竞对动态流、库存对比、价差走势（原 CompareAnalytics 内容）
+  ├─ 竞对下钻详情页（子路由，父级导航高亮=竞争圈）
+  └─ 竞对管理入口（原 Competitors.vue 编辑器，页内入口）
+  空态：引导页（"添加 2-3 家竞对，解锁价格对比分析"+ 大按钮直达添加流程）
 
-AI建议（现有 advice 页）
-  └→ 接入竞争圈信号（见第五节）
+决策中心（M3/M4 新建 DecisionHub）
+  ├─ Tab1 预警（默认落地）：预警列表 + 对比预警卡片 + 预警设置入口
+  ├─ Tab2 AI 建议：竞对动态解读（耗积分）+ 原有单店/7日建议
+  └─ 未读红点挂模块级（底部导航上）
 
 我的（Profile/More/Orders 等个人中心，不动）
 ```
 
 ### 删除/合并的页面
 
-- `MonitorList.vue`：功能并入工作台概览 Tab，路由 `/monitors` 重定向 `/hotel`
-- `HotelDetail.vue`：升级为工作台本体，路由 `/hotel/:hotelId?`（单店免参数）
-- `Analytics.vue` / `AnalyticsDetail.vue`：内容拆入工作台"分析"与"历史" Tab，旧路由重定向
-- `Competitors.vue`：竞争圈 Tab 内嵌（弹层编辑器保留）
+- `MonitorList.vue`：功能并入我的酒店概览 Tab，路由 `/monitors` 重定向 `/hotel`
+- `HotelDetail.vue`：升级为我的酒店页本体，路由 `/hotel/:hotelId?`（单店免参数）
+- `Analytics.vue` / `AnalyticsDetail.vue`：内容拆入我的酒店"历史" Tab 与竞争圈对比分析，旧路由重定向
+- `Competitors.vue`：管理功能迁入竞争圈页入口，弹层编辑器保留；路由 `/competitors` 重定向 `/circle`
+- `Alerts.vue`：成为决策中心 Tab1，路由 `/alerts` 重定向 `/decision`
+- 原 AI 建议页：成为决策中心 Tab2
 
-### 工作台（新 HotelWorkspace 页）组件拆分
+### 组件拆分
 
+我的酒店页（HotelWorkspace）：
 - `HotelHeaderCard.vue`：酒店名/集团/城市 + 当前最低价 + 趋势箭头 + 数据新鲜度
-- `HotelTabs.vue`：van-tabs 四 Tab 容器
-- `CompareAnalytics.vue`：对比分析（见第三节）
-- `CompetitorDetail.vue`：竞对下钻详情页（路由 `/hotel/competitor/:competitorHotelId`），见下
 - `HistoryTrend.vue`：历史走势图表（原 Analytics 图表组件迁移复用）
-- 竞争圈 Tab 复用现有 `Competitors.vue` 编辑器逻辑
+
+竞争圈页（CompetitorHub）：
+- `CompetitorMatrix.vue`：竞对列表/价格对比矩阵（价差/排名/近7次走势，行可点）
+- `CompetitorEvents.vue`：竞对动态流时间线
+- `StockCompare.vue`：库存/满房率对比（PRO 门控）
+- `GapTrend.vue`：价差走势与周末推演（PRO 门控）
+- `CompetitorDetail.vue`：竞对下钻详情页（路由 `/circle/competitor/:competitorHotelId`），见下
+- 竞对管理复用现有 `Competitors.vue` 编辑器逻辑
+
+决策中心（DecisionHub）：
+- 预警 Tab 复用/演进现有 `Alerts.vue` 列表与新增对比预警卡片
+- AI Tab 复用现有 advice 页结构与新增"竞对动态解读"卡片
 
 ### 竞对下钻详情页（CompetitorDetail，对比视角子页）
 
 定位：竞对是"参照物"不是"资产"，详情页一切数据以 vs 我的酒店形式呈现，不存在中立单店视图。
 
-- 入口统一：首页速览条、分析矩阵行、竞对动态流事件、对比预警卡片、AI 解读中出现的每个竞对名均可点击进入
+- 入口统一：首页速览条、竞争圈矩阵行、竞对动态流事件、对比预警卡片、AI 解读中出现的每个竞对名均可点击进入（路由 `/circle/competitor/:competitorHotelId`，底部导航高亮=竞争圈）
 - 页面结构：竞对基本信息（名称/集团/距离）→ 价格走势（竞对曲线 + 我的基线曲线叠加）→ 价差走势（近 7/30 日）→ 满房率与库存对比 → 周末溢价对比（"它 +15% vs 你 +8%"）
 - 数据来源：compareService 逐竞对序列（M2 输出），零新增采集
 - 硬边界：页面内不提供"添加此酒店到监控"入口；竞对只能来自竞争圈，防止心智回退到旧"监控工具"模式
@@ -66,13 +82,15 @@ AI建议（现有 advice 页）
 
 ## 二、竞争圈对比维度（Q3=C 全维度）
 
-### 分析 Tab 内容（CompareAnalytics）
+### 竞争圈页内容（CompetitorHub）
 
-1. **价格对比矩阵**：我 vs 每家竞对——同房型价差（±¥、±%）、近 7 次走势、当前排名（第几便宜）；每行可点击下钻竞对详情页
-2. **竞对动态流**：时间线——谁、几点、涨/降多少（来源于采集 diff）；事件行可点击下钻
-3. **库存对比**：各家 soldOutRate 对比条 + "竞对满房而我低价"机会提示
-4. **溢价模式对比**：竞对周末/节假日溢价系数 vs 我的（历史均价 vs 平日均价，需 ≥4 周数据，不足显示"数据积累中"）
-5. **价差走势**：7/30 日滑动价差曲线 + "按当前价差到周末预计被超 X 元"推演
+1. **价格对比矩阵（CompetitorMatrix）**：我 vs 每家竞对——同房型价差（±¥、±%）、近 7 次走势、当前排名（第几便宜）；每行可点击下钻竞对详情页
+2. **竞对动态流（CompetitorEvents）**：时间线——谁、几点、涨/降多少（来源于采集 diff）；事件行可点击下钻
+3. **库存对比（StockCompare，PRO）**：各家 soldOutRate 对比条 + "竞对满房而我低价"机会提示
+4. **溢价模式对比（PRO）**：竞对周末/节假日溢价系数 vs 我的（历史均价 vs 平日均价，需 ≥4 周数据，不足显示"数据积累中"）
+5. **价差走势（GapTrend，PRO）**：7/30 日滑动价差曲线 + "按当前价差到周末预计被超 X 元"推演
+
+空态：无竞对时显示引导页，引导建圈（提升建圈率，与免费留存钩子策略一致）
 
 ### 预警规则（Q4=A 全局阈值制）
 
@@ -138,9 +156,9 @@ AI建议（现有 advice 页）
 ```
 scheduler 定时采集（主店+竞对，已有）
   └→ competitor 补采完成 → compareService 增量计算 → 落缓存（Redis，TTL 至下次采集）
-       ├→ 工作台分析 Tab 读取
-       ├→ alertService 对比规则评估 → Alert 落库
-       └→ adviceCore 对比信号（AI 建议请求时计算）
+       ├→ 竞争圈页（CompetitorHub）读取
+       ├→ alertService 对比规则评估 → Alert 落库 → 决策中心预警 Tab
+       └→ adviceCore 对比信号（AI 建议请求时计算）→ 决策中心 AI Tab
 ```
 
 - 对比计算在采集回调后异步执行，不阻塞采集
@@ -150,17 +168,17 @@ scheduler 定时采集（主店+竞对，已有）
 ## 六、测试与验收
 
 - 后端：compareService 单元测试（价差/排名/事件/溢价计算）、对比预警触发与冷却、门控
-- H5：工作台四 Tab 组件契约、页面路由重定向、预警设置交互（延续 node --test 源码断言风格）
+- H5：我的酒店两 Tab 与竞争圈页组件契约、决策中心 Tab 结构、页面路由重定向、预警设置交互（延续 node --test 源码断言风格）
 - Admin：Dashboard 指标计算、Hotels 聚合查询
 - E2E：真实账号验证 添加→建圈→采集→看对比→收预警→问 AI 全链路
 - 三端 build + LSP + PM2 健康
 
 ## 七、实施分期（一份 spec，分期交付）
 
-- **M1 工作台骨架**：H5 页面合并重排 + 路由迁移 + 概览/历史 Tab（纯前端，复用现有接口）
-- **M2 对比分析**：compareService + 分析 Tab（价格对比+动态流+库存）+ 竞对下钻详情页（CompetitorDetail）
-- **M3 对比预警**：metric 扩展 + 预警设置页 + 触发链路
-- **M4 预测+AI**：溢价模式 + 价差走势 + adviceCore 信号 + AI 解读卡片
+- **M1 导航重构 + 我的酒店瘦身**：底部菜单改五项新导航（竞争圈/决策中心上线，预警/AI 旧入口重定向）；MonitorList+HotelDetail+Analytics 合并为我的酒店页（两 Tab：概览/历史）+ 路由迁移（纯前端，复用现有接口）；竞争圈页空态引导壳 + 决策中心壳（预警 Tab 先行迁移旧 Alerts）
+- **M2 竞争圈对比分析**：compareService + CompetitorHub（矩阵+动态流+库存）+ 竞对下钻详情页（CompetitorDetail）
+- **M3 对比预警**：metric 扩展 + 决策中心预警设置 + 触发链路
+- **M4 预测+AI**：溢价模式 + 价差走势 + adviceCore 信号 + 决策中心 AI Tab（竞对动态解读卡片）
 - **M5 Admin 重构**：Dashboard 经营概览 + Hotels 店维度聚合
 - **M6 收尾**：旧页面删除、语义清扫、文档更新
 

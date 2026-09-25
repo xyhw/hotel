@@ -18,7 +18,9 @@ const alertRuleSchema = new mongoose.Schema({
       'min_stock',
       'low_stock_count',
       'consecutive_soldout_3d',
-      'weekend_surge_pct'
+      'weekend_surge_pct',
+      'competitor_price_below_mine',
+      'competitor_soldout_chance'
     ],
     required: true,
   },

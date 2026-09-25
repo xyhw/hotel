@@ -14,6 +14,8 @@ const ALERT_TYPE_BY_METRIC = {
   min_stock: 'stock_low',
   low_stock_count: 'stock_low',
   weekend_surge_pct: 'weekend_surge',
+  competitor_price_below_mine: 'competitor_price',
+  competitor_soldout_chance: 'competitor_opportunity',
 };
 
 function roundAlertValue(n) {

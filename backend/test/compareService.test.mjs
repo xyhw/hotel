@@ -1,0 +1,74 @@
+// test/compareService.test.mjs —— 竞争圈对比聚合：纯函数契约 + 路由契约
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  buildPriceCompareMatrix,
+  buildCompetitorEvents,
+  buildCompetitorSeries,
+  matchCounterpartRoom,
+} from '../src/services/compareService.mjs'
+
+test('buildPriceCompareMatrix ranks rows and computes gaps', () => {
+  const my = { minPrice: 309 }
+  const competitors = [
+    { hotelId: 'a', hotelName: '如家精选', minPrice: 289 },
+    { hotelId: 'b', hotelName: '全季', minPrice: 310 },
+    { hotelId: 'c', hotelName: '汉庭', minPrice: 335 },
+  ]
+  const matrix = buildPriceCompareMatrix(my, competitors)
+  // 排名按价格升序：如家(289)=第1、我(309)=第2、全季(310)=第3、汉庭(335)=第4
+  assert.equal(matrix.length, 4)
+  assert.equal(matrix[0].hotelId, 'a')
+  assert.equal(matrix[0].rank, 1)
+  assert.ok(matrix[1].isMine)
+  assert.equal(matrix[1].rank, 2)
+  // 价差：competitor 相对我 ±
+  assert.deepEqual(matrix.find(r => r.hotelId === 'a').gap, { abs: -20, pct: -6.5 })
+  assert.deepEqual(matrix.find(r => r.hotelId === 'b').gap, { abs: 1, pct: 0.3 })
+})
+
+test('buildPriceCompareMatrix tolerates missing prices', () => {
+  const matrix = buildPriceCompareMatrix({ minPrice: null }, [
+    { hotelId: 'a', hotelName: 'A', minPrice: 289 },
+  ])
+  assert.equal(matrix.length, 2)
+  assert.equal(matrix.find(r => r.isMine).gap, null)   // 我方无价不算 gap
+  assert.equal(matrix.find(r => r.hotelId === 'a').gap, null) // 对手有价但我无基准也不算
+})
+
+test('buildCompetitorEvents extracts price changes beyond noise threshold', () => {
+  // nearbyHistory：主店各次采集的竞对快照序列（时间升序）
+  const nearbyHistory = [
+    { scrapedAt: '2026-09-23T10:00:00Z', nearby: [{ hotelId: 'a', name: '如家', minPrice: 299 }] },
+    { scrapedAt: '2026-09-24T10:00:00Z', nearby: [{ hotelId: 'a', name: '如家', minPrice: 299 }] },
+    { scrapedAt: '2026-09-25T10:00:00Z', nearby: [{ hotelId: 'a', name: '如家', minPrice: 289 }] },
+  ]
+  const events = buildCompetitorEvents(nearbyHistory, { noiseThreshold: 1 })
+  assert.equal(events.length, 1)                       // 299→299 不算事件；299→289 算
+  assert.equal(events[0].hotelId, 'a')
+  assert.equal(events[0].from, 299)
+  assert.equal(events[0].to, 289)
+  assert.equal(events[0].diff, -10)
+})
+
+test('buildCompetitorSeries builds per-competitor price timeline from nearby snapshots', () => {
+  const nearbyHistory = [
+    { date: '09-23', scrapedAt: '2026-09-23T10:00:00Z', nearby: [{ hotelId: 'a', name: '如家', minPrice: 299 }] },
+    { date: '09-24', scrapedAt: '2026-09-24T10:00:00Z', nearby: [{ hotelId: 'a', name: '如家', minPrice: 295 }, { hotelId: 'b', name: '全季', minPrice: 310 }] },
+    { date: '09-25', scrapedAt: '2026-09-25T10:00:00Z', nearby: [{ hotelId: 'a', name: '如家', minPrice: 289 }, { hotelId: 'b', name: '全季', minPrice: 312 }] },
+  ]
+  const series = buildCompetitorSeries(nearbyHistory)
+  assert.deepEqual(series.get('a'), [
+    { date: '09-23', price: 299 }, { date: '09-24', price: 295 }, { date: '09-25', price: 289 },
+  ])
+  assert.deepEqual(series.get('b')?.map(p => p.price), [310, 312])  // b 首次出现从 09-24 起
+})
+
+test('matchCounterpartRoom matches exact name, then contains, then lowest-price fallback', () => {
+  const myRooms = [{ name: '高级大床房', minPrice: 309 }, { name: '标准双床房', minPrice: 329 }]
+  const compRooms = [{ name: '高级大床房', minPrice: 289 }, { name: '商务双床房', minPrice: 315 }]
+  // 精确匹配
+  assert.deepEqual(matchCounterpartRoom(myRooms, compRooms, '高级大床房'), { name: '高级大床房', minPrice: 289 })
+  // 兜底：对方无同名房型 → 对方最低价房型
+  assert.deepEqual(matchCounterpartRoom(myRooms, [{ name: '商务双床房', minPrice: 315 }], '标准双床房'), { name: '商务双床房', minPrice: 315 })
+})

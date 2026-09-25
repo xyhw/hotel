@@ -313,12 +313,12 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { getMonitorList } from '../services/hotels'
-import { getAlertSummary } from '../services/alerts'
 import {
   createAlertRule,
   deleteAlertRule,
   getAlertRules,
   getAlerts,
+  getAlertSummary as fetchAlertSummary,
   ignoreAlert,
   ignoreAlertsBatch,
   noteAlert,
@@ -986,7 +986,7 @@ watch(activeTab, (tabIdx) => {
 
 onMounted(async () => {
   // 未读数：Tab 标题角标
-  getAlertSummary().catch(() => null).then((summary) => {
+  fetchAlertSummary().catch(() => null).then((summary: any) => {
     unreadCount.value = Number(summary?.unreadCount || 0)
   })
   // 默认落地预警 Tab：立即加载

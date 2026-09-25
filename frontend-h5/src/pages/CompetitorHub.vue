@@ -56,7 +56,8 @@
 <script setup lang="ts">
 // 竞争圈壳：nearby 来自 monitor/detail（M2 换 compare 接口）
 import { computed, onMounted, ref } from 'vue'
-import { getMonitorList, getMonitorDetail } from '../services/monitor'
+import { getMonitorList } from '../services/hotels'
+import { getMonitorDetail } from '../services/monitor'
 
 const loading = ref(true)
 const claimedHotels = ref<any[]>([])

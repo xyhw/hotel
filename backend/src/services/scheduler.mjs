@@ -231,39 +231,55 @@ export async function runScheduledScrapeOnce() {
 
 // 未来 7 天采集定时任务
 let future7dSchedulerRunning = false;
-let lastFuture7dRunDate = null; // 记录上次运行日期，确保每天只运行一次
+const lastFuture7dRuns = new Set(); // 记录 "YYYY-MM-DD HH:MM"，确保每个时刻每天只运行一次
 
 async function getFuture7dConfig() {
+  const defaults = { enabled: true, times: '08:00,16:00' };
   try {
     const rows = await SystemConfig.find({
-      key: { $in: ['future7d.enabled', 'future7d.hour', 'future7d.minute'] }
+      key: { $in: ['future7d.enabled', 'future7d.hour', 'future7d.minute', 'future7d.times'] }
     }).lean();
-    
-    const config = {
-      enabled: true,
-      hour: 15, // 默认下午 3 点
-      minute: 0,
-    };
-    
+
+    const config = { ...defaults };
+    const legacyHour = { hour: null, minute: null };
+
     for (const row of rows) {
       if (row.key === 'future7d.enabled') config.enabled = row.value;
-      if (row.key === 'future7d.hour') config.hour = Math.max(0, Math.min(23, Number(row.value) || 15));
-      if (row.key === 'future7d.minute') config.minute = Math.max(0, Math.min(59, Number(row.value) || 0));
+      if (row.key === 'future7d.hour') legacyHour.hour = Math.max(0, Math.min(23, Number(row.value) || 0));
+      if (row.key === 'future7d.minute') legacyHour.minute = Math.max(0, Math.min(59, Number(row.value) || 0));
+      if (row.key === 'future7d.times') config.times = String(row.value || '').trim();
     }
-    
-    return config;
+
+    // 兼容旧配置：单独配过 hour/minute 时并入 times（且优先级最高，表示用户明确调整过）
+    if (legacyHour.hour != null || legacyHour.minute != null) {
+      const legacyTime = `${String(legacyHour.hour ?? 15).padStart(2, '0')}:${String(legacyHour.minute ?? 0).padStart(2, '0')}`;
+      const parsed = parseFuture7dTimes(config.times);
+      if (!parsed.includes(legacyTime)) {
+        config.times = [...parsed, legacyTime].sort().join(',');
+      }
+    }
+
+    return { enabled: config.enabled, times: config.times, parsedTimes: parseFuture7dTimes(config.times) };
   } catch (err) {
     console.error('[scheduler] 获取未来7天配置失败:', err.message);
-    return { enabled: true, hour: 15, minute: 0 };
+    return { ...defaults, parsedTimes: parseFuture7dTimes(defaults.times) };
   }
 }
 
-async function runFuture7dScrapeOnce() {
-  const today = dayjs().format('YYYY-MM-DD');
-  
-  // 检查今天是否已经运行过
-  if (lastFuture7dRunDate === today) {
-    console.log(`[scheduler] 未来7天采集今天已运行，跳过`);
+// 解析 "HH:MM,HH:MM" → ["HH:MM"]，过滤非法时刻并排序去重
+function parseFuture7dTimes(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => String(s || '').trim())
+    .filter((s) => /^([01]\d|2[0-3]):[0-5]\d$/.test(s))
+    .sort()
+    .filter((v, i, arr) => arr.indexOf(v) === i);
+}
+
+async function runFuture7dScrapeOnce(slotKey) {
+  // v2.0：按 "日期+时刻" 去重，同一时刻今天已跑过则跳过
+  if (lastFuture7dRuns.has(slotKey)) {
+    console.log(`[scheduler] 未来7天采集 ${slotKey} 已运行，跳过`);
     return;
   }
   
@@ -318,9 +334,16 @@ async function runFuture7dScrapeOnce() {
     }
   }
   
-  // 更新上次运行日期
-  lastFuture7dRunDate = today;
-  console.log(`[scheduler] 未来7天采集完成：成功 ${successCount}，失败 ${failCount}`);
+  // 更新该时刻运行记录
+  lastFuture7dRuns.add(slotKey);
+  // 防止集合无限增长：只保留最近 2 天的键
+  if (lastFuture7dRuns.size > 96) {
+    const cutoff = dayjs().subtract(2, 'day').format('YYYY-MM-DD');
+    for (const k of [...lastFuture7dRuns]) {
+      if (k.slice(0, 10) < cutoff) lastFuture7dRuns.delete(k);
+    }
+  }
+  console.log(`[scheduler] 未来7天采集完成（${slotKey}）：成功 ${successCount}，失败 ${failCount}`);
 }
 
 function startFuture7dScheduler() {
@@ -336,19 +359,21 @@ function startFuture7dScheduler() {
     }
     
     const now = dayjs();
-    const currentHour = now.hour();
-    const currentMinute = now.minute();
-    
-    // 检查是否到达配置的采集时间
-    if (currentHour === config.hour && currentMinute === config.minute) {
-      future7dSchedulerRunning = true;
-      try {
-        await runFuture7dScrapeOnce();
-      } catch (err) {
-        console.error('[scheduler] 未来7天采集执行失败:', err.message);
-      } finally {
-        future7dSchedulerRunning = false;
-      }
+    const currentTime = now.format('HH:mm');
+    const today = now.format('YYYY-MM-DD');
+
+    // v2.0：检查是否到达配置的任一采集时刻（times 支持多个 "HH:MM"）
+    const targetTimes = config.parsedTimes || [];
+    if (!targetTimes.includes(currentTime)) return;
+
+    const slotKey = `${today} ${currentTime}`;
+    future7dSchedulerRunning = true;
+    try {
+      await runFuture7dScrapeOnce(slotKey);
+    } catch (err) {
+      console.error('[scheduler] 未来7天采集执行失败:', err.message);
+    } finally {
+      future7dSchedulerRunning = false;
     }
   });
   

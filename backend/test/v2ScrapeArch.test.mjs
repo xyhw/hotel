@@ -29,11 +29,15 @@ describe('v2.0 scrape architecture contracts', () => {
     assert.deepEqual(mod.buildRoomsStats([]), { rooms: [], minPrice: 0, avgPrice: 0, maxPrice: 0, soldOutRate: 0 });
   });
 
-  test('spawnCompetitorJob no longer short-circuits on snapshotNearbyHasPrice', () => {
+  test('spawnCompetitorJob no longer short-circuits on snapshot nearby price', () => {
     const src = read('../src/services/scrapeService.mjs');
-    assert.ok(!src.includes('snapshotNearbyHasPrice'), 'D1：华住系 nearby 自带价的短路判定必须删除');
-    // 派生条件：有竞对配置即派生
-    assert.ok(src.includes('competitorHotels.length'), '派生应基于 competitorHotels 是否非空');
+    // 派生侧（spawnCompetitorJob）：有竞对配置即入队，不再因 nearby 自带价跳过
+    const m = /async function spawnCompetitorJob\([\s\S]*?\n\}/.exec(src);
+    assert.ok(m, 'spawnCompetitorJob 实体存在');
+    assert.ok(!m[0].includes('snapshotNearbyHasPrice'), 'D1：派生逻辑不得再用 snapshotNearbyHasPrice 判定');
+    assert.ok(m[0].includes('competitorHotelIds.length'), '派生条件基于竞对配置是否非空');
+    // 采集侧（collectCompetitorPrices）：无竞对配置时的整轮跳过仍保留，是有意设计
+    assert.ok(src.includes('snapshotNearbyHasPrice && !selectedCompetitors.length'), '采集侧短路仅用于无竞对配置场景');
   });
 
   test('competitor scrape persists full rooms via upsert (same-day idempotent)', () => {

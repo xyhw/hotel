@@ -506,10 +506,47 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
           1
         );
         if (nr?.ok && nr?.data?.rooms) {
-          const nPrices = (nr.data.rooms || []).flatMap((r) => (r.rates || []).map(rt => Number(rt.price || 0))).filter(v => v > 0);
-          n.minPrice = nPrices.length ? Math.min(...nPrices) : null;
+          const rates = (nr.data.rooms || []).flatMap((r) => (r.rates || []).map(rt => Number(rt.price || 0))).filter(v => v > 0);
+          n.minPrice = rates.length ? Math.min(...rates) : null;
+          // v2.0：房型明细不再丢弃——与主采同口径归一化，缓存携带完整结果供跨用户复用
+          n.rooms = (nr.data.rooms || []);
         }
       } catch {}
+    }
+
+    // v2.0：竞对落库（同日 upsert）——有 rooms 才落库，跨日自然形成走势序列
+    for (const n of nearby) {
+      const compHotelId = String(n.hotelId || '');
+      if (!compHotelId || !Array.isArray(n.rooms) || !n.rooms.length) continue;
+      try {
+        const stats = buildRoomsStats(n.rooms);
+        if (!stats.rooms.length) continue;
+        const today = savedRecord?.date || dayjs().format('YYYY-MM-DD');
+        await ScrapeRecord.findOneAndUpdate(
+          { userId: user._id, hotelId: compHotelId, date: today },
+          {
+            $set: {
+              providerId: n.providerId || hotelCtx.providerId,
+              providerHotelId: n.providerHotelId || '',
+              hotelName: n.name || '',
+              checkIn,
+              checkOut,
+              minPrice: stats.minPrice,
+              avgPrice: stats.avgPrice,
+              maxPrice: stats.maxPrice,
+              soldOutRate: stats.soldOutRate,
+              rooms: stats.rooms,
+              scrapedAt: new Date(),
+            },
+            $setOnInsert: { futurePrices: [] },
+          },
+          { upsert: true }
+        );
+        console.log(`[scrape] 🏪 ${n.name} 竞对落库 rooms:${stats.rooms.length}`);
+      } catch (err) {
+        // 失败隔离：单家竞对落库失败不阻断其他家与 nearby 写回
+        console.error(`[scrape] 竞对落库失败 ${compHotelId}:`, err?.message || err);
+      }
     }
 
     // 写入本轮缓存，供同一酒店的其他订阅用户复用
@@ -985,15 +1022,15 @@ export async function executeFuture7dJob(job) {
 /**
  * 主采成功后派生竞争圈 job（按每用户配置分别派生）
  */
-async function spawnCompetitorJob(job, user, hotel, savedRecord, data) {
+async function spawnCompetitorJob(job, user, hotel, savedRecord) {
   const { enqueueCompetitorJob } = await import('./scrapeQueue.mjs');
   const monitorConfig = await MonitorList.findOne({ userId: user._id, hotelId: hotel.hotelId }).lean();
   const competitorHotels = Array.isArray(monitorConfig?.competitorHotels) ? monitorConfig.competitorHotels : [];
   const competitorHotelIds = competitorHotels.map(c => c.hotelId).filter(Boolean);
 
-  const snapshotNearbyHasPrice = Array.isArray(data?.nearby)
-    && data.nearby.some(n => Number(n.minPrice ?? n.lowestPrice ?? n.price ?? 0) > 0);
-  if (competitorHotelIds.length && !snapshotNearbyHasPrice) {
+  // v2.0：取消 snapshot.nearby 自带价的短路——华住系 nearby 快照只用于回填 nearby 实时价，
+  // 竞对房型明细仍必须独立采集并落库（下钻页/走势依赖它）。
+  if (competitorHotelIds.length) {
     await enqueueCompetitorJob(job, user, hotel, savedRecord, competitorHotelIds);
   }
 }

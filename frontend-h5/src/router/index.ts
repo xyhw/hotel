@@ -2,15 +2,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import Home from '../pages/Home.vue'
 import Search from '../pages/Search.vue'
-import MonitorList from '../pages/MonitorList.vue'
-import HotelDetail from '../pages/HotelDetail.vue'
 import Reports from '../pages/Reports.vue'
 import Profile from '../pages/Profile.vue'
 import AdminDashboard from '../pages/AdminDashboard.vue'
-import Analytics from '../pages/Analytics.vue'
-import AnalyticsDetail from '../pages/AnalyticsDetail.vue'
-import Orders from '../pages/Orders.vue'
-import Settings from '../pages/Settings.vue'
 import Competitors from '../pages/Competitors.vue'
 import Login from '../pages/Login.vue'
 import ResetPassword from '../pages/ResetPassword.vue'
@@ -26,17 +20,25 @@ const routes: RouteRecordRaw[] = [
   { path: '/auth/callback', name: 'AuthCallback', component: AuthCallback },
   { path: '/', name: 'Home', component: Home },
   { path: '/search', name: 'Search', component: Search },
-  { path: '/monitors', name: 'MonitorList', component: MonitorList },
-  { path: '/hotel/:id', name: 'HotelDetail', component: HotelDetail },
-  { path: '/alerts', name: 'Alerts', component: () => import('../pages/Alerts.vue') },
+  // v2 新导航：我的酒店 / 竞争圈 / 决策中心
+  { path: '/hotel', name: 'HotelWorkspace', component: () => import('../pages/HotelWorkspace.vue') },
+  { path: '/hotel/:id', redirect: (to) => ({ path: '/hotel', query: { h: to.params.id as string } }) },
+  { path: '/circle', name: 'CompetitorHub', component: () => import('../pages/CompetitorHub.vue') },
+  { path: '/circle/manage', name: 'CompetitorManage', component: Competitors },
+  // M2 落地 CompetitorDetail 前的占位路由
+  { path: '/circle/competitor/:competitorHotelId', name: 'CompetitorDetail', redirect: '/circle' },
+  { path: '/decision', name: 'DecisionHub', component: () => import('../pages/DecisionHub.vue') },
+  // 旧路由重定向
+  { path: '/monitors', redirect: '/hotel' },
+  { path: '/alerts', redirect: '/decision' },
+  { path: '/analytics', redirect: '/decision' },
+  { path: '/analytics/:hotelId', redirect: '/decision' },
+  { path: '/competitors', redirect: '/circle' },
   { path: '/reports', name: 'Reports', component: Reports },
   { path: '/profile', name: 'Profile', component: Profile },
   { path: '/admin', name: 'AdminDashboard', component: AdminDashboard, meta: { requiresAdmin: true, title: 'H5 管理后台' } },
-  { path: '/analytics', name: 'Analytics', component: Analytics },
-  { path: '/analytics/:hotelId', name: 'AnalyticsDetail', component: AnalyticsDetail },
-  { path: '/orders', name: 'Orders', component: Orders },
-  { path: '/settings', name: 'Settings', component: Settings },
-  { path: '/competitors', name: 'Competitors', component: Competitors },
+  { path: '/orders', name: 'Orders', component: () => import('../pages/Orders.vue') },
+  { path: '/settings', name: 'Settings', component: () => import('../pages/Settings.vue') },
   ...getAdminRouteRecords(),
   { path: '/:pathMatch(.*)*', redirect: '/' }
 ]

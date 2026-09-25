@@ -13,6 +13,7 @@ import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
 import { buildRangeAdviceCore, buildPointAdviceCore } from '../services/adviceCore.mjs';
+import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom } from '../services/compareService.mjs';
 import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap, getUserEntitlements } from '../services/entitlements.mjs';
 import { normalizeProviderContext } from '../services/providerCatalog.mjs';
 import { buildNearbyDisplayItem, buildNearbyDisplayRows, resolveNearbySourceRows } from '../services/nearbyContext.mjs';
@@ -551,6 +552,97 @@ router.delete('/detail/:hotelId/feedback', authenticate, async (req, res, next) 
     await AiAdviceFeedback.deleteOne({ userId: req.user._id, hotelId, scope });
     const bundle = await getFeedbackBundle({ userId: req.user._id, hotelId, scope });
     res.json({ ok: true, feedback: bundle });
+  } catch (err) { next(err); }
+});
+
+// —— compare 装配层：读主店 ScrapeRecord 序列 → 组装矩阵/事件/序列/房型明细 ——
+async function buildComparePayload(userId, hotelId) {
+  const records = await ScrapeRecord
+    .find({ userId, hotelId: String(hotelId) })
+    .sort({ scrapedAt: -1 })
+    .limit(14)
+    .lean();
+  const ordered = records.reverse(); // 时间升序
+  if (!ordered.length) {
+    return { matrix: [], events: [], mySeries: [], competitorSeries: {}, competitorRooms: {}, myRooms: [] };
+  }
+  const latest = ordered[ordered.length - 1];
+  const myRooms = Array.isArray(latest.rooms)
+    ? latest.rooms.map(r => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status }))
+    : [];
+  const my = { minPrice: latest.minPrice || null, rooms: myRooms };
+
+  // 竞对列表：最新一次快照（nearby 已按套餐 limit 截断）
+  const latestNearby = (latest.nearby || []).map(n => ({
+    hotelId: n.hotelId || n.providerHotelId || '',
+    hotelName: n.name || '',
+    minPrice: n.minPrice ?? null,
+    distance: n.distance ?? null,
+  }));
+
+  const matrix = buildPriceCompareMatrix(my, latestNearby);
+  const events = buildCompetitorEvents(ordered);
+  const seriesMap = buildCompetitorSeries(ordered);
+  const competitorSeries = {};
+  for (const [id, points] of seriesMap) {
+    competitorSeries[id] = points.map(p => ({ date: p.date, price: p.price }));
+  }
+  const mySeries = ordered.map(r => ({ date: r.date, price: Number(r.minPrice) > 0 ? Number(r.minPrice) : null }));
+
+  // 房型明细：竞对独立 ScrapeRecord（competitor 补采落库，hotelId 形如 provider:xxx）
+  const competitorRooms = {};
+  for (const n of latestNearby) {
+    const compId = String(n.hotelId || '');
+    if (!compId) continue;
+    const compRecord = await ScrapeRecord
+      .findOne({ userId, hotelId: compId })
+      .sort({ scrapedAt: -1 })
+      .lean();
+    competitorRooms[compId] = compRecord && Array.isArray(compRecord.rooms)
+      ? compRecord.rooms.map(r => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status }))
+      : [];
+  }
+
+  return { matrix, events, mySeries, competitorSeries, competitorRooms, myRooms, updatedAt: latest.scrapedAt };
+}
+
+router.get('/compare/:hotelId', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId } = req.params;
+    const monitor = await MonitorList.findOne({ userId: req.user._id, hotelId: String(hotelId) }).lean();
+    if (!monitor) return res.status(404).json({ error: '未找到该监控酒店' });
+    const payload = await buildComparePayload(req.user._id, hotelId);
+    res.json(payload);
+  } catch (err) { next(err); }
+});
+
+router.get('/compare/:hotelId/competitor/:competitorHotelId', authenticate, async (req, res, next) => {
+  try {
+    const { hotelId, competitorHotelId } = req.params;
+    const monitor = await MonitorList.findOne({ userId: req.user._id, hotelId: String(hotelId) }).lean();
+    if (!monitor) return res.status(404).json({ error: '未找到该监控酒店' });
+    const payload = await buildComparePayload(req.user._id, hotelId);
+    const compId = String(competitorHotelId);
+    const compMatrixRow = payload.matrix.find(r => r.hotelId === compId) || null;
+    const compRooms = payload.competitorRooms[compId] || [];
+    // 逐房型对标：我的每个房型 vs 对方匹配房型（同名→包含→最低价兜底）
+    const roomCompare = (payload.myRooms || []).map(room => {
+      const counterpart = matchCounterpartRoom(payload.myRooms, compRooms, room.name);
+      return {
+        myRoom: room.name,
+        myPrice: room.minPrice ?? null,
+        counterpartRoom: counterpart ? counterpart.name : '',
+        counterpartPrice: counterpart ? counterpart.minPrice ?? null : null,
+        gap: (room.minPrice && counterpart && counterpart.minPrice) ? Math.round(counterpart.minPrice - room.minPrice) : null,
+      };
+    });
+    res.json({
+      competitor: compMatrixRow,
+      series: payload.competitorSeries[compId] || [],
+      mySeries: payload.mySeries || [],
+      rooms: compRooms,
+      roomCompare,
+    });
   } catch (err) { next(err); }
 });
 

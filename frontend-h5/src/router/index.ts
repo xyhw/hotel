@@ -25,8 +25,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/hotel/:id', redirect: (to) => ({ path: '/hotel', query: { h: to.params.id as string } }) },
   { path: '/circle', name: 'CompetitorHub', component: () => import('../pages/CompetitorHub.vue') },
   { path: '/circle/manage', name: 'CompetitorManage', component: Competitors },
-  // M2 落地 CompetitorDetail 前的占位路由
-  { path: '/circle/competitor/:competitorHotelId', name: 'CompetitorDetail', redirect: '/circle' },
+  { path: '/circle/competitor/:competitorHotelId', name: 'CompetitorDetail', component: () => import('../pages/CompetitorDetail.vue') },
   { path: '/decision', name: 'DecisionHub', component: () => import('../pages/DecisionHub.vue') },
   // 旧路由重定向
   { path: '/monitors', redirect: '/hotel' },

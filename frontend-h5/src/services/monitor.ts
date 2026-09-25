@@ -58,3 +58,47 @@ export async function getJobList(hotelId: string, limit = 10) {
   const res = await http.get('/api/monitor/jobs', { params: { hotelId, limit } })
   return res.data.jobs
 }
+
+export interface CompareMatrixRow {
+  hotelId: string
+  hotelName: string
+  minPrice: number | null
+  isMine: boolean
+  rank?: number
+  gap: { abs: number; pct: number } | null
+}
+
+export interface CompetitorEvent {
+  hotelId: string
+  hotelName: string
+  scrapedAt: string
+  from: number
+  to: number
+  diff: number
+}
+
+export interface RoomRow { name: string; minPrice: number | null; stock?: number | null; status?: string }
+
+export async function getCompare(hotelId: string) {
+  const res = await http.get(`/api/monitor/compare/${encodeURIComponent(hotelId)}`)
+  return res.data as {
+    matrix: CompareMatrixRow[]
+    events: CompetitorEvent[]
+    mySeries: Array<{ date: string; price: number | null }>
+    competitorSeries: Record<string, Array<{ date: string; price: number }>>
+    competitorRooms: Record<string, RoomRow[]>
+    myRooms: RoomRow[]
+    updatedAt?: string
+  }
+}
+
+export async function getCompetitorCompare(hotelId: string, competitorHotelId: string) {
+  const res = await http.get(`/api/monitor/compare/${encodeURIComponent(hotelId)}/competitor/${encodeURIComponent(competitorHotelId)}`)
+  return res.data as {
+    competitor: CompareMatrixRow | null
+    series: Array<{ date: string; price: number }>
+    mySeries: Array<{ date: string; price: number | null }>
+    rooms: RoomRow[]
+    roomCompare: Array<{ myRoom: string; myPrice: number | null; counterpartRoom: string; counterpartPrice: number | null; gap: number | null }>
+  }
+}

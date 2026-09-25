@@ -4,7 +4,7 @@
       <div class="hub-head">
         <div class="hub-title-wrap">
           <div class="hub-title">竞争圈</div>
-          <div class="hub-sub">周边竞对价格速览，M2 上线价差矩阵与动态流</div>
+          <div class="hub-sub">价格对比矩阵 · 竞对动态流 · 点击竞对查看详情</div>
         </div>
         <van-button size="small" plain round to="/circle/manage">管理竞对</van-button>
       </div>
@@ -23,8 +23,8 @@
       </div>
     </div>
 
-    <!-- 空态引导 -->
-    <div v-else-if="competitors.length === 0" class="card">
+    <!-- 空态引导：无竞对时展示 -->
+    <div v-else-if="showEmptyGuide" class="card">
       <div class="empty-guide">
         <div class="empty-icon">⚔️</div>
         <div class="empty-title">还没有竞对参照</div>
@@ -34,80 +34,60 @@
       </div>
     </div>
 
-    <!-- 有竞对：简单列表占位（M2 升级为对比矩阵） -->
+    <!-- 有竞对：价格对比矩阵 + 竞对动态流 -->
     <div v-else class="card">
-      <div class="my-price-row">
-        <span class="my-label">我的酒店今日价</span>
-        <span class="my-price">{{ myPrice != null ? `¥${myPrice}` : '暂无' }}</span>
-      </div>
-      <div class="comp-list">
-        <div v-for="c in competitors" :key="c.hotelId || c.hotelName" class="comp-item">
-          <span class="name">{{ c.hotelName }}</span>
-          <span class="price">
-            {{ c.minPrice != null ? `¥${c.minPrice}` : '暂无' }}
-            <span v-if="diffText(c)" class="diff" :class="{ behind: isBehind(c) }">{{ diffText(c) }}</span>
-          </span>
-        </div>
-      </div>
+      <div class="section-title">价格对比矩阵</div>
+      <CompetitorMatrix :rows="matrixRows" @drill="goDetail" />
+    </div>
+    <div v-if="!loading && claimedHotels.length && events.length" class="card">
+      <div class="section-title">竞对动态流</div>
+      <CompetitorEvents :events="events" @drill="goDetail" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-// 竞争圈壳：nearby 来自 monitor/detail（M2 换 compare 接口）
+// 竞争圈页：compare 接口驱动的矩阵与动态流
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { getMonitorList } from '../services/hotels'
-import { getMonitorDetail } from '../services/monitor'
+import { getCompare } from '../services/monitor'
+import type { CompareMatrixRow, CompetitorEvent } from '../services/monitor'
+import CompetitorMatrix from '../components/CompetitorMatrix.vue'
+import CompetitorEvents from '../components/CompetitorEvents.vue'
 
+const router = useRouter()
 const loading = ref(true)
 const claimedHotels = ref<any[]>([])
 const currentHotelId = ref('')
-const currentDetail = ref<any>(null)
+const compareData = ref<Awaited<ReturnType<typeof getCompare>> | null>(null)
 let detailRequestSeq = 0
 
-const competitors = computed(() => {
-  const rows = currentDetail.value?.nearby
-  return Array.isArray(rows) ? rows.map((c: any) => ({
-    hotelId: String(c.hotelId || c.id || ''),
-    hotelName: c.name || '',
-    minPrice: c.minPrice ?? null,
-  })) : []
-})
+// 矩阵行：优先取 compare 响应；接口无数据时退化为空（空态引导仍由 claimedHotels 判定）
+const matrixRows = computed<CompareMatrixRow[]>(() => compareData.value?.matrix || [])
+const events = computed<CompetitorEvent[]>(() => (compareData.value?.events || []).slice(0, 20))
+const hasCompetitors = computed(() => matrixRows.value.some((r) => !r.isMine))
 
-// 本店今日最低价（与 Home.vue 相同口径）
-const myPrice = computed(() => {
-  const rooms = currentDetail.value?.latestRooms || []
-  const prices = rooms.map((r: any) => Number(r.minPrice)).filter((v: number) => v > 0)
-  return prices.length ? Math.min(...prices) : null
-})
+// 空态引导保留：无竞对时展示（hasCompetitors 判定）
+const showEmptyGuide = computed(() => !loading.value && claimedHotels.value.length > 0 && !hasCompetitors.value)
 
-const isBehind = (c: { minPrice?: number | null }) => (
-  Number(myPrice.value) > 0 && Number(c.minPrice) > 0 && Number(c.minPrice) < Number(myPrice.value)
-)
-
-// 价差占位：比我高 +N / 比我低 -N
-const diffText = (c: { minPrice?: number | null }) => {
-  const my = Number(myPrice.value)
-  const cp = Number(c.minPrice)
-  if (!(my > 0 && cp > 0)) return ''
-  const diff = cp - my
-  if (diff === 0) return '持平'
-  return `${diff > 0 ? '+' : ''}${diff}`
+function goDetail(hotelId: string) {
+  router.push({ path: `/circle/competitor/${encodeURIComponent(hotelId)}`, query: { h: currentHotelId.value } })
 }
 
 // 加载逻辑与 HotelWorkspace 相同范式：requestedHotelId + 请求序号双重竞态防护
-async function loadCurrentDetail(hotelId: string) {
+async function loadCompare(hotelId: string) {
   if (!hotelId) return
   const requestedHotelId = String(hotelId)
   const requestSeq = ++detailRequestSeq
-  currentDetail.value = null
+  compareData.value = null
   try {
-    const detail = await getMonitorDetail(requestedHotelId, 'today')
+    const res = await getCompare(requestedHotelId)
     if (requestSeq !== detailRequestSeq || currentHotelId.value !== requestedHotelId) return
-    currentDetail.value = detail || null
+    compareData.value = res
   } catch {
     if (requestSeq !== detailRequestSeq || currentHotelId.value !== requestedHotelId) return
-    currentDetail.value = null
+    compareData.value = null
   }
 }
 
@@ -116,7 +96,7 @@ onMounted(async () => {
     const monitors = await getMonitorList('active')
     claimedHotels.value = Array.isArray(monitors) ? monitors : []
     currentHotelId.value = claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : ''
-    if (currentHotelId.value) await loadCurrentDetail(currentHotelId.value)
+    if (currentHotelId.value) await loadCompare(currentHotelId.value)
   } catch {
     claimedHotels.value = []
   } finally {

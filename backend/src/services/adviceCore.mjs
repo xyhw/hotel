@@ -21,15 +21,6 @@ function round(num, digits = 1) {
   return Math.round(n * base) / base;
 }
 
-function clamp(num, min, max) {
-  return Math.min(max, Math.max(min, num));
-}
-
-function avg(arr = []) {
-  const valid = arr.map(v => Number(v)).filter(v => Number.isFinite(v) && v > 0);
-  if (!valid.length) return 0;
-  return valid.reduce((a, b) => a + b, 0) / valid.length;
-}
 
 // ========== 信号提取：从 records 提取（point/today/yesterday/7d）==========
 
@@ -537,4 +528,59 @@ export function buildPointAdviceCore(record, dynamicThresholds = null, options =
     actionData,
     thresholds: thresholds || undefined,
   };
+}
+// 竞争圈对比信号：从 compare 聚合数据提炼决策信号（无 IO，供单测）
+// compareData 由 compareService 的矩阵/序列/房型数据组装
+export function extractSignalsFromCompare(compareData = {}) {
+  const matrix = Array.isArray(compareData.matrix) ? compareData.matrix : []
+  const series = compareData.competitorSeries || {}
+  const noise = 2 // 降价噪声阈值（元），低于此不视为调价
+
+  const competitors = matrix.filter(r => !r.isMine && Number(r.minPrice) > 0)
+  const myRow = matrix.find(r => r.isMine)
+  const myPrice = Number(myRow?.minPrice) > 0 ? Number(myRow.minPrice) : null
+
+  // 我被超车：竞对最低价低于我的家数
+  const undercutCount = myPrice
+    ? competitors.filter(c => Number(c.minPrice) < myPrice).length
+    : 0
+
+  // 集体降价：相邻两次序列价格下调超过噪声的家数与平均降幅
+  let collectiveDropCount = 0
+  const drops = []
+  for (const [_hid, pts] of Object.entries(series)) {
+    const list = Array.isArray(pts) ? pts.filter(p => Number(p.price) > 0) : []
+    if (list.length < 2) continue
+    const last = list[list.length - 1]
+    const prev = list[list.length - 2]
+    const diff = Number(last.price) - Number(prev.price)
+    if (diff <= -noise) {
+      collectiveDropCount += 1
+      drops.push((Number(last.price) - Number(prev.price)) / Number(prev.price) * 100)
+    }
+  }
+  // 降幅为负，不能用 avg()（它过滤非正数）；手写均值并截断到 [-99, 0]
+  const collectiveDropPct = drops.length
+    ? Math.max(-99, Math.min(0, Math.round(drops.reduce((a, b) => a + b, 0) / drops.length * 10) / 10))
+    : 0
+
+  // 竞对售罄机会窗口：售罄率高且我价更低的竞对数（房型级数据可用时）
+  const compRooms = compareData.competitorRooms || {}
+  let opportunityCount = 0
+  for (const c of competitors) {
+    const rooms = Array.isArray(compRooms[c.hotelId]) ? compRooms[c.hotelId] : []
+    const soldOut = rooms.length
+      ? rooms.reduce((a, r) => a + (Number(r.soldOutRate) || 0), 0) / rooms.length
+      : Number(c.soldOutRate) || 0
+    if (soldOut >= 80 && myPrice && Number(c.minPrice) > myPrice) opportunityCount += 1
+  }
+
+  return {
+    collectiveDropCount,
+    collectiveDropPct, // 负数 = 集体降价，0 = 无显著下调
+    undercutCount,
+    opportunityCount,
+    competitorCount: competitors.length,
+    myPrice,
+  }
 }

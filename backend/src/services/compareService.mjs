@@ -77,3 +77,33 @@ export function matchCounterpartRoom(_myRooms, compRooms, myRoomName) {
   // 3) 兜底：对方最低价房型
   return list.reduce((min, r) => (Number(r.minPrice) < Number(min.minPrice) ? r : min))
 }
+
+// 对比预警信号：逐竞对取对标房型，算价差与我方机会（无 IO，供单测）
+// myLatest: 主店最新记录（minPrice + rooms）；compRecords: 竞对独立 ScrapeRecord 列表
+export function buildCompareAlertSignals(myLatest, compRecords, _options = {}) {
+  const myRooms = Array.isArray(myLatest?.rooms) ? myLatest.rooms.filter(r => Number(r.minPrice) > 0) : []
+  if (!myRooms.length || !Array.isArray(compRecords) || !compRecords.length) return []
+  const myCheapest = myRooms.reduce((min, r) => (Number(r.minPrice) < Number(min.minPrice) ? r : min))
+  const signals = []
+  for (const c of compRecords) {
+    const compRooms = Array.isArray(c?.rooms) ? c.rooms.filter(r => Number(r.minPrice) > 0) : []
+    if (!compRooms.length) continue
+    // 对标房型：对方房型名匹配我的最低价房型；匹配失败则用我的最低价房型名兜底取对方最低价
+    const counterpart = matchCounterpartRoom(myRooms, compRooms, myCheapest.name) || compRooms.reduce((min, r) => (Number(r.minPrice) < Number(min.minPrice) ? r : min))
+    const compPrice = Number(counterpart.minPrice)
+    // 我方对标价：优先同名房型，否则最低价
+    const mine = myRooms.find(r => String(r.name).trim() === String(counterpart.name).trim()) || myCheapest
+    const myPrice = Number(mine.minPrice)
+    const gapPct = myPrice > 0 ? Math.round(((compPrice - myPrice) / myPrice) * 1000) / 10 : 0
+    signals.push({
+      competitorHotelId: String(c.hotelId || ''),
+      competitorName: c.hotelName || c.name || '',
+      roomName: counterpart.name || '',
+      myPrice,
+      compPrice,
+      gapPct, // 负数 = 对方更便宜
+      soldOutRate: Number.isFinite(Number(c.soldOutRate)) ? Number(c.soldOutRate) : null,
+    })
+  }
+  return signals
+}

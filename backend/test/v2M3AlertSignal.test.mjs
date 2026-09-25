@@ -59,9 +59,10 @@ describe('v2 M3 alert and compare signal contracts', () => {
     assert.equal(a.soldOutRate, 20);
 
     const b = signals.find((s) => s.competitorHotelId === 'compB');
-    // 房型不同名 → 兜底取对方最低价房型
+    // 房型不同名 → 兜底取对方最低价房型，我方回落最低价房型
     assert.equal(b.roomName, '豪华大床房');
-    assert.equal(b.myPrice, 350, '兜底用我最低价房型对标');
+    assert.equal(b.myPrice, 309, '房型不同名时我方回落最低价房型');
+    assert.equal(b.compPrice, 330);
   });
 
   test('buildCompareAlertSignals returns empty without competitors or rooms', async () => {

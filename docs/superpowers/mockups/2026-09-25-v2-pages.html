@@ -62,7 +62,7 @@
 </head>
 <body>
 <h1>HotelRadar v2.0 — 店长经营决策系统 · 主页面示意图</h1>
-<div class="sub">单店中心制：H5 六个核心页面 + Admin 两页重构（非视觉稿，示意信息架构与内容布局）</div>
+<div class="sub">新导航：首页｜我的酒店｜竞争圈｜决策中心｜我的（非视觉稿，示意信息架构与内容布局）</div>
 
 <!-- ===== 首页 ===== -->
 <div class="section">
@@ -81,7 +81,7 @@
           </div>
         </div>
         <div class="card">
-          <div class="t">竞争圈速览 <span class="more">查看对比分析 ›</span></div>
+          <div class="t">竞争圈速览 <span class="more">进竞争圈 ›</span></div>
           <div class="list" style="margin-top:6px;">
             <div class="li"><span>如家精选 · 徐汇</span><span><b>¥289</b> <span class="hl">低于你 6.5%</span></span></div>
             <div class="li"><span>汉庭 · 漕河泾</span><span><b>¥335</b> <span class="hlb">高于你 8.4%</span></span></div>
@@ -97,7 +97,7 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem on"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem on"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">⚔️</span>竞争圈</div><div class="navitem"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
     <div class="note"><b>与现状差异</b>：① 竞争圈速览从 monitor/detail 接口升级为 compare 接口（带价差百分比+排名语义）；② 预警卡首次出现"竞对降价/机会提醒"新类型；③ "查看对比分析"直达工作台分析 Tab。</div>
@@ -106,8 +106,8 @@
 
 <!-- ===== 工作台 ===== -->
 <div class="section">
-  <h2>② 我的酒店 · 工作台（核心新页面，替代 MonitorList+HotelDetail+Analytics）</h2>
-  <div class="desc">四 Tab 结构：概览 / 分析 / 竞争圈 / 历史。单店直达；多店顶部切换器</div>
+  <h2>② 我的酒店（替代 MonitorList+HotelDetail+Analytics，瘦身两 Tab）</h2>
+  <div class="desc">两 Tab 结构：概览 / 历史。对比内容全部移入竞争圈模块。单店直达；多店顶部切换器</div>
   <div class="row">
     <div class="phone"><div class="screen">
       <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
@@ -121,7 +121,7 @@
             </div>
           </div>
         </div>
-        <div class="tabs"><div class="tab on">概览</div><div class="tab">分析</div><div class="tab">竞争圈</div><div class="tab">历史</div></div>
+        <div class="tabs"><div class="tab on">概览</div><div class="tab">历史</div></div>
         <div class="content" style="background:#f7f8fa;">
           <div class="card">
             <div class="t">本店今日</div>
@@ -133,7 +133,7 @@
             </div>
           </div>
           <div class="card">
-            <div class="t">竞争圈速览 <span class="more">分析Tab ›</span></div>
+            <div class="t">竞争圈速览 <span class="more">进竞争圈 ›</span></div>
             <div class="list" style="margin-top:6px;">
               <div class="li"><span>如家精选</span><span class="hl">¥289 (-6.5%)</span></div>
               <div class="li"><span>全季 · 田林</span><span class="muted">¥310 (持平)</span></div>
@@ -150,61 +150,11 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem on"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem on"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">⚔️</span>竞争圈</div><div class="navitem"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
 
-    <div class="phone"><div class="screen">
-      <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
-      <div class="content" style="padding:0;">
-        <div class="card" style="margin:12px 12px 0; border-radius:12px 12px 0 0;">
-          <div class="t">锦江之星 · 上海徐汇店 <span class="tag gold">切换 ▾</span></div>
-          <div class="muted" style="margin-top:4px;">圈内价格第 2 名 · 比均价低 ¥2</div>
-        </div>
-        <div class="tabs"><div class="tab">概览</div><div class="tab on">分析</div><div class="tab">竞争圈</div><div class="tab">历史</div></div>
-        <div class="content" style="background:#f7f8fa;">
-          <div class="card">
-            <div class="t">价格对比矩阵</div>
-            <div class="list" style="margin-top:6px;">
-              <div class="li"><span>我 · 锦江之星</span><span><b>¥309</b> <span class="tag">基准</span></span></div>
-              <div class="li"><span>① 如家精选</span><span class="hl">¥289 · 低 6.5% · 第1</span></div>
-              <div class="li"><span>② 我</span><span class="muted">¥309 · 基准 · 第2</span></div>
-              <div class="li"><span>③ 全季</span><span class="hlb">¥310 · 高 0.3% · 第3</span></div>
-              <div class="li"><span>④ 汉庭</span><span class="hlb">¥335 · 高 8.4% · 第4</span></div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="t">竞对动态流</div>
-            <div class="timeline" style="margin-top:4px;">
-              <div class="tl-item"><div class="tl-dot"></div><div><b>如家精选</b> 大床房 ¥299→¥289 <span class="hl">↓10</span><div class="muted">今天 09:30</div></div></div>
-              <div class="tl-item"><div class="tl-dot blue"></div><div><b>全季</b> 大床房 ¥305→¥310 <span class="hlb">↑5</span><div class="muted">昨天 18:00</div></div></div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="t">库存对比 <span class="tag gold">PRO</span></div>
-            <div style="margin-top:8px;">
-              <div class="li"><span>我 · 满房 65%</span></div>
-              <div class="bar" style="margin:4px 0 10px;"><i style="width:65%"></i></div>
-              <div class="li"><span>汉庭 · 满房 92% <span class="tag">机会</span></span></div>
-              <div class="bar" style="margin:4px 0 10px;"><i style="width:92%; background:#b8860b;"></i></div>
-              <div class="li"><span>如家精选 · 满房 58%</span></div>
-              <div class="bar" style="margin-top:4px;"><i style="width:58%; background:#999;"></i></div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="t">价差走势 & 周末推演 <span class="tag gold">PRO</span></div>
-            <div class="legend" style="margin-top:6px;"><span><i style="background:#1652f0;"></i>我-如家价差</span><span><i style="background:#bbb;"></i>我-汉庭价差</span></div>
-            <div style="height:80px; margin-top:6px; background:linear-gradient(180deg,transparent 46%,#eef3ff 46%); border-radius:6px; position:relative;">
-              <svg viewBox="0 0 300 80" style="width:100%; height:100%;"><polyline points="0,50 40,46 80,54 120,44 160,40 200,30 240,26 280,18" fill="none" stroke="#c62828" stroke-width="2"/><polyline points="0,60 40,58 80,62 120,59 160,57 200,54 240,50 280,48" fill="none" stroke="#1652f0" stroke-width="2"/></svg>
-              <div class="muted" style="position:absolute; bottom:2px; left:6px;">按当前价差，周六将被如家超 ¥25</div>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem on"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
-      </div>
-    </div></div>
+    
 
     <div class="phone"><div class="screen">
       <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
@@ -212,7 +162,7 @@
         <div class="card" style="margin:12px 12px 0; border-radius:12px 12px 0 0;">
           <div class="t">锦江之星 · 上海徐汇店 <span class="tag gold">切换 ▾</span></div>
         </div>
-        <div class="tabs"><div class="tab">概览</div><div class="tab">分析</div><div class="tab">竞争圈</div><div class="tab on">历史</div></div>
+        <div class="tabs"><div class="tab">概览</div><div class="tab on">历史</div></div>
         <div class="content" style="background:#f7f8fa;">
           <div class="card">
             <div class="t">我的价格走势（30日）</div>
@@ -220,16 +170,7 @@
               <svg viewBox="0 0 300 100" style="width:100%; height:100%;"><polyline points="0,70 30,65 60,68 90,55 120,58 150,50 180,45 210,52 240,40 270,38 300,42" fill="none" stroke="#1652f0" stroke-width="2.5"/><line x1="0" y1="30" x2="300" y2="30" stroke="#ddd" stroke-dasharray="4 4"/><text x="252" y="26" font-size="9" fill="#999">均价¥318</text></svg>
             </div>
           </div>
-          <div class="card">
-            <div class="t">周末溢价模式 <span class="tag gold">PRO</span></div>
-            <div class="list" style="margin-top:6px;">
-              <div class="li"><span>我</span><span><b>+8%</b> <span class="muted">周末vs平日</span></span></div>
-              <div class="li"><span>如家精选</span><span><b>+15%</b> <span class="hl">溢价更激进</span></span></div>
-              <div class="li"><span>汉庭</span><span><b>+3%</b></span></div>
-            </div>
-            <div class="muted" style="margin-top:6px;">需≥4周数据 · 当前已积累 6 周</div>
-          </div>
-          <div class="card">
+                    <div class="card">
             <div class="t">数据明细</div>
             <div class="list" style="margin-top:6px;">
               <div class="li"><span>09-25 06:00</span><span>¥309 · 满房65% · 1房型售罄</span></div>
@@ -240,20 +181,21 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem on"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem on"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">⚔️</span>竞争圈</div><div class="navitem"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
-    <div class="note"><b>合并说明</b>：MonitorList（列表页）删除——单店用户没有"列表"心智；HotelDetail 升级为工作台；Analytics/AnalyticsDetail 的图表迁入"历史"Tab。四 Tab 中<b>分析</b>是 v2 灵魂：矩阵排名、动态流、库存对比、价差推演全在此；PRO 标记项由套餐门控（compareAnalyticsEnabled）。</div>
+    <div class="note"><b>合并说明</b>：MonitorList（列表页）删除；HotelDetail 升级为本页；Analytics 图表迁入"历史"Tab。对比类内容（矩阵/动态流/库存/价差推演）全部移入底部导航"竞争圈"模块。</div>
   </div>
 </div>
 
 <!-- ===== 预警 ===== -->
 <div class="section">
-  <h2>③ 预警页 + 预警设置（新增对比预警类型与全局阈值配置）</h2>
+  <h2>③ 决策中心（预警+AI 合并，Tab1 预警默认落地 / Tab2 AI 建议）</h2>
   <div class="row">
     <div class="phone"><div class="screen">
       <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
       <div class="content">
+        <div class="tabs" style="margin:-12px -14px 0; padding:10px 14px 0; background:#fff;"><div class="tab on">预警 <span class="pill down" style="font-size:9px; padding:0 5px;">3</span></div><div class="tab">AI 建议</div></div>
         <div class="card">
           <div class="t">预警中心 <span class="more">设置 ›</span></div>
           <div class="grid2" style="margin-top:8px;">
@@ -270,7 +212,7 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem on"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">⚔️</span>竞争圈</div><div class="navitem on"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
 
@@ -299,7 +241,7 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem on"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">⚔️</span>竞争圈</div><div class="navitem on"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
     <div class="note"><b>规则模型</b>：全局一个阈值（Q4=A），开关+滑块即完成配置；对标房型自动匹配（同房型名→包含→最低价兜底）；冷却沿用 cooldownMinutes。两条新规则默认开启（留存钩子）。</div>
@@ -308,7 +250,7 @@
 
 <!-- ===== AI 建议 ===== -->
 <div class="section">
-  <h2>④ AI 建议页（接入竞争圈信号）</h2>
+  <h2>④ 决策中心 · AI 建议 Tab（接入竞争圈信号，耗积分）</h2>
   <div class="row">
     <div class="phone"><div class="screen">
       <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
@@ -336,17 +278,86 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">🔔</span>预警</div><div class="navitem on"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">⚔️</span>竞争圈</div><div class="navitem on"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
     <div class="note"><b>分层设计（Q5=C）</b>：分析 Tab 的图表免费；"竞对动态解读"为 LLM 卡片，走现有积分计费。adviceCore 新增 extractSignalsFromCompare（集体降价/被超车/溢价差/机会窗口四类信号），原有单店建议保留并接受对比信号修正。</div>
   </div>
 </div>
 
+<!-- ===== 竞争圈 Hub ===== -->
+<div class="section">
+  <h2>⑤ 竞争圈（一级页面 CompetitorHub，v2 灵魂）</h2>
+  <div class="desc">底部导航直达 · 矩阵排名 + 动态流 + 库存/价差（PRO）· 竞对管理入口 · 空态引导建圈</div>
+  <div class="row">
+    <div class="phone"><div class="screen">
+      <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
+      <div class="content">
+        <div class="sel"><span><b>竞争圈</b> <span class="muted">锦江之星 · 徐汇 的参照组</span></span><span class="tag">管理竞对</span></div>
+        <div class="card">
+          <div class="t">价格对比矩阵 <span class="muted">3 家竞对 · 更新 12分钟前</span></div>
+          <div class="list" style="margin-top:6px;">
+            <div class="li"><span>① 如家精选·徐汇 <span class="muted">▾</span></span><span class="hl">¥289 · 低 6.5%</span></div>
+            <div class="li"><span>② 我（基准）</span><span class="muted">¥309</span></div>
+            <div class="li"><span>③ 全季·田林 <span class="muted">▾</span></span><span class="hlb">¥310 · 高 0.3%</span></div>
+            <div class="li"><span>④ 汉庭·漕河泾 <span class="muted">▾</span></span><span class="hlb">¥335 · 高 8.4%</span></div>
+          </div>
+          <div class="muted" style="margin-top:6px;">▾ 点击竞对名下钻详情</div>
+        </div>
+        <div class="card">
+          <div class="t">竞对动态流</div>
+          <div class="timeline" style="margin-top:4px;">
+            <div class="tl-item"><div class="tl-dot"></div><div><b>如家精选</b> 大床房 ¥299→¥289 <span class="hl">↓10</span><div class="muted">今天 09:30</div></div></div>
+            <div class="tl-item"><div class="tl-dot blue"></div><div><b>全季</b> 大床房 ¥305→¥310 <span class="hlb">↑5</span><div class="muted">昨天 18:00</div></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="t">库存对比 <span class="tag gold">PRO</span></div>
+          <div style="margin-top:8px;">
+            <div class="li"><span>我 · 满房 65%</span></div>
+            <div class="bar" style="margin:4px 0 10px;"><i style="width:65%"></i></div>
+            <div class="li"><span>汉庭 · 满房 92% <span class="tag">机会</span></span></div>
+            <div class="bar" style="margin:4px 0 10px;"><i style="width:92%; background:#b8860b;"></i></div>
+            <div class="li"><span>如家精选 · 满房 58%</span></div>
+            <div class="bar" style="margin-top:4px;"><i style="width:58%; background:#999;"></i></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="t">价差走势 & 周末推演 <span class="tag gold">PRO</span></div>
+          <div class="legend" style="margin-top:6px;"><span><i style="background:#c62828;"></i>我-如家价差</span><span><i style="background:#bbb;"></i>我-汉庭价差</span></div>
+          <div style="height:80px; margin-top:6px; background:linear-gradient(180deg,transparent 46%,#eef3ff 46%); border-radius:6px; position:relative;">
+            <svg viewBox="0 0 300 80" style="width:100%; height:100%;"><polyline points="0,50 40,46 80,54 120,44 160,40 200,30 240,26 280,18" fill="none" stroke="#c62828" stroke-width="2"/><polyline points="0,60 40,58 80,62 120,59 160,57 200,54 240,50 280,48" fill="none" stroke="#1652f0" stroke-width="2"/></svg>
+            <div class="muted" style="position:absolute; bottom:2px; left:6px;">按当前价差，周六将被如家超 ¥25</div>
+          </div>
+        </div>
+      </div>
+      <div class="navbar">
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem on"><span class="ico">⚔️</span>竞争圈</div><div class="navitem"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
+      </div>
+    </div></div>
+
+    <div class="phone"><div class="screen">
+      <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
+      <div class="content" style="display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:14px;">
+        <div style="font-size:44px;">⚔️</div>
+        <div style="font-size:16px; font-weight:700;">还没有竞对参照</div>
+        <div class="muted" style="line-height:1.7; max-width:230px;">添加 2-3 家周边竞对酒店，<br>解锁价格对比、动态追踪与调价预警</div>
+        <div style="background:#1652f0; color:#fff; border-radius:99px; padding:10px 28px; font-size:14px; font-weight:600;">+ 添加竞对</div>
+        <div class="muted" style="font-size:10px;">免费版可添加 3 家竞对</div>
+      </div>
+      <div class="navbar">
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem on"><span class="ico">⚔️</span>竞争圈</div><div class="navitem"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
+      </div>
+    </div></div>
+
+    <div class="note"><b>竞争圈成为一级模块（用户确认的新导航）</b>：原工作台"分析"Tab 全部内容移入本页；竞对列表即价格对比矩阵（每行可下钻）；管理竞对入口在页头。右屏为空态引导——新用户/未建圈时展示，直通添加流程，提升建圈率（与免费留存钩子策略一致）。数据源 compareService，零新增采集。</div>
+  </div>
+</div>
+
 <!-- ===== 竞对下钻详情页 ===== -->
 <div class="section">
-  <h2>⑥ 竞对下钻详情页（新增，M2）</h2>
-  <div class="desc">从任一竞对入口点击进入 · 一切数据 vs 我的酒店 · 无中立单店视图 · 无"添加到监控"入口</div>
+  <h2>⑥ 竞争圈模块 · 竞对下钻详情页（子路由，M2）</h2>
+  <div class="desc">竞争圈模块子页：底部导航高亮=竞争圈 · 一切数据 vs 我的酒店 · 无中立单店视图 · 无"添加到监控"入口</div>
   <div class="row">
     <div class="phone"><div class="screen">
       <div class="statusbar"><span>9:41</span><span>●●● WiFi</span></div>
@@ -395,7 +406,7 @@
         </div>
       </div>
       <div class="navbar">
-        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem on"><span class="ico">🏨</span>我的酒店</div><div class="navitem"><span class="ico">🔔</span>预警</div><div class="navitem"><span class="ico">🤖</span>AI建议</div><div class="navitem"><span class="ico">👤</span>我的</div>
+        <div class="navitem"><span class="ico">🏠</span>首页</div><div class="navitem"><span class="ico">🏨</span>我的酒店</div><div class="navitem on"><span class="ico">⚔️</span>竞争圈</div><div class="navitem"><span class="ico">🧭</span>决策中心</div><div class="navitem"><span class="ico">👤</span>我的</div>
       </div>
     </div></div>
     <div class="note"><b>入口统一（全部可点到本页）</b>：① 首页速览条竞对名 → ② 分析矩阵行 → ③ 动态流事件 → ④ 预警卡片竞对名 → ⑤ 竞争圈 Tab 列表项 → ⑥ AI 解读中的竞打名。<b>硬边界</b>：页面无"添加此酒店到监控"按钮，竞对只能来自竞争圈。数据全部来自 compareService 逐竞对序列，零新增采集。</div>
@@ -404,7 +415,7 @@
 
 <!-- ===== Admin ===== -->
 <div class="section">
-  <h2>⑤ Admin Dashboard（重构为商家经营概览）+ Hotels 页（店维度聚合）</h2>
+  <h2>⑦ Admin Dashboard（重构为商家经营概览）+ Hotels 页（店维度聚合）</h2>
   <div class="row">
     <div class="phone" style="width:680px;"><div class="screen" style="height:auto;">
       <div style="padding:16px 20px; background:#fff;">

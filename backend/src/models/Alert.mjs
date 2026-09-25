@@ -6,7 +6,7 @@ const alertSchema = new mongoose.Schema({
   hotelId:   { type: String, required: true },
   hotelName: { type: String, default: '' },
   // 兼容旧逻辑：type 仍保留，新增 custom 便于扩展
-  type:      { type: String, enum: ['stock_low', 'price_change', 'sold_out', 'weekend_surge', 'custom'], required: true },
+  type:      { type: String, enum: ['stock_low', 'price_change', 'sold_out', 'weekend_surge', 'competitor_price', 'competitor_opportunity', 'custom'], required: true },
   ruleId:    { type: mongoose.Schema.Types.ObjectId, ref: 'AlertRule', default: null },
   scrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null, index: true },
   ruleName:  { type: String, default: '' },

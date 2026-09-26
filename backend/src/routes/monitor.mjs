@@ -4,7 +4,6 @@ import { authenticate, requirePlan } from '../middleware/auth.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import OperationLog from '../models/OperationLog.mjs';
-import SystemConfig from '../models/SystemConfig.mjs';
 import AiAdviceFeedback from '../models/AiAdviceFeedback.mjs';
 import { triggerScrape } from '../services/scrapeService.mjs';
 import ScrapeJob from '../models/ScrapeJob.mjs';
@@ -12,7 +11,7 @@ import { opLog } from '../middleware/logger.mjs';
 import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
-import { buildRangeAdviceCore, buildPointAdviceCore } from '../services/adviceCore.mjs';
+import { buildRangeAdviceCore } from '../services/adviceCore.mjs';
 import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom, aggregateDaily, buildWeekendPremium, buildGapTrend, buildStockCompare } from '../services/compareService.mjs';
 import { cacheGet, cacheSet } from '../config/redis.mjs';
 import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap, getUserEntitlements } from '../services/entitlements.mjs';
@@ -582,8 +581,9 @@ async function buildComparePayload(userId, hotelId) {
     : [];
   const my = { minPrice: latest.minPrice || null, rooms: myRooms };
 
-  // 竞对列表：最新一次快照（nearby 已按套餐 limit 截断）
-  const latestNearby = (latest.nearby || []).map(n => ({
+  // 竞对列表：最近一次带竞对快照的记录（最新一条可能当轮竞对采集失败而 nearby 为空，回退避免竞对区整体消失）
+  const latestWithNearby = ordered.toReversed().find(r => Array.isArray(r.nearby) && r.nearby.length > 0) || latest;
+  const latestNearby = (latestWithNearby.nearby || []).map(n => ({
     hotelId: n.hotelId || n.providerHotelId || '',
     hotelName: n.name || '',
     minPrice: n.minPrice ?? null,

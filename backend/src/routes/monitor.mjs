@@ -558,17 +558,19 @@ router.delete('/detail/:hotelId/feedback', authenticate, async (req, res, next) 
 
 // —— compare 装配层：读主店 ScrapeRecord 序列 → 组装矩阵/事件/序列/房型明细 + 溢价/走势/库存（M4） ——
 const COMPARE_CACHE_TTL_SEC = 30 * 60; // 采集后主动失效，TTL 兜底
-const COMPARE_HISTORY_LIMIT = 90; // 30 日走势需要更多历史（日聚合后纯内存计算）
+const COMPARE_HISTORY_DAYS = 30; // 走势/溢价窗口：近 30 个采集日（按日聚合）
 
 function makeCompareCacheKey(userId, hotelId) {
   return `compare:${String(userId)}:${String(hotelId)}`;
 }
 
 async function buildComparePayload(userId, hotelId) {
+  // 近 N 个采集日（一天 30+ 条，先在 Mongo 按日聚合再限条数，避免 limit(条) 截断成几天）
+  const recentDates = await ScrapeRecord.distinct('date', { userId, hotelId: String(hotelId) });
+  const dateWindow = recentDates.filter(Boolean).sort().slice(-COMPARE_HISTORY_DAYS);
   const records = await ScrapeRecord
-    .find({ userId, hotelId: String(hotelId) })
+    .find({ userId, hotelId: String(hotelId), date: { $in: dateWindow } })
     .sort({ scrapedAt: -1 })
-    .limit(COMPARE_HISTORY_LIMIT)
     .lean();
   const ordered = records.toReversed(); // 时间升序
   if (!ordered.length) {
@@ -590,12 +592,13 @@ async function buildComparePayload(userId, hotelId) {
 
   const matrix = buildPriceCompareMatrix(my, latestNearby);
   const events = buildCompetitorEvents(ordered);
+  // v2 M4：序列改日聚合口径（一天 30+ 采集点 → 每天一个均价点，与溢价/价差窗口对齐）
   const seriesMap = buildCompetitorSeries(ordered);
   const competitorSeries = {};
   for (const [id, points] of seriesMap) {
-    competitorSeries[id] = points.map(p => ({ date: p.date, price: p.price }));
+    competitorSeries[id] = aggregateDaily(points.map(p => ({ date: p.date, minPrice: p.price }))).map(d => ({ date: d.date, price: d.avgPrice }));
   }
-  const mySeries = ordered.map(r => ({ date: r.date, price: Number(r.minPrice) > 0 ? Number(r.minPrice) : null }));
+  const mySeries = aggregateDaily(ordered.filter(r => Number(r.minPrice) > 0)).map(d => ({ date: d.date, price: d.avgPrice }));
 
   // 房型明细：竞对独立 ScrapeRecord（competitor 补采落库，hotelId 形如 provider:xxx）
   const competitorRooms = {};
@@ -614,7 +617,7 @@ async function buildComparePayload(userId, hotelId) {
   }
 
   // —— M4 预测层：溢价系数 / 价差走势 / 库存对比（无新增采集，仅消费已有序列） ——
-  const myDailyAgg = aggregateDaily(ordered);
+  const myDailyAgg = mySeries.map(p => ({ date: p.date, avgPrice: p.price }));
   const myPremium = buildWeekendPremium(myDailyAgg);
 
   const weekendPremium = { mine: myPremium, competitors: {} };
@@ -626,11 +629,10 @@ async function buildComparePayload(userId, hotelId) {
     const compRec = competitorRecords[compId];
     if (!compRec) continue;
     compLatestRecords.push(compRec);
-    // 竞对独立序列 → 日聚合 → 溢价系数
+    // 竞对独立序列（同 dateWindow）→ 日聚合 → 溢价系数
     const compSeriesDocs = await ScrapeRecord
-      .find({ userId, hotelId: compId })
-      .sort({ scrapedAt: -1 })
-      .limit(COMPARE_HISTORY_LIMIT)
+      .find({ userId, hotelId: compId, date: { $in: dateWindow } })
+      .sort({ scrapedAt: 1 })
       .lean();
     const compDailyAgg = aggregateDaily(compSeriesDocs);
     const compPremium = buildWeekendPremium(compDailyAgg);

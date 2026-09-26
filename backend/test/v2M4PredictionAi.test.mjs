@@ -322,12 +322,13 @@ describe('v2 M4 dual-identity record tolerance on read side', () => {
   test('record shape helper exists to tell main-scrape from competitor-scrape form', async () => {
     const mod = await import('../src/services/compareService.mjs');
     assert.equal(typeof mod.isMainFormRecord, 'function', 'compareService 需要导出记录形态判定（主采形态 vs 竞对补采形态）');
-    // 主采形态：有 nearby 数组（哪怕空）或有 futurePrices 数组 → 视为主采
-    assert.equal(mod.isMainFormRecord({ nearby: [], futurePrices: [] }), true);
+    // 主采形态：nearby 非空 / futurePrices 非空 / 带 raw 原始响应（任一成立）
+    assert.equal(mod.isMainFormRecord({ nearby: [], futurePrices: [], raw: { ok: 1 } }), true, '带 raw 即主采完整落库');
     assert.equal(mod.isMainFormRecord({ nearby: [{ hotelId: 'X' }], futurePrices: [] }), true);
     assert.equal(mod.isMainFormRecord({ futurePrices: [{ date: '2026-09-27' }] }), true);
-    // 竞对形态：两个字段都缺（undefined）→ 非主采
-    assert.equal(mod.isMainFormRecord({ minPrice: 219, rooms: [] }), false);
+    // 竞对/残缺形态：空数组 + 无 raw（生产实测：竞对补采 upsert 留下 futurePrices:[]，首采失败留空 nearby）
+    assert.equal(mod.isMainFormRecord({ nearby: [], futurePrices: [] }), false, '双空数组且无 raw = 竞对/残缺形态');
+    assert.equal(mod.isMainFormRecord({ minPrice: 219, rooms: [] }), false, '字段全缺 = 非主采');
     // null 视为缺失（防脏数据）
     assert.equal(mod.isMainFormRecord({ nearby: null, futurePrices: null }), false);
   });

@@ -9,9 +9,13 @@
 // 会在读侧抢先（scrapedAt 更新）。isMainFormRecord 用于读侧选基座记录时排除竞对形态。
 export function isMainFormRecord(record) {
   if (!record || typeof record !== 'object') return false;
-  const hasNearby = Array.isArray(record.nearby);
-  const hasFuture = Array.isArray(record.futurePrices);
-  return hasNearby || hasFuture;
+  // 判定规则（任一成立即主形态）：nearby 非空 / futurePrices 非空 / 带 raw 原始响应。
+  // 空数组不算：竞对补采 upsert 的 $setOnInsert 会留下 futurePrices:[]，首采部分失败也留空 nearby——
+  // 只有实质内容（或主采必带的 raw）才能证明主采完整落库。
+  const hasNearby = Array.isArray(record.nearby) && record.nearby.length > 0;
+  const hasFuture = Array.isArray(record.futurePrices) && record.futurePrices.length > 0;
+  const hasRaw = record.raw !== undefined && record.raw !== null;
+  return hasNearby || hasFuture || hasRaw;
 }
 
 export function buildPriceCompareMatrix(my, competitors) {

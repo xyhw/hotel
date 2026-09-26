@@ -39,6 +39,7 @@
             <th>订阅数</th>
             <th>活跃订阅</th>
             <th>今日采集</th>
+            <th>采集健康</th>
             <th>最近采集</th>
           </tr>
         </thead>
@@ -49,6 +50,14 @@
             <td>{{ row.monitorCount }}</td>
             <td>{{ row.activeMonitorCount }}</td>
             <td>{{ row.todayScrapes }}</td>
+            <td class="health-cell">
+              <template v-if="row.health">
+                <span class="health-rate" :class="healthRateClass(row.health.successRate)">{{ row.health.successRate ?? '-' }}%</span>
+                <span class="health-sub">失败 {{ row.health.failedCount ?? 0 }} · 僵尸 {{ row.health.orphanedCount ?? 0 }} · 均耗 {{ row.health.avgDurationMs ?? 0 }}ms</span>
+                <span v-if="row.health.topErrors?.length" class="health-sub err">Top: {{ row.health.topErrors.map(e => `${e.label}×${e.count}`).join('、') }}</span>
+              </template>
+              <span v-else class="health-sub">-</span>
+            </td>
             <td>{{ fmtTime(row.latestScrapedAt || row.latestMonitorAt) }}</td>
           </tr>
           <tr v-if="!providerSummary.length && !loading">
@@ -327,6 +336,14 @@ const aiRecentLogs = ref([])
 const recentMonitors = ref([])
 const providerSummary = ref([])
 
+// v2 M5：采集成功率徽标分级（<80 danger / 80-95 warning / >=95 success；null 无任务显示 -）
+const healthRateClass = (rate) => {
+  if (rate == null) return 'muted'
+  if (rate >= 95) return 'ok'
+  if (rate >= 80) return 'warn'
+  return 'bad'
+}
+
 function fmtTime(v) {
   if (!v) return '-'
   const d = new Date(v)
@@ -421,4 +438,14 @@ onMounted(load)
 @media (max-width: 1024px) {
   .cards, .ai-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* v2 M5 集团拆分采集健康列 */
+.health-cell { line-height: 1.5; }
+.health-rate { display: inline-block; font-weight: 600; margin-right: 6px; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+.health-rate.ok { background: #f0f9eb; color: #67c23a; }
+.health-rate.warn { background: #fdf6ec; color: #e6a23c; }
+.health-rate.bad { background: #fef0f0; color: #f56c6c; }
+.health-rate.muted { background: #f4f4f5; color: #909399; }
+.health-sub { display: block; font-size: 11px; color: #909399; }
+.health-sub.err { color: #c0c4cc; }
 </style>

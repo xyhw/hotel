@@ -8,7 +8,7 @@ import { checkScrapeWindowAsync, getScrapeIntervalMinAsync } from '../utils/sche
 import dayjs from 'dayjs';
 import SystemConfig from '../models/SystemConfig.mjs';
 import ScrapeJob from '../models/ScrapeJob.mjs';
-import { enqueueFuture7dJob } from './scrapeQueue.mjs';
+import { enqueueFuture7dJob, isTestHotel, TEST_HOTEL_ID_PATTERN } from './scrapeQueue.mjs';
 
 // 记录上次采集时间 Map<userId_hotelId, timestamp>
 const lastScrapeMap = new Map();
@@ -73,13 +73,8 @@ async function getSchedulerConfig() {
   return cachedSchedulerConfig;
 }
 
-function isTestHotel(hotel = {}) {
-  const hotelId = String(hotel.hotelId || '').trim();
-  const name = String(hotel.name || hotel.hotelName || '').trim();
-  return /^TEST-HOTEL-/i.test(hotelId)
-    || /^hr-test-/i.test(hotelId)
-    || /测试酒店|Test Hotel|联调测试/i.test(name);
-}
+// v2 修复：测试形态判定统一由 scrapeQueue 提供（单向依赖：scheduler → scrapeQueue），
+// 补 huazhu:HZTEST- 模式——api-smoke 泄漏的假华住 ID 曾绕过旧护栏被持续调度。
 
 export function getSchedulerMetrics() {
   return { ...schedulerMetrics };

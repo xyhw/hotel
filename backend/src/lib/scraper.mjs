@@ -324,6 +324,13 @@ export class HotelScraper {
     const state = this._channelStates[name];
     if (!state) return normalizeErrorMeta(error);
     const meta = normalizeErrorMeta(error);
+    // v2 修复：空房型是酒店维度问题（假 ID / 该店真无房），不是通道问题。
+    // 若计入连续失败会把个别酒店的空房型放大成整条通道冷却，误伤同通道全部真实采集
+    //（2026-09 华住 42.6% 成功率事故的放大器）。
+    if (meta.kind === 'empty') {
+      state.lastFailureAt = Date.now();
+      return meta;
+    }
     const channelCfg = await getChannelConfig();
     const resolved = channelCfg[name] || DEFAULT_CHANNEL_CONFIG[name] || DEFAULT_CHANNEL_CONFIG.jj_h5;
     state.consecutiveFailures += 1;

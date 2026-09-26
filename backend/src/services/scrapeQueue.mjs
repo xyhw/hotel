@@ -29,7 +29,27 @@ const _completionWaiters = new Map();
  * @param {Object} payload - ScrapeJob 字段（userId/hotelId/source/jobType/providerId 等）
  * @returns {Promise<ScrapeJob>}
  */
+// v2 修复：测试形态酒店统一判定（唯一权威定义点，scheduler 从这里引用，保持单向依赖）。
+// 背景：api-smoke 泄漏的假华住 ID（huazhu:HZTEST-）曾绕过 scheduler 旧护栏被持续调度，
+// empty_room_list 连三触发通道冷却毒化全部真实华住采集。
+export const TEST_HOTEL_ID_PATTERN = /^(TEST-HOTEL-|hr-test-|huazhu:HZTEST-)/i;
+
+export function isTestHotel(hotel = {}) {
+  const hotelId = String(hotel?.hotelId || hotel || '').trim();
+  const name = String(hotel?.name || hotel?.hotelName || '').trim();
+  return TEST_HOTEL_ID_PATTERN.test(hotelId) || /测试酒店|Test Hotel|联调测试/i.test(name);
+}
+
+// 入队侧护栏（双保险）：scheduler 已过滤，这里兜底 monitor_add 直触发等旁路
+function rejectTestHotelPayload(payload = {}) {
+  const hotelId = String(payload?.hotelId || payload?.hotel?.hotelId || '').trim();
+  return TEST_HOTEL_ID_PATTERN.test(hotelId);
+}
+
 export async function enqueueScrapeJob(payload) {
+  if (rejectTestHotelPayload(payload)) {
+    throw new Error(`test_hotel_rejected:${String(payload?.hotelId || payload?.hotel?.hotelId || '')}`);
+  }
   const job = await ScrapeJob.create({
     status: 'queued',
     jobType: 'main',

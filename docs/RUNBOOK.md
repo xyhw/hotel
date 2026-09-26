@@ -76,6 +76,8 @@ cd backend && npm test
 - **Redis**：生产 `REDIS_DISABLED=true`，compare 缓存与积分等缓存静默降级为直查（改 .env 需重启，无需改代码）
 - **admin Dashboard**：集团拆分表含采集健康列（成功率/失败/僵尸/均耗/topErrors）；华住渠道近年成功率约 4 成属已知状况，排查入口见 Scrape 页失败任务列表
 - **测试基座**：`backend/test/v2M5M6AdminCleanup.test.mjs` 锁定 admin 聚合容错、health 渲染、死页清扫、admin 统一认证门槛四类契约
+- **华住 42.6% 成功率事故复盘（2026-09-26 已修复）**：根因是 api-smoke 测试历史泄漏的 `huazhu:HZTEST-*` 假 ID 监控残留生产库，被 scheduler 持续调度→每轮 `empty_room_list`→`consecutiveFailures>=3` 触发通道级冷却→冷却期内真实华住酒店全部 `CHANNEL_COOLDOWN` 失败。三层修复：① `backend/purge-test-data.mjs` 清理 1292 条测试数据（用户 186→26 真实值）；② api-smoke 改连独立库 `hotelradar_test`（用后即焚）；③ `scrapeQueue.mjs` 统一 `TEST_HOTEL_ID_PATTERN`（含 `huazhu:HZTEST-`）入队护栏 + `scraper.mjs` 空房型（`kind:'empty'`）豁免通道冷却。修复后华住 9/9 全成功。注意：Dashboard 健康列「今日成功率」是全日光环，事故日当天会继续显示低值至次日
+- **测试数据治理**：`backend/test/testDataIsolation.test.mjs` 锁定 api-smoke 隔离与测试形态跳过契约；测试库范式：独立库 + before/after dropDatabase
 
 ## 四、文档
 

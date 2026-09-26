@@ -67,6 +67,16 @@ bash ops/scripts/smoke.sh
 cd backend && npm test
 ```
 
+## 三·五、v2 M4/M5 运行事实（2026-09）
+
+- **竞争圈高级对比门控**：`GET /api/monitor/compare` 按套餐字段 `premiumCompareEnabled` 剥离 `weekendPremium/gapTrends/stockCompare`（free 无这三字段）；admin 端 `PATCH /api/admin/plans/:code` 可调双开关（`compareAnalyticsEnabled`/`premiumCompareEnabled`）
+- **溢价严格门槛**：周末样本≥8 且平日样本≥16 才亮出溢价对比；不足一律「数据积累中」，不推演周末价差
+- **双身份记录容错**：同一 hotelId 的 ScrapeRecord 分主采形态（nearby 非空 / futurePrices 非空 / 带 raw）与竞对补采形态（同日 upsert、双字段空数组）。用户侧（monitor compare、aiAdvice 基座与 compareData）与 admin 侧（/admin/monitors 聚合、detail latestRecord）均已按 `isMainFormRecord` 语义容错；compare 装配层排除竞对形态时打 `COMPETITOR_FORM` 日志
+- **序列口径**：compare 序列按日均价（一天 30+ 采集点聚一天一点），窗口为近 30 个采集日（date $in 查询，勿用 limit(N条)）
+- **Redis**：生产 `REDIS_DISABLED=true`，compare 缓存与积分等缓存静默降级为直查（改 .env 需重启，无需改代码）
+- **admin Dashboard**：集团拆分表含采集健康列（成功率/失败/僵尸/均耗/topErrors）；华住渠道近年成功率约 4 成属已知状况，排查入口见 Scrape 页失败任务列表
+- **测试基座**：`backend/test/v2M5M6AdminCleanup.test.mjs` 锁定 admin 聚合容错、health 渲染、死页清扫、admin 统一认证门槛四类契约
+
 ## 四、文档
 
 | 文档 | 路径 |

@@ -166,6 +166,48 @@ Body（可选 hotelId，不传表示全量触发）：
 ### 3.3 历史数据
 `GET /api/monitor/history/:hotelId?days=7`（需登录）
 
+### 3.4 竞争圈对比（v2 M2 起；premium 字段 v2 M4 起）
+`GET /api/monitor/compare/:hotelId`（需登录 + 套餐要求 `pro|enterprise|api`）
+
+基础字段（所有套餐）：
+```json
+{
+  "matrix": [], "events": [], "mySeries": [], "competitorSeries": {},
+  "competitorRooms": {}, "myRooms": [], "updatedAt": "..."
+}
+```
+
+高级对比字段（`premiumCompareEnabled=true` 套餐才有；free 响应直接删除以下三字段）：
+```json
+{
+  "weekendPremium": {
+    "mine": { "weekendAvg": 268, "weekdayAvg": 251, "premiumPct": 6.8, "weekendSamples": 7, "weekdaySamples": 19, "sufficient": false },
+    "competitors": { "<hotelId>": { "..." : "同 mine 结构" } }
+  },
+  "gapTrends": {
+    "<hotelId>": {
+      "days7":  { "series": [{ "date": "...", "gap": -25 }], "latest": -25, "days": 7, "sufficient": false, "projectedWeekendGap": null },
+      "days30": { "..." : "同 days7 结构" }
+    }
+  },
+  "stockCompare": { "rows": [ { "hotelId": "...", "hotelName": "...", "soldOutRate": 11, "isMine": false, "opportunity": false } ] }
+}
+```
+
+- `weekendPremium.sufficient`：严格门槛 `weekendSamples>=8 且 weekdaySamples>=16`；不足时前端展示「数据积累中」，`projectedWeekendGap` 为 null（不推演）
+- `gap` 口径 = 竞对价 − 我的价（负 = 对方更便宜）；序列为按日均价（同日多次采集聚合为一天一点）
+- `compare:userId:hotelId` Redis 缓存 30 分钟，竞对落库后主动失效（生产 REDIS_DISABLED=true 时静默降级）
+
+### 3.5 竞对下钻对比
+`GET /api/monitor/compare/:hotelId/competitor/:competitorHotelId`（需登录 + 套餐要求同 3.4）
+
+premium 套餐响应额外含 `gapTrend`（days7/days30）与 `weekendPremium`（mine/competitor 两方）。
+
+### 3.6 AI 建议
+`GET /api/ai-advice`（概览）/ `GET /api/ai-advice/:hotelId`（详情，需登录）
+
+详情响应含 `advice.actionData.reasonSignals`（信号权重学习输入）与 `advice.summary`（可能含竞对信号文案，如「竞对 N 家价格低于你」）。前端详情路由：`/decision/ai/:hotelId`（v2 M4 起替代旧 `/analytics/:hotelId`，旧路径自动重定向）。
+
 ---
 
 ## 4) 预警 alerts
@@ -194,6 +236,8 @@ Body（可选 ids，不传表示全部标记）：
 ---
 
 ## 5) 报表 reports
+
+> v2 M6 起 H5 端死页已移除（`/reports` 前端重定向至 `/hotel`）；以下接口保留供脚本/第三方使用。
 
 ### 5.1 日报
 `GET /api/reports/daily/:hotelId?date=YYYY-MM-DD`（需登录）

@@ -6,6 +6,7 @@ import Alert from '../../models/Alert.mjs';
 import MonitorList from '../../models/MonitorList.mjs';
 import ScrapeJob from '../../models/ScrapeJob.mjs';
 import ScrapeRecord from '../../models/ScrapeRecord.mjs';
+import { isMainFormRecord } from '../../services/compareService.mjs';
 import { opLog } from '../../middleware/logger.mjs';
 import { triggerSharedScrape } from '../../services/scrapeService.mjs';
 
@@ -57,7 +58,18 @@ export function createAdminMonitorsRouter() {
       const [latestRecords, latestJobs] = await Promise.all([
         hotelIds.length
           ? ScrapeRecord.aggregate([
-              { $match: { hotelId: { $in: hotelIds } } },
+              {
+                // v2 M5：主形态过滤——防竞对补采形态记录（nearby/futurePrices 空数组）
+                // 被当作「最新价格/售罄率」展示（双身份酒店同源缺陷，与用户侧 isMainFormRecord 语义一致）
+                $match: {
+                  hotelId: { $in: hotelIds },
+                  $or: [
+                    { nearby: { $exists: true, $ne: [] } },
+                    { futurePrices: { $exists: true, $ne: [] } },
+                    { raw: { $exists: true } },
+                  ],
+                },
+              },
               { $sort: { scrapedAt: -1 } },
               {
                 $group: {
@@ -156,7 +168,8 @@ export function createAdminMonitorsRouter() {
 
       const failedJobs7d = jobs.filter((item) => item.status === 'failed' && dayjs(item.queuedAt).isAfter(dayjs().subtract(7, 'day'))).length;
       const totalJobs7d = jobs.filter((item) => dayjs(item.queuedAt).isAfter(dayjs().subtract(7, 'day'))).length;
-      const latestRecord = records[0] || null;
+      // v2 M5：latestRecord 选取主形态优先（竞对补采形态 scrapedAt 更新会抢先）；records 列表仍全量返回
+      const latestRecord = records.find((r) => isMainFormRecord(r)) || records[0] || null;
       const subscribers = monitors.map((item) => {
         const user = userMap.get(String(item.userId));
         return {

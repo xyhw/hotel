@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import mongoose from 'mongoose';
 
+// v2 修复：默认连独立测试库 hotelradar_test（沿用 syncIndexes.test.mjs 范式），绝不连生产库。
+// 背景：曾默认连生产库泄漏 test-openid/TEST-HOTEL/HZTEST 数据，残留监控被调度采集
+// empty_room_list 三连触发华住通道冷却，误伤真实酒店采集。
+const MONGODB_TEST_URI = process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27018/hotelradar_test';
 const BASE_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:3015';
 const PORT = String(new URL(BASE_URL).port || 3015);
 const OPENID = `test-openid-${Date.now()}`;
@@ -31,6 +36,11 @@ function authHeaders() {
   return { Authorization: `Bearer ${token}` };
 }
 
+// 开跑前清空测试库（幂等：上一次运行中断的残留一并清除）
+await mongoose.connect(MONGODB_TEST_URI);
+await mongoose.connection.dropDatabase();
+await mongoose.disconnect();
+
 test('boot test server', async () => {
   serverProc = spawn('node', ['src/app.mjs'], {
     cwd: new URL('..', import.meta.url).pathname,
@@ -40,7 +50,7 @@ test('boot test server', async () => {
       PORT,
       ENABLE_SCHEDULER: 'false',
       SCRAPE_QUEUE_DISABLED: 'true',
-      MONGODB_URI: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27018/hotelradar',
+      MONGODB_URI: MONGODB_TEST_URI,
       REDIS_URL: process.env.REDIS_URL || 'redis://127.0.0.1:6379',
       JWT_SECRET: process.env.JWT_SECRET || 'dev_secret'
     },
@@ -327,6 +337,15 @@ test('plan definition changes affect user payload and monitor limit', async () =
   assert.equal(add3.status, 403);
   const add3Body = await add3.json();
   assert.match(add3Body.error, /最多监控 2 家酒店/);
+
+  // v2 清理：本测试创建的监控与用户必须带走（防泄漏重演）
+  for (const suffix of ['-1', '-2']) {
+    const del = await fetch(`${BASE_URL}/api/hotels/monitor/${encodeURIComponent(`${TEST_HOTEL_ID}${suffix}`)}`, {
+      method: 'DELETE',
+      headers: userHeaders
+    });
+    assert.equal(del.status, 200);
+  }
 });
 
 test('teardown test server', async () => {
@@ -334,5 +353,11 @@ test('teardown test server', async () => {
     serverProc.kill('SIGTERM');
     await sleep(500);
   }
+  // 收尾清场：测试库 drop（断言中断时残留也只存在于测试库）
+  try {
+    await mongoose.connect(MONGODB_TEST_URI);
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  } catch {}
   assert.ok(true);
 });

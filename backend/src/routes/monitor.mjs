@@ -600,14 +600,15 @@ async function buildComparePayload(userId, hotelId) {
   }));
 
   const matrix = buildPriceCompareMatrix(my, latestNearby);
-  const events = buildCompetitorEvents(ordered);
+  // v2 M4：事件/序列同样用主形态集合，避免竞对补采价与主采价在同日产生假价格变动事件
+  const events = buildCompetitorEvents(effectiveOrdered);
   // v2 M4：序列改日聚合口径（一天 30+ 采集点 → 每天一个均价点，与溢价/价差窗口对齐）
-  const seriesMap = buildCompetitorSeries(ordered);
+  const seriesMap = buildCompetitorSeries(effectiveOrdered);
   const competitorSeries = {};
   for (const [id, points] of seriesMap) {
     competitorSeries[id] = aggregateDaily(points.map(p => ({ date: p.date, minPrice: p.price }))).map(d => ({ date: d.date, price: d.avgPrice }));
   }
-  const mySeries = aggregateDaily(ordered.filter(r => Number(r.minPrice) > 0)).map(d => ({ date: d.date, price: d.avgPrice }));
+  const mySeries = aggregateDaily(effectiveOrdered.filter(r => Number(r.minPrice) > 0)).map(d => ({ date: d.date, price: d.avgPrice }));
 
   // 房型明细：竞对独立 ScrapeRecord（competitor 补采落库，hotelId 形如 provider:xxx）
   const competitorRooms = {};

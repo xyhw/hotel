@@ -32,7 +32,9 @@ describe('v2 M4 weekend premium pure function', () => {
     const weekendDates = ['2026-08-01', '2026-08-02', '2026-08-08', '2026-08-09', '2026-08-15', '2026-08-16', '2026-08-22'];
     for (let i = 3; i <= 28; i++) {
       const d = `2026-08-${String(i).padStart(2, '0')}`;
-      if (!weekendDates.includes(d)) daily.push({ date: d, avgPrice: 100 });
+      const dow = new Date(`${d}T12:00:00`).getDay();
+      const isWeekend = dow === 0 || dow === 6;
+      if (!isWeekend && !weekendDates.includes(d)) daily.push({ date: d, avgPrice: 100 });
     }
     for (const d of weekendDates) daily.push({ date: d, avgPrice: 130 });
     const out = mod.buildWeekendPremium(daily, { weekendMinSamples: 8, weekdayMinSamples: 16 });

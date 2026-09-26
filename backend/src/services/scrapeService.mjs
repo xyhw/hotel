@@ -4,6 +4,7 @@ import ScrapeJob from '../models/ScrapeJob.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { checkScrapeWindowAsync } from '../utils/scheduleHelper.mjs';
 import { checkAlerts, checkCompareAlerts } from './alertService.mjs';
+import { cacheDel } from '../config/redis.mjs';
 import { searchNearby } from './hotelSearch.mjs';
 import { normalizeProviderContext } from './providerCatalog.mjs';
 import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
@@ -483,6 +484,10 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
         console.log(`[scrape] ♻️ ${hotel.name} 竞争圈补采命中缓存 nearby:${cached.length}`);
 
         // v2 M3：缓存命中分支同样触发对比预警（竞对数据本轮已落库或已存在）
+        // v2 M4：失效 compare 聚合缓存（竞对数据更新，溢价/走势/库存需重算）
+        try {
+          await cacheDel(`compare:${String(user._id)}:${String(hotel.hotelId)}`);
+        } catch {}
         try {
           await checkCompareAlerts(user._id, hotel.hotelId, savedRecord);
         } catch (err) {
@@ -568,6 +573,10 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
     }
 
     // v2 M3：竞对房型数据已落库，数据最新鲜——触发对比类预警（失败不阻断）
+    // v2 M4：失效 compare 聚合缓存
+    try {
+      await cacheDel(`compare:${String(user._id)}:${String(hotel.hotelId)}`);
+    } catch {}
     try {
       await checkCompareAlerts(user._id, hotel.hotelId, savedRecord);
     } catch (err) {

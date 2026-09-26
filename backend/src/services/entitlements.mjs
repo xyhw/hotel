@@ -18,6 +18,8 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     multiChannelEnabled: false,
     competitorManageEnabled: false,
     competitorLimit: 3,
+    compareAnalyticsEnabled: true,
+    premiumCompareEnabled: false,
   },
   {
     code: 'pro',
@@ -34,6 +36,8 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     multiChannelEnabled: false,
     competitorManageEnabled: true,
     competitorLimit: 3,
+    compareAnalyticsEnabled: true,
+    premiumCompareEnabled: true,
   },
   {
     code: 'enterprise',
@@ -50,6 +54,8 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     multiChannelEnabled: true,
     competitorManageEnabled: true,
     competitorLimit: 3,
+    compareAnalyticsEnabled: true,
+    premiumCompareEnabled: true,
   },
   {
     code: 'api',
@@ -66,6 +72,8 @@ export const DEFAULT_PLAN_DEFINITIONS = [
     multiChannelEnabled: true,
     competitorManageEnabled: true,
     competitorLimit: 3,
+    compareAnalyticsEnabled: true,
+    premiumCompareEnabled: true,
   },
 ];
 
@@ -97,6 +105,8 @@ export function mergePlanDefinition(base, saved = {}, minLimit = 15) {
     multiChannelEnabled: saved?.multiChannelEnabled === undefined ? base.multiChannelEnabled : saved.multiChannelEnabled === true,
     competitorManageEnabled: saved?.competitorManageEnabled === undefined ? base.competitorManageEnabled : saved.competitorManageEnabled === true,
     competitorLimit: Number.isFinite(Number(saved?.competitorLimit)) && Number(saved.competitorLimit) >= 1 ? Math.floor(Number(saved.competitorLimit)) : base.competitorLimit,
+    compareAnalyticsEnabled: saved?.compareAnalyticsEnabled === undefined ? base.compareAnalyticsEnabled : saved.compareAnalyticsEnabled === true,
+    premiumCompareEnabled: saved?.premiumCompareEnabled === undefined ? base.premiumCompareEnabled : saved.premiumCompareEnabled === true,
   };
 }
 

@@ -166,7 +166,7 @@ export function buildGapTrend(mySeries = [], compSeries = [], options = {}) {
 export function buildStockCompare(myLatest, compRecords = [], options = {}) {
   const soldOutThreshold = Number(options.soldOutThreshold) > 0 ? Number(options.soldOutThreshold) : 80;
   const rows = [];
-  const mySoldOut = Number.isFinite(Number(myLatest?.soldOutRate)) ? Number(myLatest.soldOutRate) : null;
+  const mySoldOut = myLatest?.soldOutRate == null ? null : (Number.isFinite(Number(myLatest.soldOutRate)) ? Number(myLatest.soldOutRate) : null);
   const myPrice = Number(myLatest?.minPrice) > 0 ? Number(myLatest.minPrice) : null;
   rows.push({
     hotelId: '',
@@ -176,7 +176,7 @@ export function buildStockCompare(myLatest, compRecords = [], options = {}) {
     opportunity: false,
   });
   for (const c of (compRecords || [])) {
-    const soldOut = Number.isFinite(Number(c?.soldOutRate)) ? Number(c.soldOutRate) : null;
+    const soldOut = c?.soldOutRate == null ? null : (Number.isFinite(Number(c.soldOutRate)) ? Number(c.soldOutRate) : null);
     const compPrice = Number(c?.minPrice) > 0 ? Number(c.minPrice) : null;
     const opportunity = soldOut != null && soldOut >= soldOutThreshold && myPrice != null && compPrice != null && myPrice < compPrice;
     rows.push({

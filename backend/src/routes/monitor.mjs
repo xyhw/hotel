@@ -13,7 +13,8 @@ import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
 import { buildRangeAdviceCore, buildPointAdviceCore } from '../services/adviceCore.mjs';
-import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom } from '../services/compareService.mjs';
+import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom, aggregateDaily, buildWeekendPremium, buildGapTrend, buildStockCompare } from '../services/compareService.mjs';
+import { cacheGet, cacheSet } from '../config/redis.mjs';
 import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap, getUserEntitlements } from '../services/entitlements.mjs';
 import { normalizeProviderContext } from '../services/providerCatalog.mjs';
 import { buildNearbyDisplayItem, buildNearbyDisplayRows, resolveNearbySourceRows } from '../services/nearbyContext.mjs';
@@ -555,14 +556,21 @@ router.delete('/detail/:hotelId/feedback', authenticate, async (req, res, next) 
   } catch (err) { next(err); }
 });
 
-// —— compare 装配层：读主店 ScrapeRecord 序列 → 组装矩阵/事件/序列/房型明细 ——
+// —— compare 装配层：读主店 ScrapeRecord 序列 → 组装矩阵/事件/序列/房型明细 + 溢价/走势/库存（M4） ——
+const COMPARE_CACHE_TTL_SEC = 30 * 60; // 采集后主动失效，TTL 兜底
+const COMPARE_HISTORY_LIMIT = 90; // 30 日走势需要更多历史（日聚合后纯内存计算）
+
+function makeCompareCacheKey(userId, hotelId) {
+  return `compare:${String(userId)}:${String(hotelId)}`;
+}
+
 async function buildComparePayload(userId, hotelId) {
   const records = await ScrapeRecord
     .find({ userId, hotelId: String(hotelId) })
     .sort({ scrapedAt: -1 })
-    .limit(14)
+    .limit(COMPARE_HISTORY_LIMIT)
     .lean();
-  const ordered = records.reverse(); // 时间升序
+  const ordered = records.toReversed(); // 时间升序
   if (!ordered.length) {
     return { matrix: [], events: [], mySeries: [], competitorSeries: {}, competitorRooms: {}, myRooms: [] };
   }
@@ -591,6 +599,7 @@ async function buildComparePayload(userId, hotelId) {
 
   // 房型明细：竞对独立 ScrapeRecord（competitor 补采落库，hotelId 形如 provider:xxx）
   const competitorRooms = {};
+  const competitorRecords = {}; // M4：最新竞对记录引用，供溢价/走势/库存计算
   for (const n of latestNearby) {
     const compId = String(n.hotelId || '');
     if (!compId) continue;
@@ -601,9 +610,71 @@ async function buildComparePayload(userId, hotelId) {
     competitorRooms[compId] = compRecord && Array.isArray(compRecord.rooms)
       ? compRecord.rooms.map(r => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status }))
       : [];
+    competitorRecords[compId] = compRecord || null;
   }
 
-  return { matrix, events, mySeries, competitorSeries, competitorRooms, myRooms, updatedAt: latest.scrapedAt };
+  // —— M4 预测层：溢价系数 / 价差走势 / 库存对比（无新增采集，仅消费已有序列） ——
+  const myDailyAgg = aggregateDaily(ordered);
+  const myPremium = buildWeekendPremium(myDailyAgg);
+
+  const weekendPremium = { mine: myPremium, competitors: {} };
+  const gapTrends = {};
+  const compLatestRecords = [];
+  for (const n of latestNearby) {
+    const compId = String(n.hotelId || '');
+    if (!compId) continue;
+    const compRec = competitorRecords[compId];
+    if (!compRec) continue;
+    compLatestRecords.push(compRec);
+    // 竞对独立序列 → 日聚合 → 溢价系数
+    const compSeriesDocs = await ScrapeRecord
+      .find({ userId, hotelId: compId })
+      .sort({ scrapedAt: -1 })
+      .limit(COMPARE_HISTORY_LIMIT)
+      .lean();
+    const compDailyAgg = aggregateDaily(compSeriesDocs);
+    const compPremium = buildWeekendPremium(compDailyAgg);
+    weekendPremium.competitors[compId] = compPremium;
+    // 价差走势：共同采集日对齐（7 日窗口 + 30 日窗口都给）
+    const compSeries = competitorSeries[compId] || [];
+    const gap7 = buildGapTrend(mySeries, compSeries, { windowDays: 7, weekendPremium: { sufficient: myPremium.sufficient && compPremium.sufficient, myPremiumPct: myPremium.premiumPct, compPremiumPct: compPremium.premiumPct } });
+    const gap30 = buildGapTrend(mySeries, compSeries, { windowDays: 30, weekendPremium: { sufficient: myPremium.sufficient && compPremium.sufficient, myPremiumPct: myPremium.premiumPct, compPremiumPct: compPremium.premiumPct } });
+    gapTrends[compId] = { days7: gap7, days30: gap30 };
+  }
+
+  const stockCompare = buildStockCompare(
+    { minPrice: latest.minPrice, soldOutRate: latest.soldOutRate, hotelName: '我的酒店' },
+    compLatestRecords.map(c => ({ hotelId: c.hotelId, hotelName: c.hotelName, minPrice: c.minPrice, soldOutRate: c.soldOutRate }))
+  );
+
+  return {
+    matrix, events, mySeries, competitorSeries, competitorRooms, myRooms,
+    weekendPremium, gapTrends, stockCompare,
+    updatedAt: latest.scrapedAt,
+  };
+}
+
+// 门控裁剪：premiumCompareEnabled=false 时响应直接删除高级对比字段（不传数据，防抓包）
+function stripPremiumFields(payload) {
+  const next = { ...payload };
+  delete next.weekendPremium;
+  delete next.gapTrends;
+  delete next.stockCompare;
+  return next;
+}
+
+async function getComparePayloadWithCache(userId, hotelId, user) {
+  const cacheKey = makeCompareCacheKey(userId, hotelId);
+  let payload = await cacheGet(cacheKey);
+  if (!payload) {
+    payload = await buildComparePayload(userId, hotelId);
+    await cacheSet(cacheKey, payload, COMPARE_CACHE_TTL_SEC);
+  }
+  const entitlements = await getUserEntitlements(user);
+  if (!entitlements?.premiumCompareEnabled) {
+    return stripPremiumFields(payload);
+  }
+  return payload;
 }
 
 router.get('/compare/:hotelId', authenticate, async (req, res, next) => {
@@ -611,7 +682,7 @@ router.get('/compare/:hotelId', authenticate, async (req, res, next) => {
     const { hotelId } = req.params;
     const monitor = await MonitorList.findOne({ userId: req.user._id, hotelId: String(hotelId) }).lean();
     if (!monitor) return res.status(404).json({ error: '未找到该监控酒店' });
-    const payload = await buildComparePayload(req.user._id, hotelId);
+    const payload = await getComparePayloadWithCache(req.user._id, hotelId, req.user);
     res.json(payload);
   } catch (err) { next(err); }
 });
@@ -621,7 +692,7 @@ router.get('/compare/:hotelId/competitor/:competitorHotelId', authenticate, asyn
     const { hotelId, competitorHotelId } = req.params;
     const monitor = await MonitorList.findOne({ userId: req.user._id, hotelId: String(hotelId) }).lean();
     if (!monitor) return res.status(404).json({ error: '未找到该监控酒店' });
-    const payload = await buildComparePayload(req.user._id, hotelId);
+    const payload = await getComparePayloadWithCache(req.user._id, hotelId, req.user);
     const compId = String(competitorHotelId);
     const compMatrixRow = payload.matrix.find(r => r.hotelId === compId) || null;
     const compRooms = payload.competitorRooms[compId] || [];
@@ -636,13 +707,23 @@ router.get('/compare/:hotelId/competitor/:competitorHotelId', authenticate, asyn
         gap: (room.minPrice && counterpart && counterpart.minPrice) ? Math.round(counterpart.minPrice - room.minPrice) : null,
       };
     });
-    res.json({
+    const entitlements = await getUserEntitlements(req.user);
+    const response = {
       competitor: compMatrixRow,
       series: payload.competitorSeries[compId] || [],
       mySeries: payload.mySeries || [],
       rooms: compRooms,
       roomCompare,
-    });
+    };
+    // 高级对比字段仅 PRO+ 可见（free 下钻页显示占位）
+    if (entitlements?.premiumCompareEnabled) {
+      response.weekendPremium = payload.weekendPremium
+        ? { mine: payload.weekendPremium.mine, competitor: payload.weekendPremium.competitors[compId] || null }
+        : null;
+      response.gapTrend = payload.gapTrends ? (payload.gapTrends[compId] || null) : null;
+      response.stockCompare = payload.stockCompare || null;
+    }
+    res.json(response);
   } catch (err) { next(err); }
 });
 

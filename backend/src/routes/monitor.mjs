@@ -12,7 +12,7 @@ import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
 import { buildRangeAdviceCore } from '../services/adviceCore.mjs';
-import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom, aggregateDaily, buildWeekendPremium, buildGapTrend, buildStockCompare } from '../services/compareService.mjs';
+import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom, aggregateDaily, buildWeekendPremium, buildGapTrend, buildStockCompare, isMainFormRecord } from '../services/compareService.mjs';
 import { cacheGet, cacheSet } from '../config/redis.mjs';
 import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap, getUserEntitlements } from '../services/entitlements.mjs';
 import { normalizeProviderContext } from '../services/providerCatalog.mjs';
@@ -575,14 +575,23 @@ async function buildComparePayload(userId, hotelId) {
   if (!ordered.length) {
     return { matrix: [], events: [], mySeries: [], competitorSeries: {}, competitorRooms: {}, myRooms: [] };
   }
-  const latest = ordered[ordered.length - 1];
+  // v2 M4：双身份记录容错——同一 hotelId 可能既有主采形态又有竞对补采形态
+  //（作为另一家店的竞对被同日 upsert，天然无 nearby/futurePrices）。
+  // 基座记录必须取主形态最新一条；竞对形态记录打标记跳过（可观测，不静默吞掉）。
+  const mainFormRecords = ordered.filter(r => isMainFormRecord(r));
+  const competitorFormCount = ordered.length - mainFormRecords.length;
+  if (competitorFormCount > 0) {
+    console.log(`[compare] ⚠️ ${String(hotelId)} 窗口内发现 ${competitorFormCount} 条 COMPETITOR_FORM 记录（竞对身份落库），已从主店读取中排除`);
+  }
+  const effectiveOrdered = mainFormRecords.length ? mainFormRecords : ordered; // 全竞对形态时保持旧口径（数据仍在，只是形态不完整）
+  const latest = effectiveOrdered[effectiveOrdered.length - 1];
   const myRooms = Array.isArray(latest.rooms)
     ? latest.rooms.map(r => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status }))
     : [];
   const my = { minPrice: latest.minPrice || null, rooms: myRooms };
 
-  // 竞对列表：最近一次带竞对快照的记录（最新一条可能当轮竞对采集失败而 nearby 为空，回退避免竞对区整体消失）
-  const latestWithNearby = ordered.toReversed().find(r => Array.isArray(r.nearby) && r.nearby.length > 0) || latest;
+  // 竞对列表：最近一次带竞对快照的主形态记录（最新一条可能当轮竞对采集失败而 nearby 为空，回退避免竞对区整体消失）
+  const latestWithNearby = effectiveOrdered.toReversed().find(r => Array.isArray(r.nearby) && r.nearby.length > 0) || latest;
   const latestNearby = (latestWithNearby.nearby || []).map(n => ({
     hotelId: n.hotelId || n.providerHotelId || '',
     hotelName: n.name || '',

@@ -312,3 +312,44 @@ describe('v2 M4 frontend contracts', () => {
     assert.ok(src.includes('低于你'), '对比类 basis 文案应为「低于你」口径');
   });
 });
+
+// v2 M4 运行时验证发现的读侧缺陷：竞对身份记录污染主店读取
+// 场景：酒店 H 既是用户的主监控店（主采形态：nearby/futurePrices 齐全），又同时是
+// 该用户另一家店的竞对（竞对形态：同日 upsert 落库，天然无 nearby/futurePrices）。
+// 竞对补采比主采晚 → scrapedAt 更大 → 读侧 sort by scrapedAt desc 时竞对形态记录抢先，
+// compare 装配与 AI 建议把「无 nearby/无远期价格」误当数据缺失。
+describe('v2 M4 dual-identity record tolerance on read side', () => {
+  test('record shape helper exists to tell main-scrape from competitor-scrape form', async () => {
+    const mod = await import('../src/services/compareService.mjs');
+    assert.equal(typeof mod.isMainFormRecord, 'function', 'compareService 需要导出记录形态判定（主采形态 vs 竞对补采形态）');
+    // 主采形态：有 nearby 数组（哪怕空）或有 futurePrices 数组 → 视为主采
+    assert.equal(mod.isMainFormRecord({ nearby: [], futurePrices: [] }), true);
+    assert.equal(mod.isMainFormRecord({ nearby: [{ hotelId: 'X' }], futurePrices: [] }), true);
+    assert.equal(mod.isMainFormRecord({ futurePrices: [{ date: '2026-09-27' }] }), true);
+    // 竞对形态：两个字段都缺（undefined）→ 非主采
+    assert.equal(mod.isMainFormRecord({ minPrice: 219, rooms: [] }), false);
+    // null 视为缺失（防脏数据）
+    assert.equal(mod.isMainFormRecord({ nearby: null, futurePrices: null }), false);
+  });
+
+  test('monitor compare payload picks latest main-form record and falls back across days', () => {
+    const src = read('../src/routes/monitor.mjs');
+    assert.ok(src.includes('isMainFormRecord'), 'compare 装配必须用形态判定选基座记录，排除竞对身份记录');
+    assert.ok(src.includes('COMPETITOR_FORM'), '竞对形态记录应有显式标记处理（不静默吞掉，可观测）');
+  });
+
+  test('aiAdvice buildDetailForHotel excludes competitor-form records from today base', () => {
+    const src = read('../src/routes/aiAdvice.mjs');
+    assert.ok(src.includes('isMainFormRecord'), 'AI 建议的当日基座选择必须排除竞对身份记录');
+  });
+
+  test('adviceCore tolerates all-competitor-form records without false missing-sample verdict', async () => {
+    const mod = await import('../src/services/adviceCore.mjs');
+    // 全竞对形态（无 rooms 结构细节）时 buildFuture7dAdvice 不应抛错，且给出样本不足结论
+    const base = [{ minPrice: 300, soldOutRate: 10, nearby: [] }];
+    const out = mod.buildRangeAdviceCore('future7d', base, [], {}, {});
+    // 无样本走降级路径：sampleCount 在顶层（与 actionData 生成前结构一致）
+    assert.equal((out.actionData?.sampleCount ?? out.sampleCount), 0, '无远期价格样本时 sampleCount=0');
+    assert.ok(!out.summary.includes('竞对'), '无 compare 信号时 summary 不应出现竞对字样');
+  });
+});

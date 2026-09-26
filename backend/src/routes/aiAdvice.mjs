@@ -9,7 +9,7 @@ import AiAdviceFeedback from '../models/AiAdviceFeedback.mjs';
 import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
 import { buildRangeAdviceCore, extractSignalsFromCompare } from '../services/adviceCore.mjs';
-import { buildPriceCompareMatrix } from '../services/compareService.mjs';
+import { buildPriceCompareMatrix, isMainFormRecord } from '../services/compareService.mjs';
 import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap } from '../services/entitlements.mjs';
 import { buildNearbyDisplayRows } from '../services/nearbyContext.mjs';
@@ -585,7 +585,10 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
     { sort: { date: -1, scrapedAt: -1 } }
   ).lean();
 
-  const selected = records[0] || null;
+  // v2 M4 双身份容错：当日记录可能混有竞对补采形态（无 nearby/futurePrices，作为另一家店的竞对被 upsert），
+  // 且 scrapedAt 通常比主采晚。基座必须选主形态最新一条；全竞对形态时退回 records[0]（保底可用）。
+  const mainFormRecords = records.filter(r => isMainFormRecord(r));
+  const selected = (mainFormRecords.length ? mainFormRecords[0] : null) || records[0] || null;
   const canSeeStock = planDef.stockFieldVisible === true;
   const hotelMeta = selected?.hotelMeta || { roomCount: null, renovationTime: '' };
   const monitorItem = await MonitorList.findOne(

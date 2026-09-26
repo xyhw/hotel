@@ -2,6 +2,18 @@
 // 输入均来自主店 ScrapeRecord 序列（nearby 竞对快照 + rooms 房型明细）与竞对独立 ScrapeRecord。
 
 // 价格对比矩阵：我 + 竞对按价格升序排名，价差相对我方计算（±绝对值 / ±百分比）
+// v2 M4 运行时验证发现：同一 hotelId 的 ScrapeRecord 存在两种形态——
+// 主采形态（nearby/futurePrices 字段存在，由主采流程落库）与竞对形态
+// （由竞对补采同日 upsert，天然不带 nearby/futurePrices）。
+// 当一家酒店既是我方主监控店、又是我方另一家店的竞对时，竞对形态记录
+// 会在读侧抢先（scrapedAt 更新）。isMainFormRecord 用于读侧选基座记录时排除竞对形态。
+export function isMainFormRecord(record) {
+  if (!record || typeof record !== 'object') return false;
+  const hasNearby = Array.isArray(record.nearby);
+  const hasFuture = Array.isArray(record.futurePrices);
+  return hasNearby || hasFuture;
+}
+
 export function buildPriceCompareMatrix(my, competitors) {
   const myPrice = Number(my?.minPrice) > 0 ? Number(my.minPrice) : null
   const rows = []

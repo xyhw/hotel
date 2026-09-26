@@ -372,6 +372,12 @@ export function createAdminAccessRouter() {
           if (!Number.isFinite(n) || n < 1) return res.status(400).json({ error: 'competitorLimit 必须>=1' });
           nextPlan.competitorLimit = Math.floor(n);
         }
+        if (req.body?.compareAnalyticsEnabled !== undefined) {
+          nextPlan.compareAnalyticsEnabled = req.body.compareAnalyticsEnabled === true;
+        }
+        if (req.body?.premiumCompareEnabled !== undefined) {
+          nextPlan.premiumCompareEnabled = req.body.premiumCompareEnabled === true;
+        }
         plans[idx] = nextPlan;
         await savePlanDefinitions(plans);
         res.json({ ok: true, plan: nextPlan });

@@ -27,11 +27,12 @@ const routes: RouteRecordRaw[] = [
   { path: '/circle/manage', name: 'CompetitorManage', component: Competitors },
   { path: '/circle/competitor/:competitorHotelId', name: 'CompetitorDetail', component: () => import('../pages/CompetitorDetail.vue') },
   { path: '/decision', name: 'DecisionHub', component: () => import('../pages/DecisionHub.vue') },
+  { path: '/decision/ai/:hotelId', name: 'AiAdviceDetail', component: () => import('../pages/AiAdviceDetail.vue') },
   // 旧路由重定向
   { path: '/monitors', redirect: '/hotel' },
   { path: '/alerts', redirect: '/decision' },
   { path: '/analytics', redirect: '/decision' },
-  { path: '/analytics/:hotelId', redirect: '/decision' },
+  { path: '/analytics/:hotelId', redirect: (to) => ({ path: `/decision/ai/${to.params.hotelId}` }) },
   { path: '/competitors', redirect: '/circle' },
   { path: '/reports', name: 'Reports', component: Reports },
   { path: '/profile', name: 'Profile', component: Profile },

@@ -3,6 +3,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getCompetitorCompare } from '../services/monitor'
+import GapTrend from '../components/GapTrend.vue'
 import type { RoomRow } from '../services/monitor'
 
 const route = useRoute()
@@ -61,8 +62,14 @@ const chart = computed(() => {
   }
 })
 
-// 价差走势：series 与 mySeries 按日期对齐算差（comp - mine；负 = 对方更便宜）
+// 价差走势：改用后端 gapTrend（PRO，共同采集日对齐）；free 或无数据时退化旧逻辑（series 与 mySeries 按日对齐）
+const gapTrend = computed(() => (data.value as any)?.gapTrend?.days7 || null)
+const gapTrend30 = computed(() => (data.value as any)?.gapTrend?.days30 || null)
+const gapWindow = ref<7 | 30>(7)
+const activeGapTrend = computed(() => (gapWindow.value === 7 ? gapTrend.value : gapTrend30.value))
 const gapSeries = computed(() => {
+  if (activeGapTrend.value?.series?.length) return activeGapTrend.value.series
+  // 退化：free 响应无 gapTrend 时按旧逻辑本地对齐（只看得到，无推演）
   const compMap = new Map((data.value?.series || []).map(p => [p.date, p.price]))
   const gaps: Array<{ date: string; gap: number }> = []
   for (const p of data.value?.mySeries || []) {
@@ -73,6 +80,9 @@ const gapSeries = computed(() => {
   }
   return gaps.slice(-7)
 })
+
+// 周末溢价对比（PRO + 门槛）：它 vs 我
+const weekendPremium = computed(() => (data.value as any)?.weekendPremium || null)
 
 function stockText(r: RoomRow) {
   const parts: string[] = []
@@ -127,17 +137,46 @@ function stockText(r: RoomRow) {
         </template>
       </div>
 
-      <!-- 价差走势 -->
+      <!-- 价差走势：GapTrend 组件复用（PRO 有推演；free 退化本地对齐） -->
       <div class="card">
-        <div class="section-title">价差走势（近 {{ gapSeries.length }} 个采集日）</div>
-        <div v-if="!gapSeries.length" class="empty">暂无可对比的日期数据</div>
-        <div v-else class="gap-list">
+        <div class="section-title">
+          价差走势（近 {{ gapSeries.length }} 个共同日）
+          <span v-if="gapTrend && gapTrend30" class="window-switch">
+            <van-button size="mini" :type="gapWindow === 7 ? 'primary' : 'default'" @click="gapWindow = 7">7日</van-button>
+            <van-button size="mini" :type="gapWindow === 30 ? 'primary' : 'default'" @click="gapWindow = 30">30日</van-button>
+          </span>
+        </div>
+        <GapTrend :gap-trend="gapTrend ? activeGapTrend : null" />
+        <div v-if="!gapTrend" class="gap-list">
           <div v-for="g in gapSeries" :key="g.date" class="gap-row">
             <span class="date">{{ g.date }}</span>
             <span class="gap-val" :class="{ behind: g.gap < 0, ahead: g.gap > 0 }">
               {{ g.gap === 0 ? '持平' : (g.gap > 0 ? '它比我高 ' : '它比我低 ') + '¥' + Math.abs(g.gap) }}
             </span>
           </div>
+        </div>
+      </div>
+
+      <!-- 周末溢价对比（PRO + 严格门槛） -->
+      <div class="card" v-if="weekendPremium">
+        <div class="section-title">周末溢价对比</div>
+        <template v-if="weekendPremium.mine?.sufficient && weekendPremium.competitor?.sufficient">
+          <div class="premium-row">
+            <span>它</span>
+            <span class="p-val">周末溢价 +{{ weekendPremium.competitor.premiumPct }}%</span>
+          </div>
+          <div class="premium-row">
+            <span>你</span>
+            <span class="p-val">周末溢价 +{{ weekendPremium.mine.premiumPct }}%</span>
+          </div>
+          <div class="premium-diff">
+            {{ (weekendPremium.competitor.premiumPct - weekendPremium.mine.premiumPct) > 0
+              ? `它周末比多涨 ${Math.abs(Math.round((weekendPremium.competitor.premiumPct - weekendPremium.mine.premiumPct) * 10) / 10)} 个点，周末你有上探空间`
+              : `你周末比它多涨 ${Math.abs(Math.round((weekendPremium.competitor.premiumPct - weekendPremium.mine.premiumPct) * 10) / 10)} 个点` }}
+          </div>
+        </template>
+        <div v-else class="premium-note">
+          数据积累中·周末样本 {{ Math.max(weekendPremium.mine?.weekendSamples || 0, weekendPremium.competitor?.weekendSamples || 0) }}/8，攒够自动亮出
         </div>
       </div>
 
@@ -219,4 +258,11 @@ function stockText(r: RoomRow) {
 .rc-right { text-align: right; flex-shrink: 0; }
 .rc-prices { font-size: 13px; font-weight: 600; }
 .vs { color: var(--text-muted); font-weight: 400; margin: 0 4px; font-size: 11px; }
+
+.window-switch { float: right; display: flex; gap: 4px; }
+.premium-row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px dashed var(--surface-border); font-size: 13px; }
+.premium-row:last-of-type { border-bottom: none; }
+.p-val { font-weight: 600; }
+.premium-diff { font-size: 12px; color: #d46b08; margin-top: 6px; line-height: 1.6; }
+.premium-note { font-size: 12px; color: var(--text-muted); }
 </style>

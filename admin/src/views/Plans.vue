@@ -65,6 +65,16 @@
             <el-input-number v-model="row.competitorLimit" :min="1" size="small" controls-position="right" />
           </template>
         </el-table-column>
+        <el-table-column label="基础对比" width="90" align="center">
+          <template #default="{ row }">
+            <el-switch v-model="row.compareAnalyticsEnabled" size="small" />
+          </template>
+        </el-table-column>
+        <el-table-column label="高级对比" width="90" align="center">
+          <template #default="{ row }">
+            <el-switch v-model="row.premiumCompareEnabled" size="small" />
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
   </div>

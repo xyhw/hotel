@@ -75,6 +75,22 @@
             </label>
 
             <label class="field">
+              <span>基础对比分析</span>
+              <select v-model="p._compareAnalyticsEnabled" class="plain-select">
+                <option :value="true">开启</option>
+                <option :value="false">关闭</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>高级对比分析</span>
+              <select v-model="p._premiumCompareEnabled" class="plain-select">
+                <option :value="true">开启</option>
+                <option :value="false">关闭</option>
+              </select>
+            </label>
+
+            <label class="field">
               <span>消息渠道配置</span>
               <select v-model="p._multiChannelEnabled" class="plain-select">
                 <option :value="true">开启</option>
@@ -136,6 +152,8 @@ const load = async () => {
       _aiAdviceMonthlyLimit: Number(p.aiAdviceMonthlyLimit || 0),
       _monitorIntervalMin: Number(p.monitorIntervalMin || 120),
       _advancedAlertEnabled: p.advancedAlertEnabled === true,
+      _compareAnalyticsEnabled: p.compareAnalyticsEnabled === true,
+      _premiumCompareEnabled: p.premiumCompareEnabled === true,
       _multiChannelEnabled: p.multiChannelEnabled === true,
     }))
   } catch (e: any) {
@@ -155,6 +173,8 @@ const save = async (p: any) => {
       aiAdviceMonthlyLimit: Number(p._aiAdviceMonthlyLimit),
       monitorIntervalMin: Number(p._monitorIntervalMin),
       advancedAlertEnabled: p._advancedAlertEnabled === true || p._advancedAlertEnabled === 'true',
+      compareAnalyticsEnabled: p._compareAnalyticsEnabled === true || p._compareAnalyticsEnabled === 'true',
+      premiumCompareEnabled: p._premiumCompareEnabled === true || p._premiumCompareEnabled === 'true',
       multiChannelEnabled: p._multiChannelEnabled === true || p._multiChannelEnabled === 'true',
     })
     showToast('已保存')

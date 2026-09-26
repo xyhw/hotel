@@ -84,6 +84,19 @@
             <van-button size="small" plain type="primary" :loading="aiLoading" @click="reloadAll(true)">刷新</van-button>
           </div>
 
+          <!-- v2 M4：竞对动态解读卡（顶部深色卡，数据来自 overview 详情的竞对信号文案化；无计费文案） -->
+          <div v-if="topInsightCard" class="ai-insight-card" @click="goAiDetail(topInsightCard.hotelId)">
+            <div class="insight-head">
+              <span class="insight-title">🤖 竞对动态解读</span>
+              <span class="insight-hotel">{{ topInsightCard.hotelName }}</span>
+            </div>
+            <div class="insight-body">{{ topInsightCard.text }}</div>
+            <div class="insight-foot">
+              <span class="insight-tag">{{ topInsightCard.directionText }}</span>
+              <span class="insight-enter">查看 AI 详情</span>
+            </div>
+          </div>
+
           <div class="hero-metrics" v-if="overviewCards.length">
             <div class="hero-metric">
               <div class="hero-metric-label">我的酒店</div>
@@ -565,6 +578,23 @@ const getAlertSummary = (item: any) => {
     return '当前已连续 3 天处于高售罄状态。'
   }
 
+  // v2 M4：对比类预警文案（自然语序 + 补 %；修复 M3 遗留的「竞对价格低于我为 30.5」生硬兜底）
+  if (metric === 'competitor_price_below_mine') {
+    const compName = basis.competitorName ? `「${basis.competitorName}」` : '竞对'
+    const room = String(basis.roomName || '').trim()
+    const compPrice = basis.compPrice != null ? `¥${basis.compPrice}` : ''
+    const myPrice = basis.myPrice != null ? `¥${basis.myPrice}` : ''
+    if (compPrice && myPrice) {
+      return `${compName}${room ? ` ${room}` : ''} ${compPrice}，低于你 ${myPrice} 约 ${Math.abs(Number(basis.gapPct) || 0)}%。`
+    }
+    return `${compName}价格低于你 ${valueText}。`
+  }
+  if (metric === 'competitor_soldout_chance') {
+    const compName = basis.competitorName ? `「${basis.competitorName}」` : '竞对'
+    const soldOut = basis.soldOutRate != null ? `${basis.soldOutRate}%` : valueText
+    return `${compName}售烖率 ${soldOut}，你价格更低，存在满房机会。`
+  }
+
   const metricText = metricTextMap[metric] || ''
   if (metricText && valueText !== '-') {
     return `${metricText}为 ${valueText}。`
@@ -954,6 +984,28 @@ function shorten(text: string, max = 48) {
   return raw.length > max ? `${raw.slice(0, max)}…` : raw
 }
 
+// v2 M4：从 overview cards 提炼竞对动态解读（含竞对信号的优先，取优先级最高的一家）
+const topInsightCard = computed(() => {
+  const cards = overviewCards.value || []
+  const withCompare = (cards as any[]).find((c: any) =>
+    (c?.reasons || []).some((r: string) => r.includes('竞对')) ||
+    String(c?.headline || '').includes('竞对')
+  )
+  const target = withCompare || (cards as any[])[0]
+  if (!target) return null
+  const reasons = (target.reasons || []).filter((r: string) => r.includes('竞对'))
+  const text = reasons.length
+    ? reasons.slice(0, 2).join('；')
+    : String(target.headline || '').includes('竞对') ? String(target.headline) : ''
+  if (!text) return null
+  return {
+    hotelId: target.hotelId,
+    hotelName: target.hotelName,
+    text,
+    directionText: target.directionText || '观察',
+  }
+})
+
 async function reloadAll(force = false) {
   aiLoading.value = true
   try {
@@ -969,7 +1021,7 @@ async function reloadAll(force = false) {
 }
 
 function goAiDetail(hotelId: string) {
-  router.push(`/analytics/${hotelId}`)
+  router.push(`/decision/ai/${hotelId}`)
 }
 
 async function rescrape(hotelId: string) {
@@ -1169,4 +1221,14 @@ onMounted(async () => {
 @media (max-width: 680px) {
   .alert-overview-grid { grid-template-columns: 1fr; }
 }
+
+/* v2 M4 竞对动态解读卡（深色，无计费文案） */
+.ai-insight-card { background: linear-gradient(135deg, #1c2536 0%, #26324a 100%); border-radius: 12px; padding: 14px; margin-bottom: 12px; color: #fff; cursor: pointer; }
+.insight-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.insight-title { font-size: 14px; font-weight: 700; }
+.insight-hotel { font-size: 11px; color: rgba(255, 255, 255, 0.72); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.insight-body { font-size: 12px; line-height: 1.8; margin-top: 8px; color: rgba(255, 255, 255, 0.92); }
+.insight-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.insight-tag { font-size: 10px; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); color: #fff; }
+.insight-enter { font-size: 11px; color: #ffd591; }
 </style>

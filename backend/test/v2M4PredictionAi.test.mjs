@@ -161,11 +161,16 @@ describe('v2 M4 stock compare pure function', () => {
 });
 
 describe('v2 M4 advice core consumes compare signals', () => {
+  // 与真实 aiAdvice 链路一致：future7d 必须有远期价格样本，否则提前返回空样本建议
   const baseRecords = [{ minPrice: 300, soldOutRate: 10, rooms: [{ name: '大床房', minPrice: 300 }], nearby: [] }];
+  const baseFuturePrices = [
+    { date: '2026-09-26', avgPrice: 300, totalAvailableRooms: 10, soldOutRate: 10, rooms: [{ name: '大床房', minPrice: 300 }] },
+    { date: '2026-09-27', avgPrice: 305, totalAvailableRooms: 10, soldOutRate: 10, rooms: [{ name: '大床房', minPrice: 305 }] },
+  ];
 
   test('opportunity signal steers advice up with reason', async () => {
     const mod = await import('../src/services/adviceCore.mjs');
-    const out = mod.buildRangeAdviceCore('future7d', baseRecords, [], null, {
+    const out = mod.buildRangeAdviceCore('future7d', baseRecords, baseFuturePrices, null, {
       compareSignals: { collectiveDropCount: 0, collectiveDropPct: 0, undercutCount: 0, opportunityCount: 2, competitorCount: 3, myPrice: 300 },
     });
     assert.equal(out.actionData.direction, 'up', '竞对高售罄机会窗口应推动提价倾向');
@@ -175,7 +180,7 @@ describe('v2 M4 advice core consumes compare signals', () => {
 
   test('collective drop signal steers advice toward cautious hold/down', async () => {
     const mod = await import('../src/services/adviceCore.mjs');
-    const out = mod.buildRangeAdviceCore('future7d', baseRecords, [], null, {
+    const out = mod.buildRangeAdviceCore('future7d', baseRecords, baseFuturePrices, null, {
       compareSignals: { collectiveDropCount: 2, collectiveDropPct: -6.5, undercutCount: 1, opportunityCount: 0, competitorCount: 3, myPrice: 300 },
     });
     assert.equal(out.actionData.direction, 'down', '竞对集体降价应推动谨慎/降价倾向');
@@ -184,7 +189,7 @@ describe('v2 M4 advice core consumes compare signals', () => {
 
   test('undercut on neutral base advice becomes cautious hold', async () => {
     const mod = await import('../src/services/adviceCore.mjs');
-    const out = mod.buildRangeAdviceCore('future7d', baseRecords, [], null, {
+    const out = mod.buildRangeAdviceCore('future7d', baseRecords, baseFuturePrices, null, {
       compareSignals: { collectiveDropCount: 0, collectiveDropPct: 0, undercutCount: 1, opportunityCount: 0, competitorCount: 3, myPrice: 300 },
     });
     assert.equal(out.actionData.direction, 'hold', '无更强信号时被超车应保持谨慎 hold');
@@ -195,7 +200,11 @@ describe('v2 M4 advice core consumes compare signals', () => {
     const mod = await import('../src/services/adviceCore.mjs');
     // 主店高售罄（hold_or_up）+ 竞对集体降价 —— 主店信号优先，仍是 hold_or_up
     const records = [{ minPrice: 300, soldOutRate: 80, rooms: [{ name: '大床房', minPrice: 300 }], nearby: [] }];
-    const out = mod.buildRangeAdviceCore('future7d', records, [], null, {
+    const fp = [
+      { date: '2026-09-26', avgPrice: 300, totalAvailableRooms: 10, soldOutRate: 80, rooms: [{ name: '大床房', minPrice: 300 }] },
+      { date: '2026-09-27', avgPrice: 305, totalAvailableRooms: 10, soldOutRate: 80, rooms: [{ name: '大床房', minPrice: 305 }] },
+    ];
+    const out = mod.buildRangeAdviceCore('future7d', records, fp, null, {
       compareSignals: { collectiveDropCount: 2, collectiveDropPct: -6.5, undercutCount: 0, opportunityCount: 0, competitorCount: 3, myPrice: 300 },
     });
     assert.equal(out.actionData.direction, 'hold_or_up', '主店信号必须优先于竞对修正');
@@ -204,7 +213,7 @@ describe('v2 M4 advice core consumes compare signals', () => {
 
   test('without compare signals behavior stays compatible with M3', async () => {
     const mod = await import('../src/services/adviceCore.mjs');
-    const out = mod.buildRangeAdviceCore('future7d', baseRecords, [], null, {});
+    const out = mod.buildRangeAdviceCore('future7d', baseRecords, baseFuturePrices, null, {});
     assert.equal(out.actionData.direction, 'hold', '无竞对信号时回归默认行为');
     assert.ok(!JSON.stringify(out.actionData.reasonSignals).includes('compare'), '不得出现竞对信号标签');
   });
@@ -212,7 +221,7 @@ describe('v2 M4 advice core consumes compare signals', () => {
   test('competition config thresholds are respected', async () => {
     const mod = await import('../src/services/adviceCore.mjs');
     // opportunityMinCount=3：2 个机会不触发
-    const out = mod.buildRangeAdviceCore('future7d', baseRecords, [], null, {
+    const out = mod.buildRangeAdviceCore('future7d', baseRecords, baseFuturePrices, null, {
       compareSignals: { collectiveDropCount: 0, collectiveDropPct: 0, undercutCount: 0, opportunityCount: 2, competitorCount: 3, myPrice: 300 },
       competitionConfig: { opportunityMinCount: 3, collectiveDropMinCount: 2, undercutHoldEnabled: true },
     });
@@ -263,7 +272,7 @@ describe('v2 M4 compare route gating and redis cache contracts', () => {
   test('aiAdvice passes competition config into advice core', () => {
     const src = read('../src/routes/aiAdvice.mjs');
     assert.ok(src.includes('competitionConfig'), 'aiAdvice 应把 competition 配置传入 adviceCore');
-    assert.ok(src.includes('ruleConfig.competition') || src.includes('competition:'), '从 aiRuleConfig 的 competition 节读取');
+    assert.ok(/ruleConfig\?*\.competition/.test(src), '从 aiRuleConfig 的 competition 节读取');
   });
 });
 

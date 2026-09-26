@@ -703,7 +703,9 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
     console.error('[aiAdvice] 对比信号组装失败:', err?.message || err);
   }
   const compareSignals = compareData ? extractSignalsFromCompare(compareData) : null;
-  const rangeBaseAdvice = buildRangeAdviceCore('future7d', recordsOut, futurePrices, dynamicThresholds, { compareSignals });
+  // v2 M4：competition 配置节传入 adviceCore（Admin 可调：机会数/集体降价家数/超车谨慎开关）
+  const competitionConfig = ruleConfig?.competition || undefined;
+  const rangeBaseAdvice = buildRangeAdviceCore('future7d', recordsOut, futurePrices, dynamicThresholds, { compareSignals, competitionConfig });
   const rangeAdvice = await applyLlmAdviceIfEnabled({
     scope: 'future7d',
     hotel: {

@@ -17,7 +17,17 @@ export const DEFAULT_AI_RULE_CONFIG = {
     weekendPremiumUp: 5,
     gapVsNearbyUp: -8,
   },
+  // v2 M4：竞对动态修正阈值（adviceCore 消费 compareSignals 的判定参数）
+  competition: {
+    opportunityMinCount: 1,
+    collectiveDropMinCount: 2,
+    undercutHoldEnabled: true,
+  },
 };
+
+function pickBool(v, fallback) {
+  return typeof v === 'boolean' ? v : fallback;
+}
 
 export function normalizeAiRuleConfig(input = {}) {
   return {
@@ -31,6 +41,11 @@ export function normalizeAiRuleConfig(input = {}) {
       holdOrUpTightRate: pickNumber(input?.range?.holdOrUpTightRate, DEFAULT_AI_RULE_CONFIG.range.holdOrUpTightRate),
       weekendPremiumUp: pickNumber(input?.range?.weekendPremiumUp, DEFAULT_AI_RULE_CONFIG.range.weekendPremiumUp),
       gapVsNearbyUp: pickNumber(input?.range?.gapVsNearbyUp, DEFAULT_AI_RULE_CONFIG.range.gapVsNearbyUp),
+    },
+    competition: {
+      opportunityMinCount: pickNumber(input?.competition?.opportunityMinCount, DEFAULT_AI_RULE_CONFIG.competition.opportunityMinCount),
+      collectiveDropMinCount: pickNumber(input?.competition?.collectiveDropMinCount, DEFAULT_AI_RULE_CONFIG.competition.collectiveDropMinCount),
+      undercutHoldEnabled: pickBool(input?.competition?.undercutHoldEnabled, DEFAULT_AI_RULE_CONFIG.competition.undercutHoldEnabled),
     },
   };
 }
@@ -47,6 +62,7 @@ export async function saveAiRuleConfig(input = {}) {
     ...input,
     point: { ...existing.point, ...(input?.point || {}) },
     range: { ...existing.range, ...(input?.range || {}) },
+    competition: { ...existing.competition, ...(input?.competition || {}) },
   });
 
   await SystemConfig.findOneAndUpdate(

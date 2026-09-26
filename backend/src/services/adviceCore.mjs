@@ -228,6 +228,63 @@ export function extractSignalsFromFuturePrices(futurePrices = [], records = []) 
   };
 }
 
+// ========== 竞对动态修正（v2 M4）：主店信号优先，竞对修正仅作用于中性/未命中场景 ==========
+
+/**
+ * 用 compareSignals 修正建议方向与文案；返回 { actionData, summaryExtra }
+ * 优先级：主店信号 > 机会窗口 > 集体降价 > 被超车谨慎
+ */
+export function applyCompareSignalsToAction(baseActionData, compareSignals, competitionConfig = {}) {
+  if (!compareSignals || typeof compareSignals !== 'object') {
+    return { actionData: baseActionData, summaryExtra: '' };
+  }
+  const opportunityMinCount = Number(competitionConfig?.opportunityMinCount) >= 0 ? Number(competitionConfig.opportunityMinCount) : 1;
+  const collectiveDropMinCount = Number(competitionConfig?.collectiveDropMinCount) >= 0 ? Number(competitionConfig.collectiveDropMinCount) : 2;
+  const undercutHoldEnabled = competitionConfig?.undercutHoldEnabled !== false;
+
+  const actionData = { ...baseActionData, reasonSignals: [...(baseActionData.reasonSignals || [])] };
+  let summaryExtra = '';
+  const dir = actionData.direction;
+
+  // 主店信号已命中强判定（hold_or_up / up / down）时，仅文案补充，不改方向、不叠信号标签
+  // （reasonSignals 会喂给反馈权重学习，主店命中时叠竞对标签会污染学习信号）
+  const primaryHit = dir === 'hold_or_up' || dir === 'up' || dir === 'down';
+
+  if (Number(compareSignals.opportunityCount) >= opportunityMinCount && opportunityMinCount > 0) {
+    if (!primaryHit) {
+      actionData.direction = 'up';
+      actionData.level = actionData.level === 'high' ? 'high' : 'medium';
+      actionData.adjustPercent = 3;
+      actionData.inventoryAction = '稳库存';
+      if (!actionData.reasonSignals.includes('compareOpportunity')) actionData.reasonSignals.push('compareOpportunity');
+    }
+    summaryExtra = `竞对 ${compareSignals.opportunityCount} 家高售罄且你价更低，存在提价机会窗口；`;
+  } else if (Number(compareSignals.collectiveDropCount) >= collectiveDropMinCount && collectiveDropMinCount > 0) {
+    if (!primaryHit) {
+      actionData.direction = 'down';
+      actionData.level = actionData.level === 'high' ? 'high' : 'medium';
+      actionData.adjustPercent = -3;
+      actionData.inventoryAction = '清库存';
+      if (!actionData.reasonSignals.includes('compareCollectiveDrop')) actionData.reasonSignals.push('compareCollectiveDrop');
+    }
+    summaryExtra = `竞对 ${compareSignals.collectiveDropCount} 家集体降价（均降约 ${Math.abs(Number(compareSignals.collectiveDropPct) || 0)}%），需防被压价；`;
+  } else if (undercutHoldEnabled && Number(compareSignals.undercutCount) > 0 && !primaryHit) {
+    // 中性场景被超车：保持 hold 但文案谨慎化
+    if (!actionData.reasonSignals.includes('compareUndercut')) actionData.reasonSignals.push('compareUndercut');
+    summaryExtra = `竞对 ${compareSignals.undercutCount} 家价格低于你，暂观望勿盲动；`;
+  }
+
+  return { actionData, summaryExtra };
+}
+
+function applyCompareToAdviceText(advice, summaryExtra) {
+  if (!summaryExtra) return advice;
+  return {
+    ...advice,
+    summary: `${advice.summary}${summaryExtra}`,
+  };
+}
+
 // ========== Range Advice 构建器 ==========
 
 /**
@@ -243,13 +300,13 @@ export function buildRangeAdviceCore(scope, records, futurePrices = [], dynamicT
   const { getDynamicThresholds } = options;
 
   if (scope === 'future7d') {
-    return buildFuture7dAdvice(records, futurePrices, dynamicThresholds, getDynamicThresholds);
+    return buildFuture7dAdvice(records, futurePrices, dynamicThresholds, getDynamicThresholds, options);
   }
 
-  return buildPastRangeAdvice(scope, records, dynamicThresholds, getDynamicThresholds);
+  return buildPastRangeAdvice(scope, records, dynamicThresholds, getDynamicThresholds, options);
 }
 
-function buildFuture7dAdvice(records, futurePrices, dynamicThresholds, getDynamicThresholds) {
+function buildFuture7dAdvice(records, futurePrices, dynamicThresholds, getDynamicThresholds, options = {}) {
   const signals = extractSignalsFromFuturePrices(futurePrices, records);
 
   if (!signals.sampleCount) {
@@ -321,27 +378,36 @@ function buildFuture7dAdvice(records, futurePrices, dynamicThresholds, getDynami
     };
   }
 
-  return {
+  // v2 M4：消费 compareSignals（主店信号优先，见 applyCompareSignalsToAction）
+  const { actionData: actionWithCompare, summaryExtra: compareSummaryExtra } = applyCompareSignalsToAction(
+    actionData,
+    options.compareSignals,
+    options.competitionConfig
+  );
+
+  return applyCompareToAdviceText({
     summary: `未来7天均价约 ¥${signals.avgPrice}，${trendText}。`,
     trend: `房型价差约 ${signals.roomSpread}%，波动率 ${round(signals.volatility)}%。`,
     inventory: signals.futureStockAvg != null
       ? `平均可售房间数约 ${signals.futureStockAvg}，紧张度 ${signals.tightRate}%。`
       : '未来库存趋势暂无数据。',
-    action: actionData.direction === 'hold_or_up'
+    action: actionWithCompare.direction === 'hold_or_up'
       ? '建议稳价或小幅提价，同步控制库存释放节奏。'
-      : actionData.direction === 'up'
+      : actionWithCompare.direction === 'up'
         ? '建议适度提价，关注周末溢价空间。'
-        : '建议保持观察，暂无需大幅调整。',
+        : actionWithCompare.direction === 'down'
+          ? '竞对集体降价，建议谨慎应对，必要时小幅回调。'
+          : '建议保持观察，暂无需大幅调整。',
     generatedAt: new Date(),
     scope: 'future7d',
     sampleCount: signals.sampleCount,
     signals,
-    actionData,
+    actionData: actionWithCompare,
     thresholds: thresholds || undefined,
-  };
+  }, compareSummaryExtra);
 }
 
-function buildPastRangeAdvice(scope, records, dynamicThresholds, getDynamicThresholds) {
+function buildPastRangeAdvice(scope, records, dynamicThresholds, getDynamicThresholds, options = {}) {
   const signals = extractSignalsFromRecords(records);
 
   if (!signals.sampleCount) {
@@ -402,24 +468,31 @@ function buildPastRangeAdvice(scope, records, dynamicThresholds, getDynamicThres
     };
   }
 
-  return {
+  // v2 M4：消费 compareSignals（主店信号优先）
+  const { actionData: actionWithCompare, summaryExtra: compareSummaryExtra } = applyCompareSignalsToAction(
+    actionData,
+    options.compareSignals,
+    options.competitionConfig
+  );
+
+  return applyCompareToAdviceText({
     summary: `近${scope === '7d' ? '7天' : scope === 'today' ? '今天' : '昨天'}均价约 ¥${signals.avgPrice}，${trendText}。`,
     trend: `波动率 ${round(signals.volatility)}%，房型价差 ${signals.roomSpread}%。`,
     inventory: `售罄率约 ${signals.soldOutAvg}%。`,
-    action: actionData.direction === 'hold_or_up'
+    action: actionWithCompare.direction === 'hold_or_up'
       ? '建议稳价或小幅提价，控制库存释放。'
-      : actionData.direction === 'up'
+      : actionWithCompare.direction === 'up'
         ? '建议适度提价。'
-        : actionData.direction === 'down'
+        : actionWithCompare.direction === 'down'
           ? '建议适度降价或清库存。'
           : '建议保持观察，暂无需大幅调整。',
     generatedAt: new Date(),
     scope,
     sampleCount: signals.sampleCount,
     signals,
-    actionData,
+    actionData: actionWithCompare,
     thresholds: thresholds || undefined,
-  };
+  }, compareSummaryExtra);
 }
 
 // ========== Point Advice 构建器 ==========

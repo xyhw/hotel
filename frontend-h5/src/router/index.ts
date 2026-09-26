@@ -2,7 +2,6 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import Home from '../pages/Home.vue'
 import Search from '../pages/Search.vue'
-import Reports from '../pages/Reports.vue'
 import Profile from '../pages/Profile.vue'
 import AdminDashboard from '../pages/AdminDashboard.vue'
 import Competitors from '../pages/Competitors.vue'
@@ -34,7 +33,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/analytics', redirect: '/decision' },
   { path: '/analytics/:hotelId', redirect: (to) => ({ path: `/decision/ai/${to.params.hotelId}` }) },
   { path: '/competitors', redirect: '/circle' },
-  { path: '/reports', name: 'Reports', component: Reports },
+  { path: '/reports', redirect: '/hotel' }, // v2 M6：死页清除，旧外链/书签兜底
   { path: '/profile', name: 'Profile', component: Profile },
   { path: '/admin', name: 'AdminDashboard', component: AdminDashboard, meta: { requiresAdmin: true, title: 'H5 管理后台' } },
   { path: '/orders', name: 'Orders', component: () => import('../pages/Orders.vue') },

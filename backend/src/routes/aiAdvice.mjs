@@ -676,7 +676,10 @@ async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
   try {
     const monitor = await MonitorList.findOne({ userId: user._id, hotelId }).lean();
     if (monitor) {
-      const myLatest = await ScrapeRecord.findOne({ userId: user._id, hotelId }).sort({ scrapedAt: -1 }).lean();
+      // v2 M4 双身份容错：基座必须取 main-form（主采完整形态）记录。
+      // 裸 findOne sort scrapedAt desc 会命中竞对补采形态（nearby 空 → compare 信号全 0）。
+      const recentForForm = await ScrapeRecord.find({ userId: user._id, hotelId }).sort({ scrapedAt: -1 }).limit(5).lean();
+      const myLatest = recentForForm.find(r => isMainFormRecord(r)) || recentForForm[0] || null;
       if (myLatest) {
         const latestNearby = (myLatest.nearby || []).map(n => ({
           hotelId: n.hotelId || n.providerHotelId || '',

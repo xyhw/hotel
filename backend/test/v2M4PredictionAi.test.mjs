@@ -344,6 +344,17 @@ describe('v2 M4 dual-identity record tolerance on read side', () => {
     assert.ok(src.includes('isMainFormRecord'), 'AI 建议的当日基座选择必须排除竞对身份记录');
   });
 
+  test('aiAdvice compareData assembly uses main-form record not bare latest', () => {
+    const src = read('../src/routes/aiAdvice.mjs');
+    // compareData 组装块同样面临双身份抢先：裸 findOne sort scrapedAt desc 会命中竞对形态记录（nearby 空 → 信号全 0）
+    assert.ok(src.includes('main-form'), 'compareData 组装应基于主形态记录（main-form）');
+    const assemblyIdx = src.indexOf('let compareData = null');
+    const assemblyEnd = src.indexOf('extractSignalsFromCompare(compareData)', assemblyIdx);
+    const assembly = src.slice(assemblyIdx, assemblyEnd);
+    assert.ok(assemblyIdx >= 0 && assemblyEnd > assemblyIdx, 'compareData 组装块存在');
+    assert.ok(assembly.includes('isMainFormRecord'), '组装块内基座选择必须用 isMainFormRecord 过滤');
+  });
+
   test('adviceCore tolerates all-competitor-form records without false missing-sample verdict', async () => {
     const mod = await import('../src/services/adviceCore.mjs');
     // 全竞对形态（无 rooms 结构细节）时 buildFuture7dAdvice 不应抛错，且给出样本不足结论

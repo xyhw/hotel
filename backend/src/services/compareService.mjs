@@ -78,6 +78,118 @@ export function matchCounterpartRoom(_myRooms, compRooms, myRoomName) {
   return list.reduce((min, r) => (Number(r.minPrice) < Number(min.minPrice) ? r : min))
 }
 
+// 日聚合：同日多采集点取均价（scraperecords 一天 30+ 条，溢价/走势计算前必需）
+export function aggregateDaily(records) {
+  const byDate = new Map();
+  for (const r of (records || [])) {
+    const date = String(r?.date || '');
+    const price = Number(r?.minPrice) > 0 ? Number(r.minPrice) : null;
+    if (!date || price == null) continue;
+    if (!byDate.has(date)) byDate.set(date, []);
+    byDate.get(date).push(price);
+  }
+  return Array.from(byDate.entries())
+    .map(([date, prices]) => ({ date, avgPrice: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) }))
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+// 周末溢价系数：周末日均均价 vs 平日日均均价的偏离百分比（严格门槛，数据不足 sufficient=false）
+// 决策 Q1：不做降级显示，不足一律「数据积累中」，数据攒够自动亮出
+export function buildWeekendPremium(dailyAgg = [], options = {}) {
+  const weekendMin = Number(options.weekendMinSamples) || 8;
+  const weekdayMin = Number(options.weekdayMinSamples) || 16;
+  const seen = new Set(); // 同日重复只计一次
+  const weekend = [];
+  const weekday = [];
+  for (const d of (dailyAgg || [])) {
+    const date = String(d?.date || '');
+    const price = Number(d?.avgPrice) > 0 ? Number(d.avgPrice) : null;
+    if (!date || price == null || seen.has(date)) continue;
+    seen.add(date);
+    // 与 adviceCore extractSignalsFromFuturePrices 同口径：day 0/6 为周末
+    const dow = new Date(`${date}T12:00:00`).getDay();
+    if (dow === 0 || dow === 6) weekend.push(price);
+    else weekday.push(price);
+  }
+  const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
+  const weekendAvg = avg(weekend);
+  const weekdayAvg = avg(weekday);
+  const premiumPct = weekdayAvg > 0
+    ? Math.round(((weekendAvg - weekdayAvg) / weekdayAvg) * 1000) / 10
+    : null;
+  return {
+    weekendAvg,
+    weekdayAvg,
+    premiumPct,
+    weekendSamples: weekend.length,
+    weekdaySamples: weekday.length,
+    sufficient: weekend.length >= weekendMin && weekday.length >= weekdayMin,
+  };
+}
+
+// 价差走势：共同采集日对齐，gap = 竞对 - 我（负 = 对方更便宜）；带周末推演（依赖溢价 sufficient）
+export function buildGapTrend(mySeries = [], compSeries = [], options = {}) {
+  const windowDays = Number(options.windowDays) > 0 ? Number(options.windowDays) : 7;
+  const minCommon = Number(options.minCommonDays) > 0 ? Number(options.minCommonDays) : 4;
+  const myMap = new Map();
+  for (const p of (mySeries || [])) {
+    const date = String(p?.date || '');
+    const price = Number(p?.price) > 0 ? Number(p.price) : null;
+    if (date && price != null && !myMap.has(date)) myMap.set(date, price);
+  }
+  const points = [];
+  const seen = new Set();
+  for (const p of (compSeries || [])) {
+    const date = String(p?.date || '');
+    const price = Number(p?.price) > 0 ? Number(p.price) : null;
+    if (!date || price == null || seen.has(date)) continue;
+    seen.add(date);
+    const myPrice = myMap.get(date);
+    if (myPrice == null) continue; // 仅取双方都有价的共同采集日
+    points.push({ date, gap: Math.round((price - myPrice) * 10) / 10, compPrice: price, myPrice });
+  }
+  points.sort((a, b) => (a.date < b.date ? -1 : 1));
+  const series = points.slice(-windowDays);
+  const latest = series.length ? series[series.length - 1].gap : null;
+  // 周末推演：按双方溢价系数差修正当前价差；溢价 insufficient 时不得推演（返回 null）
+  let projectedWeekendGap = null;
+  const premium = options.weekendPremium || null;
+  if (premium?.sufficient && latest != null && series.length) {
+    const last = series[series.length - 1];
+    const premiumDiffPct = Number(premium.compPremiumPct ?? 0) - Number(premium.myPremiumPct ?? 0);
+    projectedWeekendGap = Math.round((last.gap + (premiumDiffPct / 100) * last.myPrice) * 10) / 10;
+  }
+  return { series, latest, days: series.length, sufficient: points.length >= minCommon, projectedWeekendGap };
+}
+
+// 库存/满房率对比：各家 soldOutRate + 机会标记（口径与 M3 buildCompareAlertSignals 一致）
+export function buildStockCompare(myLatest, compRecords = [], options = {}) {
+  const soldOutThreshold = Number(options.soldOutThreshold) > 0 ? Number(options.soldOutThreshold) : 80;
+  const rows = [];
+  const mySoldOut = Number.isFinite(Number(myLatest?.soldOutRate)) ? Number(myLatest.soldOutRate) : null;
+  const myPrice = Number(myLatest?.minPrice) > 0 ? Number(myLatest.minPrice) : null;
+  rows.push({
+    hotelId: '',
+    hotelName: myLatest?.hotelName || '我的酒店',
+    soldOutRate: mySoldOut,
+    isMine: true,
+    opportunity: false,
+  });
+  for (const c of (compRecords || [])) {
+    const soldOut = Number.isFinite(Number(c?.soldOutRate)) ? Number(c.soldOutRate) : null;
+    const compPrice = Number(c?.minPrice) > 0 ? Number(c.minPrice) : null;
+    const opportunity = soldOut != null && soldOut >= soldOutThreshold && myPrice != null && compPrice != null && myPrice < compPrice;
+    rows.push({
+      hotelId: String(c?.hotelId || ''),
+      hotelName: c?.hotelName || c?.name || '',
+      soldOutRate: soldOut,
+      isMine: false,
+      opportunity,
+    });
+  }
+  return { rows };
+}
+
 // 对比预警信号：逐竞对取对标房型，算价差与我方机会（无 IO，供单测）
 // myLatest: 主店最新记录（minPrice + rooms）；compRecords: 竞对独立 ScrapeRecord 列表
 export function buildCompareAlertSignals(myLatest, compRecords, _options = {}) {

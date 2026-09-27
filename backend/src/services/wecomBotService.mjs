@@ -37,8 +37,16 @@ export function classifyWecomBotError(status, body) {
   return 'unknown';
 }
 
+// 测试钩子:允许路由级集成测试注入 stub fetch,避免真发企微请求。
+// 生产代码不调用;不设靕时行为完全不变。
+let injectedFetch = null;
+export function setWecomBotFetchForTest(impl) {
+  injectedFetch = impl;
+}
+
 // ---- 发送核心:构造 payload 并 POST webhook ----
-async function postWebhook(key, payload, { fetchImpl = fetch } = {}) {
+async function postWebhook(key, payload, { fetchImpl } = {}) {
+  const impl = fetchImpl || injectedFetch || fetch;
   const k = String(key || '').trim();
   if (!k) return { success: false, errorType: 'invalid_key', error: 'webhook key 为空' };
   if (rateLimited(k)) {
@@ -47,7 +55,7 @@ async function postWebhook(key, payload, { fetchImpl = fetch } = {}) {
   const url = `${WECOM_BOT_WEBHOOK_BASE}?key=${encodeURIComponent(k)}`;
   let res;
   try {
-    res = await fetchImpl(url, {
+    res = await impl(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

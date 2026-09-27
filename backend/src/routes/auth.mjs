@@ -10,6 +10,7 @@ import { getUserEntitlements } from '../services/entitlements.mjs';
 import { ensureBaselineAlertRules } from '../services/alertRuleDefaults.mjs';
 import { buildEmailVerifyUrl, buildPasswordResetUrl, sendEmailVerifyMail, sendPasswordResetMail } from '../services/authMail.mjs';
 import { authenticate } from '../middleware/auth.mjs';
+import { sendWecomBotTestMessage, normalizeWecomBotKey, maskWecomBotKey, parseMentionMobiles } from '../services/wecomBotService.mjs';
 
 const router = Router();
 const JWT_SECRET = (() => {
@@ -226,6 +227,83 @@ router.get('/me', authenticate, async (req, res) => {
     authProviders: deriveAuthProviders(u),
     wechatBound: Boolean(u.wechatOpenId || u.openid),
   });
+});
+
+router.get('/me/notification-config', authenticate, async (req, res) => {
+  const u = await User.findById(req.user._id);
+  if (!u) return res.status(401).json({ error: '用户不存在' });
+  res.json({
+    pushChannel: u.pushChannel || null,
+    wecomBotKeyBound: Boolean(u.wecomBotKey),
+    wecomBotKeyMasked: maskWecomBotKey(u.wecomBotKey),
+    wecomMentionMobile: u.wecomMentionMobile || '',
+  });
+});
+
+// 更新通知配置。约定:字段仅接受 pushChannel / wecomBotKey / wecomMentionMobile,
+// key 归一化后入库,任何响应只回脱敏形态;空串 key = 解绑并自动回落通道。
+router.patch('/me/notification-config', authenticate, async (req, res, next) => {
+  try {
+    const { pushChannel, wecomBotKey, wecomMentionMobile } = req.body || {};
+    const u = await User.findById(req.user._id);
+    if (!u) return res.status(401).json({ error: '用户不存在' });
+
+    const update = {};
+
+    if (wecomBotKey !== undefined) {
+      const { error, key } = normalizeWecomBotKey(wecomBotKey);
+      if (error) return res.status(400).json({ error });
+      update.wecomBotKey = key;
+      if (key) update.wecomBotKeyUpdatedAt = new Date();
+      else update.pushChannel = null; // 解绑即回落,避免悬浮在已失效的 wecom_bot 通道上
+    }
+
+    if (pushChannel !== undefined) {
+      if (pushChannel === null) update.pushChannel = null;
+      else if (pushChannel === 'wecom_bot') {
+        const currentKey = update.wecomBotKey !== undefined ? update.wecomBotKey : u.wecomBotKey;
+        if (!currentKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定企微群机器人' });
+        update.pushChannel = 'wecom_bot';
+      } else {
+        return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot 或 null' });
+      }
+    }
+
+    if (wecomMentionMobile !== undefined) {
+      const arr = parseMentionMobiles(wecomMentionMobile);
+      update.wecomMentionMobile = arr.join(',');
+    }
+
+    if (Object.keys(update).length) {
+      await User.findByIdAndUpdate(u._id, { $set: update });
+    }
+    const fresh = await User.findById(u._id);
+    res.json({
+      ok: true,
+      pushChannel: fresh.pushChannel || null,
+      wecomBotKeyBound: Boolean(fresh.wecomBotKey),
+      wecomBotKeyMasked: maskWecomBotKey(fresh.wecomBotKey),
+      wecomMentionMobile: fresh.wecomMentionMobile || '',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 绑定自验证:立刻向企微群发一条测试消息,群内亲见才算绑定成功
+router.post('/me/wecom-bot/test', authenticate, async (req, res, next) => {
+  try {
+    const u = await User.findById(req.user._id);
+    if (!u?.wecomBotKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定' });
+    const result = await sendWecomBotTestMessage(u.wecomBotKey, { nickname: u.nickname || u.username || '' });
+    if (result.success) return res.json({ ok: true, message: '测试消息已发送,请到群里查看' });
+    res.status(502).json({
+      error: result.error || '发送失败',
+      errorType: result.errorType,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.patch('/profile', authenticate, async (req, res, next) => {

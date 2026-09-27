@@ -1,0 +1,167 @@
+// src/aibot/commandRouter.mjs
+// 群消息命令路由:解析「@机器人 <指令>」→ 查依赖 → 生成回复。
+// 纯函数核心(handleAibotCommand + 注入 deps),守护进程负责接线与发送,
+// 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
+
+import { normalizeBindingCode, hashBindingCode, isBindingCodeValid } from './bindingCode.mjs';
+
+export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
+
+// ---- 文本解析 ----
+
+// 剥离 @机器人 前缀;非 @ 开头返回 null(单聊/闲聊不处理)
+export function extractMentionText(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m = s.match(/^@\S+\s+(.+)$/s);
+  if (!m) return null;
+  return m[1].trim();
+}
+
+// 指令识别(首词匹配,带同义词)
+const COMMAND_ALIASES = [
+  ['price', ['价格', '今日价格', '价格?', '多少钱']],
+  ['competitor', ['竞对', '竞对价格', '竞争对手', '比价']],
+  ['alerts', ['告警', '最新告警', '预警']],
+  ['bind', ['绑定', '关联']],
+  ['unbind', ['解绑', '解除绑定']],
+  ['help', ['帮助', '指令', '怎么用', '你能干什么']],
+];
+
+export function parseCommand(input) {
+  const text = String(input || '').trim();
+  if (!text) return { cmd: 'help' };
+
+  // 绑定指令带参数,单独解析
+  const bindMatch = text.match(/^(?:绑定|关联)\s*(.*)$/);
+  if (bindMatch) {
+    const codeStr = bindMatch[1]?.trim() || '';
+    const code = codeStr ? normalizeBindingCode(codeStr) : null;
+    if (!code) return { cmd: 'bind_usage' };
+    return { cmd: 'bind', code };
+  }
+
+  const head = text.split(/\s+/)[0];
+  for (const [cmd, aliases] of COMMAND_ALIASES) {
+    if (aliases.includes(head)) {
+      if (cmd === 'bind') { // 别名命中但无参数(上面已处理带参形态)
+        return { cmd: 'bind_usage' };
+      }
+      return { cmd };
+    }
+  }
+  return { cmd: 'help' };
+}
+
+// ---- 依赖契约(由守护进程注入;此处定义默认形态供 IDE 感知) ----
+// findPendingByCode(code) -> binding|null
+// findActiveByChatid(chatid) -> binding|null
+// activateBinding(bindingId, chatid, byUserid)
+// deactivateBinding(bindingId)
+// getTodayPrice(hotelId) -> { hotelName, minPrice, rooms:[{name,minPrice}] }|null
+// getCompetitorCompare(hotelId) -> { rows:[{name,minPrice,mine}] }|null
+// getRecentAlerts(hotelId, limit) -> [{title,detail,severity,sentAt}]
+// now() -> Date
+
+// ---- 文案构造 ----
+const HELP_TEXT = [
+  '📋 HotelRadar 机器人指令:',
+  '• `价格` — 本店今日各房型最低价',
+  '• `竞对` — 竞对酒店最新比价',
+  '• `告警` — 最近 5 条告警',
+  '• `绑定 <口令>` — 首次接入本群(口令在 HotelRadar 网页生成)',
+  '• `解绑` — 解除本群与本店的绑定',
+  '• `帮助` — 指令列表',
+].join('\n');
+
+function fmtPriceBlock(p) {
+  if (!p) return '暂无今日价格数据(可能尚未采集)。';
+  const lines = [`**${p.hotelName}** 今日价格:`];
+  const rooms = (p.rooms || []).slice(0, 8);
+  if (!rooms.length) return `${p.hotelName}:暂无房型数据。`;
+  for (const r of rooms) {
+    lines.push(`• ${r.name}:¥${r.minPrice ?? '-'}`);
+  }
+  if (p.minPrice) lines.push(`最低 **¥${p.minPrice}**`);
+  return lines.join('\n');
+}
+
+function fmtCompetitorBlock(c) {
+  if (!c?.rows?.length) return '暂无竞对比价数据。';
+  const lines = ['竞对最新比价:'];
+  for (const r of c.rows.slice(0, 6)) {
+    const diff = r.minPrice != null && r.mine != null ? ` (我 ¥${r.mine})` : '';
+    lines.push(`• ${r.name}:¥${r.minPrice ?? '-'}${diff}`);
+  }
+  return lines.join('\n');
+}
+
+function fmtAlertsBlock(alerts) {
+  if (!alerts?.length) return '✅ 最近无告警。';
+  const icon = { high: '🔴', medium: '🟡', low: '🟢' };
+  const lines = ['最近告警:'];
+  for (const a of alerts.slice(0, 5)) {
+    lines.push(`${icon[a.severity] || '⚪'} ${a.title}`);
+  }
+  return lines.join('\n');
+}
+
+// ---- 主路由 ----
+export async function handleAibotCommand(frameInfo, deps) {
+  try {
+    const body = frameInfo?.frame?.body;
+    if (!body || body.chattype !== 'group') return HANDLER_NO_REPLY;
+
+    const text = extractMentionText(body.text?.content);
+    if (!text) return HANDLER_NO_REPLY;
+
+    const { cmd, code } = parseCommand(text);
+    const chatid = body.chatid;
+
+    // 帮助与绑定指令:任何群可用
+    if (cmd === 'help') return { kind: 'reply', content: HELP_TEXT };
+
+    if (cmd === 'bind' || cmd === 'bind_usage') {
+      if (cmd === 'bind_usage') {
+        return { kind: 'reply', content: '用法:`绑定 <口令>`。口令请在 HotelRadar 网页的酒店告警群设置里生成。' };
+      }
+      const pending = await deps.findPendingByCode(code);
+      if (!pending || !isBindingCodeValid(pending, code)) {
+        return { kind: 'reply', content: '口令无效或已过期,请在网页重新生成后再试。' };
+      }
+      // 同一机器人可能有多条 pending 绑定(理论上),按口令找到的就是目标
+      await deps.activateBinding(pending, chatid, body.from?.userid);
+      return { kind: 'reply', content: `✅ 已绑定「${pending.hotelName || pending.hotelId}」,本群将接收该酒店的告警与查询服务。` };
+    }
+
+    // 其余指令要求群已激活
+    const binding = await deps.findActiveByChatid(chatid);
+    if (!binding) {
+      return { kind: 'reply', content: '本群尚未绑定酒店。请先在 HotelRadar 网页生成口令,然后发送:`绑定 <口令>`' };
+    }
+
+    switch (cmd) {
+      case 'price': {
+        const p = await deps.getTodayPrice(binding.hotelId);
+        return { kind: 'reply', content: fmtPriceBlock(p) };
+      }
+      case 'competitor': {
+        const c = await deps.getCompetitorCompare(binding.hotelId);
+        return { kind: 'reply', content: fmtCompetitorBlock(c) };
+      }
+      case 'alerts': {
+        const alerts = await deps.getRecentAlerts(binding.hotelId, 5);
+        return { kind: 'reply', content: fmtAlertsBlock(alerts) };
+      }
+      case 'unbind': {
+        await deps.deactivateBinding(binding);
+        return { kind: 'reply', content: '已解绑本群。如需重新绑定,请在网页生成新口令后发送「绑定 <口令>」。' };
+      }
+      default:
+        return { kind: 'reply', content: HELP_TEXT };
+    }
+  } catch (err) {
+    console.error('[aibot] 指令处理异常:', err.message);
+    return { kind: 'reply', content: '指令执行出现错误,请稍后再试。' };
+  }
+}

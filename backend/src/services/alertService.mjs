@@ -5,6 +5,7 @@ import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import User from '../models/User.mjs';
 import dayjs from 'dayjs';
 import * as wechatMp from './wechatMpService.mjs';
+import * as wecomBot from './wecomBotService.mjs';
 import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { buildCompareAlertSignals } from './compareService.mjs';
@@ -24,8 +25,66 @@ function roundAlertValue(n) {
   return Math.round(Number(n) * 100) / 100;
 }
 
-// 按告警 metric 映射到微信模板推送函数。推送是异步增强，失败仅记日志，不影响告警落库。
-async function pushAlertNotification(user, rule, value, latest, prev) {
+// 按用户配置分流推送通道。推送是异步增强，失败仅记日志，不影响告警落库。
+// wecom_bot:企微群机器人(text 消息,支持手机号 @);否则保持旧行为(微信模板/应用内)。
+export async function pushAlertNotification(user, rule, value, latest, prev) {
+  if (user?.pushChannel === 'wecom_bot') {
+    return pushViaWecomBot(user, rule, value, latest, prev);
+  }
+  return pushViaWechatMp(user, rule, value, latest, prev);
+}
+
+// 企微群机器人分支
+async function pushViaWecomBot(user, rule, value, latest, prev) {
+  if (!user?.wecomBotKey) return { success: false, skipped: 'no_wecom_key' };
+
+  const type = resolveAlertType(rule.metric);
+  const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
+  const content = wecomBot.buildWecomAlertContent({
+    type,
+    severity,
+    title: rule?.name || '监控告警',
+    detail: buildAlertDetailText(rule, value, latest, prev),
+    actionUrl: `/hotel/${latest?.hotelId || ''}`,
+  });
+
+  const res = await wecomBot.sendWecomBotText(user.wecomBotKey, {
+    content,
+    mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
+  });
+  if (!res.success) {
+    console.error('[alert] 企微推送失败:', res.errorType, res.error);
+  }
+  return res;
+}
+
+// 告警详情文案:由规则与新旧值拼出人类可读的一行描述
+function buildAlertDetailText(rule, value, latest, prev) {
+  const hotelName = latest?.hotelName || '';
+  const formatted = formatAlertMetricValue(rule.metric, value);
+  const metricLabel = ALERT_METRIC_LABELS[rule.metric] || rule.metric || '指标';
+  const parts = [hotelName, `${metricLabel} ${rule.operator} ${rule.threshold}`.trim(), `当前值 ${formatted}`];
+  const minPrice = Number(latest?.minPrice || 0);
+  if (minPrice > 0) parts.push(`最低价 ¥${minPrice}`);
+  const prevPrice = Number(prev?.minPrice || 0);
+  if (prevPrice > 0) parts.push(`前值 ¥${prevPrice}`);
+  return parts.filter(Boolean).join(' / ');
+}
+
+const ALERT_METRIC_LABELS = {
+  min_price: '最低价',
+  price_change_pct: '价格变动幅度',
+  weekend_surge_pct: '周末溢价幅度',
+  sold_out_rate: '售罄率',
+  consecutive_soldout_3d: '连续售罄天数',
+  low_stock_count: '紧张房型数',
+  min_stock: '最小库存',
+  competitor_price_below_mine: '竞对价格低于我方',
+  competitor_soldout_chance: '竞对售罄机会',
+};
+
+// 旧通道:微信公众号模板消息(保留兼容,未配模板时 skipped)
+async function pushViaWechatMp(user, rule, value, latest, prev) {
   const openid = user?.wechatOpenId || user?.openid;
   if (!openid) return { success: false, skipped: 'no_openid' };
 

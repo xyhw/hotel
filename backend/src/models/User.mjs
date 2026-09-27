@@ -33,8 +33,8 @@ const userSchema = new mongoose.Schema({
   // API 输出一律脱敏(maskWecomBotKey);生产公网部署时需补加密存储(见 RUNBOOK 待办)。
   wecomBotKey: { type: String, default: '' },
   wecomBotKeyUpdatedAt: { type: Date, default: null },
-  // 首选告警通道:null=旧逻辑(微信模板/应用内), 'wecom_bot'=企微群机器人
-  pushChannel: { type: String, enum: ['wecom_bot', null], default: null },
+  // 首选告警通道:null=旧逻辑(微信模板/应用内), 'wecom_bot'=企微群机器人, 'aibot'=智能机器人交互通道(告警卡片+群交互)
+  pushChannel: { type: String, enum: ['wecom_bot', 'aibot', null], default: null },
   // wecom_bot 启用时可选:被 @ 的企微成员手机号,逗号分隔,最多 3 个
   wecomMentionMobile: { type: String, default: '' },
 

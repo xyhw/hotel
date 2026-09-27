@@ -81,6 +81,25 @@ Body 可选字段：
 }
 ```
 
+### 1.5 告警通知配置（v2 起，企微群机器人）
+
+`GET /api/auth/me/notification-config`（需登录）— 返回脱敏视图：
+```json
+{
+  "pushChannel": "wecom_bot | null",
+  "wecomBotKeyBound": true,
+  "wecomBotKeyMasked": "693a****6666",
+  "wecomMentionMobile": "13800001111,13900002222"
+}
+```
+
+`PATCH /api/auth/me/notification-config`（需登录）— Body 可选字段：
+- `wecomBotKey`：完整 webhook URL 或纯 key（36 位 UUID）；空串代表解绑（自动把 pushChannel 回落 null）
+- `pushChannel`：`"wecom_bot"` 或 `null`（设 wecom_bot 需先绑 key）
+- `wecomMentionMobile`：企微手机号逗号分隔，非法项被过滤，最多 3 个
+
+`POST /api/auth/me/wecom-bot/test`（需登录）— 向已绑定的企微群立刻发一条测试消息，群内亲见才算绑定成功；发送失败返回 502 + `errorType`（invalid_key / rate_limited / network_error / bad_response / api_error）。
+
 ---
 
 ## 2) 酒店 hotels

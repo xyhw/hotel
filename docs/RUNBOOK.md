@@ -79,6 +79,15 @@ cd backend && npm test
 - **华住 42.6% 成功率事故复盘（2026-09-26 已修复）**：根因是 api-smoke 测试历史泄漏的 `huazhu:HZTEST-*` 假 ID 监控残留生产库，被 scheduler 持续调度→每轮 `empty_room_list`→`consecutiveFailures>=3` 触发通道级冷却→冷却期内真实华住酒店全部 `CHANNEL_COOLDOWN` 失败。三层修复：① `backend/purge-test-data.mjs` 清理 1292 条测试数据（用户 186→26 真实值）；② api-smoke 改连独立库 `hotelradar_test`（用后即焚）；③ `scrapeQueue.mjs` 统一 `TEST_HOTEL_ID_PATTERN`（含 `huazhu:HZTEST-`）入队护栏 + `scraper.mjs` 空房型（`kind:'empty'`）豁免通道冷却。修复后华住 9/9 全成功。注意：Dashboard 健康列「今日成功率」是全日光环，事故日当天会继续显示低值至次日
 - **测试数据治理**：`backend/test/testDataIsolation.test.mjs` 锁定 api-smoke 隔离与测试形态跳过契约；测试库范式：独立库 + before/after dropDatabase
 
+## 三·六、告警推送通道（2026-09-27 起）
+
+- **通道形态**：企业微信群机器人 webhook（`POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<uuid>`）。绑定粒度是「群」不是「人/企业」：用户在自己企微群里加机器人拿 webhook，粘到 H5 设置页即完成绑定，跨组织天然支持
+- **配置路径**：H5 设置页「告警通知」→ 粘贴 webhook → 「保存并验证」自动发测试消息，群内亲见才算成功。支持可选 @ 提醒手机号（逗号分隔，最多 3 个）
+- **频率硬限**：每机器人 20 条/分钟（官方限制）；backend `wecomBotService.mjs` 内建同额度进程内限流，超限返回 `rate_limited` 不真发。告警量大的用户建议多建机器人分摊
+- **错误分类**：`errcode 9499/9300 → invalid_key`（群删机器人/重置 webhook）；`HTTP 450/errcode 45002/45009 → rate_limited`；其余非零 errcode → api_error；网络异常 → network_error。均回写 `Alert.pushError`，key 失效不自动解绑（用户自查）
+- **key 管理约定**：webhook key 等同密码（泄漏即可向该群发消息）。当前本地部署阶段入库不加密、API 输出一律脱敏（`maskWecomBotKey`）；⚠️ 生产公网部署前必须补加密存储（RUNBOOK 待办）
+- **通道共存**：`pushChannel=null` 走旧微信公众号模板通道（模板 ID 未配置时 skipped，保留兼容）；`pushChannel='wecom_bot'` 走企微机器人。解绑 key 自动把通道回落 null
+
 ## 四、文档
 
 | 文档 | 路径 |

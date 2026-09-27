@@ -43,3 +43,30 @@ export async function updatePassword(currentPassword: string, newPassword: strin
   const res = await http.patch('/api/auth/password', { currentPassword, newPassword })
   return res.data
 }
+
+// ---- 告警通知配置(企微群机器人) ----
+export interface NotificationConfig {
+  pushChannel: string | null
+  wecomBotKeyBound: boolean
+  wecomBotKeyMasked: string
+  wecomMentionMobile: string
+}
+
+export async function getNotificationConfig(): Promise<NotificationConfig> {
+  const res = await http.get('/api/auth/me/notification-config')
+  return res.data
+}
+
+export async function updateNotificationConfig(payload: {
+  pushChannel?: string | null
+  wecomBotKey?: string
+  wecomMentionMobile?: string
+}): Promise<NotificationConfig & { ok?: boolean }> {
+  const res = await http.patch('/api/auth/me/notification-config', payload)
+  return res.data
+}
+
+export async function testWecomBot(): Promise<{ ok: boolean; message?: string; error?: string; errorType?: string }> {
+  const res = await http.post('/api/auth/me/wecom-bot/test')
+  return res.data
+}

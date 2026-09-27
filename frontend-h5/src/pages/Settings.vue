@@ -32,6 +32,81 @@
       </div>
     </van-popup>
 
+    <!-- 告警通知 -->
+    <div class="card">
+      <div class="title">告警通知</div>
+      <van-cell-group inset>
+        <van-cell
+          title="通知方式"
+          :value="notifChannelLabel"
+          is-link
+          @click="channelVisible = true"
+        />
+        <van-cell
+          title="企微群机器人"
+          :value="notif.wecomBotKeyBound ? `已绑定 ${notif.wecomBotKeyMasked}` : '未绑定'"
+          is-link
+          @click="openWecomPopup"
+        />
+        <van-cell
+          v-if="notif.pushChannel === 'wecom_bot'"
+          title="@ 提醒手机号"
+          :value="notif.wecomMentionMobile || '未设置'"
+          is-link
+          @click="mentionVisible = true"
+        />
+      </van-cell-group>
+      <div class="helper-text" style="padding: 0 4px 0 16px">
+        在企业微信群里「添加群机器人」并复制 Webhook 地址粘贴到此处，价格/库存告警将实时推送到该群。
+      </div>
+    </div>
+
+    <!-- 弹窗: 通知方式 -->
+    <van-popup v-model:show="channelVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+      <div class="popup-title">通知方式</div>
+      <van-cell-group inset>
+        <van-cell title="应用内(默认)" :value="notif.pushChannel === null ? '当前' : ''" clickable @click="saveChannel(null)" />
+        <van-cell title="企业微信群机器人" :value="notif.pushChannel === 'wecom_bot' ? '当前' : ''" clickable @click="saveChannel('wecom_bot')" />
+      </van-cell-group>
+      <div v-if="notif.pushChannel === null" class="helper-text">应用内仅在打开应用时看到告警列表。</div>
+      <div v-else class="helper-text">告警将推送到已绑定的企微群，支持 @ 指定成员。</div>
+    </van-popup>
+
+    <!-- 弹窗: 企微机器人绑定 -->
+    <van-popup v-model:show="wecomVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+      <div class="popup-title">企微群机器人</div>
+      <van-field
+        v-model="wecomKeyInput"
+        label="Webhook"
+        placeholder="粘贴群机器人 Webhook 地址或 key"
+        clearable
+      />
+      <div class="helper-text">
+        企业微信群里点「···」→「群机器人」→「新创建一个机器人」，复制 Webhook 地址粘贴到此处。
+      </div>
+      <div class="popup-actions">
+        <van-button type="primary" block @click="saveWecomKey" :loading="wecomSaving">保存并验证</van-button>
+      </div>
+      <div v-if="notif.wecomBotKeyBound" class="popup-actions">
+        <van-button type="danger" plain block @click="unbindWecomKey" :loading="wecomSaving">解绑机器人</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 弹窗: @ 提醒手机号 -->
+    <van-popup v-model:show="mentionVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+      <div class="popup-title">@ 提醒手机号</div>
+      <van-field
+        v-model="mentionInput"
+        label="手机号"
+        placeholder="企微内手机号,多个用逗号分隔,最多 3 个"
+        clearable
+      />
+      <div class="helper-text">告警推送时将 @ 这些企微成员，适合值班/负责人提醒。</div>
+      <div class="popup-actions single">
+        <van-button type="primary" block @click="saveMention" :loading="mentionSaving">保存</van-button>
+      </div>
+    </van-popup>
+
     <!-- 弹窗: 密码管理 -->
     <van-popup v-model:show="passwordVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">{{ hasPassword ? '修改密码' : '设置密码' }}</div>
@@ -56,8 +131,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { showToast } from 'vant'
-import { getProfile, updateEmail, updatePassword, sendEmailVerification } from '../services/profile'
+import { showToast, showSuccessToast } from 'vant'
+import { getProfile, updateEmail, updatePassword, sendEmailVerification, getNotificationConfig, updateNotificationConfig, testWecomBot } from '../services/profile'
 
 const profile = reactive<any>({})
 const emailForm = reactive({ email: '' })
@@ -71,6 +146,100 @@ const hasPassword = computed(() => {
   const methods = Array.isArray(profile.authProviders) ? profile.authProviders : []
   return methods.includes('password')
 })
+
+// ---- 告警通知 ----
+const notif = reactive<any>({
+  pushChannel: null,
+  wecomBotKeyBound: false,
+  wecomBotKeyMasked: '',
+  wecomMentionMobile: '',
+})
+const channelVisible = ref(false)
+const wecomVisible = ref(false)
+const mentionVisible = ref(false)
+const wecomKeyInput = ref('')
+const wecomSaving = ref(false)
+const mentionInput = ref('')
+const mentionSaving = ref(false)
+
+const notifChannelLabel = computed(() => {
+  if (notif.pushChannel === 'wecom_bot') return notif.wecomBotKeyBound ? '企微群机器人' : '待绑定'
+  return '应用内'
+})
+
+async function loadNotif() {
+  try {
+    const cfg = await getNotificationConfig()
+    Object.assign(notif, cfg)
+    mentionInput.value = cfg.wecomMentionMobile || ''
+  } catch {}
+}
+
+async function saveChannel(channel: string | null) {
+  try {
+    const cfg = await updateNotificationConfig({ pushChannel: channel })
+    Object.assign(notif, cfg)
+    channelVisible.value = false
+    showToast(channel === 'wecom_bot' ? '已切换到企微群机器人' : '已切换到应用内')
+  } catch (e: any) {
+    showToast(e.message || '切换失败')
+  }
+}
+
+function openWecomPopup() {
+  wecomKeyInput.value = ''
+  wecomVisible.value = true
+}
+
+async function saveWecomKey() {
+  if (!wecomKeyInput.value.trim()) return showToast('请粘贴 Webhook 地址')
+  wecomSaving.value = true
+  try {
+    await updateNotificationConfig({ wecomBotKey: wecomKeyInput.value.trim() })
+    // 绑定即发测试消息:群内亲见才算成功
+    const t = await testWecomBot()
+    showSuccessToast(t?.message || '测试消息已发送，请到群里查看')
+    await loadNotif()
+    wecomVisible.value = false
+  } catch (e: any) {
+    const msg = e?.response?.data?.error || e.message || '绑定失败'
+    if (e?.response?.data?.errorType === 'invalid_key') {
+      showToast('key 已失效，请在企微群里重新复制 Webhook 地址')
+    } else {
+      showToast(msg)
+    }
+  } finally {
+    wecomSaving.value = false
+  }
+}
+
+async function unbindWecomKey() {
+  wecomSaving.value = true
+  try {
+    const cfg = await updateNotificationConfig({ wecomBotKey: '' })
+    Object.assign(notif, cfg)
+    showToast('已解绑')
+    wecomVisible.value = false
+  } catch (e: any) {
+    showToast(e.message || '解绑失败')
+  } finally {
+    wecomSaving.value = false
+  }
+}
+
+async function saveMention() {
+  mentionSaving.value = true
+  try {
+    const cfg = await updateNotificationConfig({ wecomMentionMobile: mentionInput.value.trim() })
+    Object.assign(notif, cfg)
+    showToast('已保存')
+    mentionVisible.value = false
+  } catch (e: any) {
+    showToast(e.message || '保存失败')
+  } finally {
+    mentionSaving.value = false
+  }
+}
 
 async function load() {
   try {
@@ -131,7 +300,10 @@ async function savePassword() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadNotif()
+})
 </script>
 
 <style scoped>

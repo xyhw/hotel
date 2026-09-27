@@ -27,6 +27,17 @@ const userSchema = new mongoose.Schema({
     default: [],
   },
 
+  // ---- 告警推送通道配置 ----
+  // 企微群机器人 webhook key(完整 URL ?key= 后的 uuid 部分,入库前已归一化)。
+  // key 等同密码:泄漏即可向该群发消息。本地单机部署阶段入库不加密,
+  // API 输出一律脱敏(maskWecomBotKey);生产公网部署时需补加密存储(见 RUNBOOK 待办)。
+  wecomBotKey: { type: String, default: '' },
+  wecomBotKeyUpdatedAt: { type: Date, default: null },
+  // 首选告警通道:null=旧逻辑(微信模板/应用内), 'wecom_bot'=企微群机器人
+  pushChannel: { type: String, enum: ['wecom_bot', null], default: null },
+  // wecom_bot 启用时可选:被 @ 的企微成员手机号,逗号分隔,最多 3 个
+  wecomMentionMobile: { type: String, default: '' },
+
   nickname: { type: String, default: '' },
   avatarUrl: { type: String, default: '' },
   role: { type: String, enum: ['super_admin', 'admin', 'user'], default: 'user' },

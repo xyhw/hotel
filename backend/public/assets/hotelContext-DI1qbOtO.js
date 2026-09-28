@@ -1,0 +1,1 @@
+import{p as o}from"./index-BP_WNWC6.js";const e="hotelradar_current_hotel_id";function n(){try{return window.localStorage.getItem(e)||""}catch{return""}}const a=o(n());function l(r){const t=String(r||"").trim();a.value=t;try{t?window.localStorage.setItem(e,t):window.localStorage.removeItem(e)}catch{}}export{a as c,l as s};

@@ -29,6 +29,20 @@ function makeFakeClientFactory() {
   };
 }
 
+// 等待异步帧处理完成:轮询断言条件成立,避免全量并发时固定 sleep 不足导致 flaky
+async function waitFor(pred, { timeoutMs = 3000, intervalMs = 25, what = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      if (await pred()) return;
+    } catch (err) { lastErr = err; }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  if (lastErr) throw lastErr;
+  throw new Error(`waitFor 超时(${timeoutMs}ms): ${what}`);
+}
+
 describe('aibot daemon 接线契约', () => {
   let pool;
   let fx;
@@ -83,9 +97,8 @@ describe('aibot daemon 接线契约', () => {
       },
       headers: { req_id: 'r1' },
     });
-    // 事件处理是异步的:等一拍
-    await new Promise((r) => setTimeout(r, 50));
-    assert.ok(client.replyStreamCalls.length >= 1, '必须经 replyStream 回复');
+    // 事件处理是异步的:轮询至回复出现(全量并发下固定 sleep 不稳)
+    await waitFor(() => client.replyStreamCalls.length >= 1, { what: '帮助指令回复' });
     const call = client.replyStreamCalls[0];
     assert.match(call.content, /指令/);
     assert.equal(call.finish, true);
@@ -116,14 +129,17 @@ describe('aibot daemon 接线契约', () => {
       },
       headers: { req_id: 'r2' },
     });
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(async () => {
+      const b = await AibotBinding.findOne({ botId: 'bot-3' }).select('+bindingCodeHash');
+      return b?.status === 'active';
+    }, { what: '绑定激活落库' });
     // 激活落库
     const b = await AibotBinding.findOne({ botId: 'bot-3' }).select('+bindingCodeHash');
     assert.equal(b.status, 'active');
     assert.equal(b.chatid, 'CHAT-NEW');
     assert.equal(b.bindingCodeHash, '', '激活后口令必须单次消费清空');
     // 回复确认
-    assert.ok(client.replyStreamCalls.length >= 1);
+    await waitFor(() => client.replyStreamCalls.length >= 1, { what: '绑定确认回复' });
     assert.match(client.replyStreamCalls[0].content, /汉庭·守护进程测试店/);
   });
 
@@ -161,8 +177,7 @@ describe('aibot daemon 接线契约', () => {
       },
       headers: { req_id: 'r3' },
     });
-    await new Promise((r) => setTimeout(r, 80));
-    assert.ok(client.replyStreamCalls.length >= 1);
+    await waitFor(() => client.replyStreamCalls.length >= 1, { what: '价格指令回复' });
     assert.match(client.replyStreamCalls[0].content, /汉庭·价格测试店/);
     assert.match(client.replyStreamCalls[0].content, /399/);
     await ScrapeRecord.deleteMany({ hotelId: 'WYN-DAEMON-4' });

@@ -242,9 +242,9 @@ const biggestGapTrend = computed(() => {
   for (const [hid, t] of Object.entries<any>(gt)) {
     const g7 = t?.days7
     if (!g7?.series?.length) continue
-    if (!best || Math.abs(g7.latest ?? 0) > Math.abs(best.trend.days7.latest ?? 0)) best = { hotelId: hid, trend: g7 }
+    if (!best || Math.abs(g7.latest ?? 0) > Math.abs(best.trend?.latest ?? 0)) best = { hotelId: hid, trend: g7 }
   }
-  return best?.trend?.days7 || null
+  return best?.trend || null
 })
 const hasGapTrend = computed(() => biggestGapTrend.value != null)
 
@@ -293,9 +293,13 @@ onMounted(async () => {
     claimedHotels.value = Array.isArray(monitors) ? monitors : []
     
     // 如果全局已有选中的有效主酒店，沿用；否则取列表第一个
-    const validGlobalId = claimedHotels.value.some(h => String(h.hotelId) === globalHotelId.value)
-      ? globalHotelId.value
-      : (claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : '')
+    const hasGlobal = claimedHotels.value.some(h => String(h.hotelId) === globalHotelId.value)
+    let validGlobalId = ''
+    if (hasGlobal) {
+      validGlobalId = globalHotelId.value
+    } else if (claimedHotels.value.length) {
+      validGlobalId = String(claimedHotels.value[0].hotelId)
+    }
 
     currentHotelId.value = validGlobalId
     if (validGlobalId && validGlobalId !== globalHotelId.value) {

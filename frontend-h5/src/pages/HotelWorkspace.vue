@@ -139,6 +139,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { getMonitorList } from '../services/hotels'
 import { getMonitorDetail, getMonitorStatus, getHistory, triggerRefresh, getLatestJob } from '../services/monitor'
+import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
 import HotelHeaderCard from '../components/HotelHeaderCard.vue'
 import HistoryTrend from '../components/HistoryTrend.vue'
 import CompetitorStrip from '../components/CompetitorStrip.vue'
@@ -264,6 +265,7 @@ function selectHotel(id: string) {
 function switchHotel(id: string) {
   if (currentHotelId.value === id) return
   currentHotelId.value = id
+  setCurrentHotelId(id)
   loadCurrentDetail(id)
   // 历史数据随酒店切换失效，重置懒加载标记
   historyLoadedHotelId = ''
@@ -355,7 +357,15 @@ const load = async () => {
   try {
     const monitors = await getMonitorList('active')
     claimedHotels.value = Array.isArray(monitors) ? monitors : []
-    currentHotelId.value = claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : ''
+    
+    // 优先采用全局已选中的酒店，否则取列表第一家
+    const fallbackId = claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : ''
+    const targetId = (currentHotelId.value && claimedHotels.value.some(h => String(h.hotelId) === currentHotelId.value))
+      ? currentHotelId.value
+      : (claimedHotels.value.some(h => String(h.hotelId) === globalHotelId.value) ? globalHotelId.value : fallbackId)
+    
+    currentHotelId.value = targetId
+    if (targetId) setCurrentHotelId(targetId)
 
     if (claimedHotels.value.length) {
       const statuses = await getMonitorStatus({ status: 'active', includeTrend: true }).catch(() => [])

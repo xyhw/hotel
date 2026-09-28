@@ -31,34 +31,36 @@
       </div>
 
       <van-tabs v-model:active="activeTab" class="workspace-tabs" sticky>
-        <!-- Tab1 概览：本店指标 + 竞争圈速览 -->
+        <!-- Tab1 概览：本店紧凑房型列表 + 竞争圈速览 -->
         <van-tab title="概览">
           <div class="tab-body">
             <div class="card">
-              <div class="section-title">本店指标</div>
+              <div class="section-head-row">
+                <div class="section-title">本店房型与价格</div>
+                <div class="quick-actions">
+                  <span class="fresh-hint">{{ freshText }}</span>
+                  <van-button size="mini" plain type="primary" :loading="scraping" @click="rescrapeNow">立即采集</van-button>
+                </div>
+              </div>
               <div v-if="loading" class="section-body"><van-skeleton title :row="3" /></div>
               <van-empty v-else-if="!roomRows.length" description="当前暂无房型数据，请等待采集完成" />
-              <van-cell-group v-else>
-                <van-cell v-for="row in roomRows" :key="row.name" :title="row.name">
-                  <template #label>
-                    <div class="trend-row">
-                      <svg width="92" height="26" viewBox="0 0 92 26" style="display:block;">
-                        <polyline :points="sparkline(row.trend)" fill="none" stroke="#1989fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                      <span class="trend-text">趋势</span>
-                    </div>
-                  </template>
-                  <template #value>
-                    <div style="text-align:right;">
-                      <div class="price-text">¥{{ row.minPrice ?? '-' }}</div>
-                      <div v-if="canSeeStock" class="stock-text">库存：{{ row.stock ?? '-' }} · {{ row.status || '-' }}</div>
-                    </div>
-                  </template>
-                </van-cell>
-              </van-cell-group>
-              <div class="quick-row">
-                <van-button size="small" plain type="primary" :loading="scraping" @click="rescrapeNow">立即采集</van-button>
-                <span class="fresh-hint">{{ freshText }}</span>
+              <div v-else class="compact-room-list">
+                <div v-for="row in roomRows" :key="row.name" class="compact-room-row">
+                  <div class="room-left">
+                    <span class="room-name">{{ row.name }}</span>
+                  </div>
+                  <div class="room-mid">
+                    <svg width="64" height="18" viewBox="0 0 92 26" class="mini-spark">
+                      <polyline :points="sparkline(row.trend)" fill="none" stroke="#1989fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </div>
+                  <div class="room-right">
+                    <span class="price-text">¥{{ row.minPrice ?? '-' }}</span>
+                    <span v-if="canSeeStock" class="stock-tag" :class="{ soldout: row.stock === 0 }">
+                      {{ row.stock === 0 ? '售罄' : `余${row.stock ?? '-'}` }}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -77,25 +79,24 @@
         <van-tab title="历史">
           <div class="tab-body">
             <div class="card">
-              <div class="section-title">价格走势（近 7 天）</div>
+              <div class="section-title" style="margin-bottom: 8px;">价格走势（近 7 天）</div>
               <div v-if="historyLoading" class="section-body"><van-skeleton title :row="4" /></div>
               <HistoryTrend v-else :records="historyRecords" />
             </div>
             <div class="card">
-              <div class="section-title">采集明细</div>
+              <div class="section-title" style="margin-bottom: 8px;">采集明细</div>
               <div v-if="historyLoading" class="section-body"><van-skeleton title :row="4" /></div>
               <van-empty v-else-if="!historyRecords.length" description="暂无历史采集记录" />
-              <van-cell-group v-else>
-                <van-cell v-for="r in historyRecords" :key="r._id || r.date" :title="r.date">
-                  <template #value>
-                    <span class="price-text">¥{{ r.minPrice || '-' }}</span>
-                  </template>
-                  <template #label>
-                    <span v-if="r.soldOutRate != null">售罄率 {{ r.soldOutRate }}%</span>
-                    <span v-else>已采集</span>
-                  </template>
-                </van-cell>
-              </van-cell-group>
+              <div v-else class="compact-history-list">
+                <div v-for="r in historyRecords" :key="r._id || r.date" class="compact-history-row">
+                  <span class="hist-date">{{ r.date }}</span>
+                  <span class="hist-meta">
+                    <template v-if="r.soldOutRate != null">售罄率 {{ r.soldOutRate }}%</template>
+                    <template v-else>已采集</template>
+                  </span>
+                  <span class="price-text">¥{{ r.minPrice || '-' }}</span>
+                </div>
+              </div>
             </div>
           </div>
         </van-tab>
@@ -392,17 +393,81 @@ onMounted(() => {
 <style scoped>
 .claim-title { font-size: 17px; font-weight: 700; color: var(--text-strong); }
 .claim-sub { font-size: 13px; color: var(--text-muted); line-height: 1.6; margin: 8px 0 12px; }
-.header-card { margin-bottom: 10px; }
+.header-card { margin-bottom: 8px; }
 .workspace-tabs { position: relative; z-index: 1; }
-.tab-body { padding: 12px; display: grid; gap: 12px; }
-.section-title { font-size: 15px; font-weight: 700; color: var(--text-strong); margin-bottom: 8px; }
+/* 移除左右双重 padding，保证卡片与上方 header-card 完全 100% 等宽对齐 */
+.tab-body { padding: 10px 0 0; display: grid; gap: 10px; }
+.section-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.section-title { font-size: 15px; font-weight: 700; color: var(--text-strong); }
+.quick-actions { display: flex; align-items: center; gap: 8px; }
+.fresh-hint { font-size: 11px; color: var(--text-muted); }
 .section-body { padding: 4px 0; }
-.quick-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-.fresh-hint { font-size: 12px; color: var(--text-muted); }
-.trend-row { display: flex; align-items: center; gap: 6px; }
-.trend-text { font-size: 12px; color: #999; }
-.price-text { font-weight: 600; }
-.stock-text { font-size: 12px; color: #999; }
+
+/* 紧凑型房型表格 */
+.compact-room-list {
+  display: flex;
+  flex-direction: column;
+}
+.compact-room-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 2px;
+  border-bottom: 1px dashed var(--surface-border, #f0f0f0);
+}
+.compact-room-row:last-child { border-bottom: none; }
+.room-left { flex: 1; min-width: 0; }
+.room-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.room-mid { flex-shrink: 0; display: flex; align-items: center; }
+.mini-spark { display: block; opacity: 0.85; }
+.room-right {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 82px;
+  justify-content: flex-end;
+}
+.price-text { font-size: 14px; font-weight: 700; color: var(--text-strong); }
+.stock-tag {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f5f5f5;
+  color: var(--text-muted);
+}
+.stock-tag.soldout {
+  background: #fff1f0;
+  color: #cf1322;
+}
+
+/* 紧凑型历史明细 */
+.compact-history-list { display: flex; flex-direction: column; }
+.compact-history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 2px;
+  border-bottom: 1px dashed var(--surface-border, #f0f0f0);
+  font-size: 13px;
+}
+.compact-history-row:last-child { border-bottom: none; }
+.hist-date { color: var(--text-strong); font-weight: 500; }
+.hist-meta { font-size: 12px; color: var(--text-muted); }
 
 .hotel-picker { padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
 .picker-head {

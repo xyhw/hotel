@@ -10,7 +10,7 @@
           </div>
           <div class="hub-sub">收益盯盘 · 价格与库存对比 · 调价动作追踪</div>
         </div>
-        <van-button size="small" plain round to="/circle/manage">管理竞对</van-button>
+        <van-button size="small" plain round :to="`/circle/manage?h=${encodeURIComponent(currentHotelId)}`">管理竞对</van-button>
       </div>
     </div>
 
@@ -40,7 +40,7 @@
         <div v-if="!hasCompetitors" class="no-comp-box">
           <div class="no-comp-title">本店暂无默认对标酒店</div>
           <div class="no-comp-desc">你可以点击右上角「管理竞对」从周边搜索或勾选加入竞争圈。</div>
-          <van-button size="small" type="primary" plain round to="/circle/manage">+ 添加竞对酒店</van-button>
+          <van-button size="small" type="primary" plain round :to="`/circle/manage?h=${encodeURIComponent(currentHotelId)}`">+ 添加竞对酒店</van-button>
         </div>
 
         <!-- 有竞对时渲染收益指标列表 -->

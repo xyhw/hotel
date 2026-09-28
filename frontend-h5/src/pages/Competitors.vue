@@ -73,10 +73,13 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { showToast } from 'vant'
 import { getMonitorList, getCompetitors, updateCompetitors } from '../services/hotels'
 import { getProfile } from '../services/profile'
+import { currentHotelId as globalHotelId } from '../store/hotelContext'
 
+const route = useRoute()
 const loading = ref(false)
 const saving = ref(false)
 const monitors = ref<any[]>([])
@@ -231,7 +234,16 @@ async function saveCurrent() {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  const qh = String(route.query.h || '').trim()
+  if (qh && monitors.value.length) {
+    const target = monitors.value.find(m => String(m.hotelId) === qh)
+    if (target) {
+      await openEditor(target)
+    }
+  }
+})
 </script>
 
 <style scoped>

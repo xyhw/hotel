@@ -112,6 +112,7 @@ import { getAlertSummary, getAlerts } from '../services/alerts'
 import { getMonitorList } from '../services/hotels'
 import { getMonitorStatus, getMonitorDetail } from '../services/monitor'
 import { getProfile } from '../services/profile'
+import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
 import HotelCockpitCard from '../components/HotelCockpitCard.vue'
 import CompetitorStrip from '../components/CompetitorStrip.vue'
 import LatestAlertsCard from '../components/LatestAlertsCard.vue'
@@ -186,6 +187,7 @@ function selectHotel(id: string) {
 function switchHotel(id: string) {
   if (currentHotelId.value === id) return
   currentHotelId.value = id
+  setCurrentHotelId(id)
   loadCurrentDetail(id)
 }
 
@@ -219,7 +221,11 @@ const load = async () => {
       unreadCount: Number(alertResp?.unreadCount || 0),
       pendingCount: Number(alertResp?.pendingCount || 0),
     }
-    currentHotelId.value = claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : ''
+    const fallbackId = claimedHotels.value.length ? String(claimedHotels.value[0].hotelId) : ''
+    const hasGlobal = claimedHotels.value.some(h => String(h.hotelId) === globalHotelId.value)
+    const targetId = hasGlobal ? globalHotelId.value : fallbackId
+    currentHotelId.value = targetId
+    if (targetId) setCurrentHotelId(targetId)
 
     // 已认领才拉：趋势/预警/套餐信息
     if (claimedHotels.value.length) {

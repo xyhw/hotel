@@ -75,26 +75,66 @@
           </div>
         </van-tab>
 
-        <!-- Tab2 历史：走势图 + 采集明细 -->
+        <!-- Tab2 历史：走势图 + 每日采集概览 -->
         <van-tab title="历史">
           <div class="tab-body">
+            <!-- 卡片1：价格走势（近7天，按天聚合） -->
             <div class="card">
-              <div class="section-title" style="margin-bottom: 8px;">价格走势（近 7 天）</div>
+              <div class="section-head-row">
+                <div class="section-title">价格走势（近 7 天）</div>
+                <span class="fresh-hint">取当日最后采集价</span>
+              </div>
               <div v-if="historyLoading" class="section-body"><van-skeleton title :row="4" /></div>
-              <HistoryTrend v-else :records="historyRecords" />
+              <HistoryTrend v-else :records="dailyRecords" />
             </div>
+
+            <!-- 卡片2：每日采集概览（按天聚合紧凑行，支持展开单日流水） -->
             <div class="card">
-              <div class="section-title" style="margin-bottom: 8px;">采集明细</div>
+              <div class="section-head-row">
+                <div class="section-title">每日采集概览</div>
+                <span class="fresh-hint">点击展开当日流水</span>
+              </div>
               <div v-if="historyLoading" class="section-body"><van-skeleton title :row="4" /></div>
-              <van-empty v-else-if="!historyRecords.length" description="暂无历史采集记录" />
-              <div v-else class="compact-history-list">
-                <div v-for="r in historyRecords" :key="r._id || r.date" class="compact-history-row">
-                  <span class="hist-date">{{ r.date }}</span>
-                  <span class="hist-meta">
-                    <template v-if="r.soldOutRate != null">售罄率 {{ r.soldOutRate }}%</template>
-                    <template v-else>已采集</template>
-                  </span>
-                  <span class="price-text">¥{{ r.minPrice || '-' }}</span>
+              <van-empty v-else-if="!dailyRecords.length" description="暂无历史采集记录" />
+              <div v-else class="daily-history-list">
+                <div v-for="d in dailyRecords" :key="d.date" class="daily-item">
+                  <!-- 每日聚合行 -->
+                  <div class="daily-row" @click="toggleExpand(d.date)">
+                    <div class="daily-left">
+                      <div class="daily-date">
+                        {{ formatDayLabel(d.date) }}
+                        <span class="daily-caret">{{ expandedDate === d.date ? '▴' : '▾' }}</span>
+                      </div>
+                      <div class="daily-sub">共采集 {{ d.scrapes.length }} 次</div>
+                    </div>
+                    <div class="daily-mid">
+                      <div class="daily-price">
+                        <span class="price-val">¥{{ d.latestPrice ?? '-' }}</span>
+                        <span v-if="d.priceDiffText" class="price-diff" :class="{ up: d.priceDiff > 0, down: d.priceDiff < 0 }">
+                          {{ d.priceDiffText }}
+                        </span>
+                        <span v-else class="price-diff flat">全天平价</span>
+                      </div>
+                    </div>
+                    <div class="daily-right">
+                      <span v-if="d.maxSoldOutRate > 0" class="risk-badge" :class="{ hot: d.maxSoldOutRate >= 80 }">
+                        峰值售罄 {{ d.maxSoldOutRate }}%
+                      </span>
+                      <span v-else class="ok-badge">库存宽松</span>
+                    </div>
+                  </div>
+
+                  <!-- 展开后的当日流水 -->
+                  <div v-if="expandedDate === d.date" class="daily-expand-box">
+                    <div class="expand-title">{{ d.date }} 采集流水（{{ d.scrapes.length }} 次）</div>
+                    <div v-for="(s, idx) in d.scrapes" :key="idx" class="scrape-record-row">
+                      <span class="scrape-time">{{ s.time }}</span>
+                      <span class="scrape-price">¥{{ s.minPrice ?? '-' }}</span>
+                      <span class="scrape-stock" :class="{ hot: s.soldOutRate >= 80 }">
+                        售罄率 {{ s.soldOutRate ?? 0 }}%
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -164,8 +204,101 @@ let detailRequestSeq = 0
 // 历史 Tab 数据（getHistory 近 7 天记录，按需懒加载）
 const historyRecords = ref<any[]>([])
 const historyLoading = ref(false)
+const expandedDate = ref<string>('')
 let historyLoadedHotelId = ''
 let historyRequestSeq = 0
+
+// 按天聚合历史数据（解决多流水重复、走势毛刺、售罄盲区问题）
+interface DailyScrapeItem {
+  time: string
+  minPrice: number | null
+  soldOutRate: number | null
+}
+
+interface DailyRecord {
+  date: string
+  latestPrice: number | null
+  firstPrice: number | null
+  priceDiff: number
+  priceDiffText: string
+  maxSoldOutRate: number
+  scrapes: DailyScrapeItem[]
+  minPrice: number | null // 给 HistoryTrend.vue 消费
+}
+
+const dailyRecords = computed<DailyRecord[]>(() => {
+  if (!historyRecords.value.length) return []
+  const group = new Map<string, any[]>()
+  for (const r of historyRecords.value) {
+    const d = String(r.date || '')
+    if (!d) continue
+    if (!group.has(d)) group.set(d, [])
+    group.get(d)!.push(r)
+  }
+
+  const result: DailyRecord[] = []
+  for (const [date, list] of group.entries()) {
+    // 列表按时间降序（最新采集在前）
+    const scrapes: DailyScrapeItem[] = list.map((item) => {
+      let time = '--:--'
+      if (item.scrapedAt) {
+        try {
+          const t = new Date(item.scrapedAt)
+          if (!Number.isNaN(t.getTime())) {
+            time = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
+          }
+        } catch {}
+      }
+      return {
+        time,
+        minPrice: Number(item.minPrice) > 0 ? Number(item.minPrice) : null,
+        soldOutRate: Number.isFinite(Number(item.soldOutRate)) ? Number(item.soldOutRate) : null,
+      }
+    })
+
+    const latest = scrapes[0]
+    const oldest = scrapes[scrapes.length - 1]
+    const latestPrice = latest?.minPrice ?? null
+    const firstPrice = oldest?.minPrice ?? null
+    let priceDiff = 0
+    let priceDiffText = ''
+    if (latestPrice != null && firstPrice != null && latestPrice !== firstPrice) {
+      priceDiff = latestPrice - firstPrice
+      priceDiffText = priceDiff > 0 ? `+¥${priceDiff} ↑` : `-¥${Math.abs(priceDiff)} ↓`
+    }
+
+    const rates = scrapes.map((s) => Number(s.soldOutRate) || 0)
+    const maxSoldOutRate = rates.length ? Math.max(...rates) : 0
+
+    result.push({
+      date,
+      latestPrice,
+      firstPrice,
+      priceDiff,
+      priceDiffText,
+      maxSoldOutRate,
+      scrapes,
+      minPrice: latestPrice, // 传递给走势图
+    })
+  }
+
+  // 保证日期按降序（今天在前）
+  return result.sort((a, b) => b.date.localeCompare(a.date))
+})
+
+function toggleExpand(date: string) {
+  expandedDate.value = expandedDate.value === date ? '' : date
+}
+
+function formatDayLabel(dateStr: string) {
+  if (!dateStr) return ''
+  const today = new Date().toISOString().slice(0, 10)
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+  const shortDate = dateStr.slice(5) // MM-DD
+  if (dateStr === today) return `${shortDate} (今天)`
+  if (dateStr === yesterday) return `${shortDate} (昨天)`
+  return shortDate
+}
 
 const currentHotel = computed(() => (
   claimedHotels.value.find((h) => String(h.hotelId) === currentHotelId.value) || claimedHotels.value[0] || null
@@ -455,19 +588,91 @@ onMounted(() => {
   color: #cf1322;
 }
 
-/* 紧凑型历史明细 */
-.compact-history-list { display: flex; flex-direction: column; }
-.compact-history-row {
+/* 紧凑型历史聚合列表与展开流水 */
+.daily-history-list { display: flex; flex-direction: column; }
+.daily-item { border-bottom: 1px solid var(--surface-border, #f2f3f5); }
+.daily-item:last-child { border-bottom: none; }
+.daily-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 7px 2px;
-  border-bottom: 1px dashed var(--surface-border, #f0f0f0);
-  font-size: 13px;
+  gap: 8px;
+  padding: 10px 2px;
+  cursor: pointer;
 }
-.compact-history-row:last-child { border-bottom: none; }
-.hist-date { color: var(--text-strong); font-weight: 500; }
-.hist-meta { font-size: 12px; color: var(--text-muted); }
+.daily-left { flex: 1.1; min-width: 0; }
+.daily-date {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.daily-caret { font-size: 11px; color: var(--accent-primary, #1989fa); }
+.daily-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+.daily-mid { flex: 1; text-align: right; }
+.daily-price { display: flex; flex-direction: column; align-items: flex-end; }
+.price-val { font-size: 15px; font-weight: 700; color: var(--text-strong); }
+.price-diff { font-size: 11px; font-weight: 600; }
+.price-diff.up { color: #cf1322; }
+.price-diff.down { color: #389e0d; }
+.price-diff.flat { color: var(--text-muted); font-weight: 400; }
+
+.daily-right { flex-shrink: 0; min-width: 78px; text-align: right; }
+.risk-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #fff7e6;
+  color: #d46b08;
+}
+.risk-badge.hot {
+  background: #fff1f0;
+  color: #cf1322;
+}
+.ok-badge {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #f5f5f5;
+  color: var(--text-muted);
+}
+
+.daily-expand-box {
+  background: rgba(25, 137, 250, 0.04);
+  border-left: 3px solid var(--accent-primary, #1989fa);
+  border-radius: 0 6px 6px 0;
+  padding: 8px 10px;
+  margin: 2px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.expand-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-primary, #1989fa);
+  margin-bottom: 2px;
+}
+.scrape-record-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-strong);
+  padding: 3px 0;
+  border-bottom: 1px dashed rgba(0, 0, 0, 0.06);
+}
+.scrape-record-row:last-child { border-bottom: none; }
+.scrape-time { color: var(--text-muted); font-family: monospace; width: 44px; }
+.scrape-price { font-weight: 600; }
+.scrape-stock { color: var(--text-muted); font-size: 11px; }
+.scrape-stock.hot { color: #cf1322; font-weight: 600; }
 
 .hotel-picker { padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
 .picker-head {

@@ -13,7 +13,8 @@
       <div class="trend-summary">
         <span>区间最低 <b>¥{{ minPriceText }}</b></span>
         <span>区间最高 <b>¥{{ maxPriceText }}</b></span>
-        <span>共 {{ priced.length }} 个采集点</span>
+        <span v-if="avgPriceText !== '-'">区间均价 <b>¥{{ avgPriceText }}</b></span>
+        <span>共 {{ priced.length }} 天</span>
       </div>
     </template>
   </div>
@@ -38,6 +39,11 @@ const priced = computed(() => props.records
 
 const minPriceText = computed(() => (priced.value.length ? String(Math.min(...priced.value.map((p) => p.price))) : '-'))
 const maxPriceText = computed(() => (priced.value.length ? String(Math.max(...priced.value.map((p) => p.price))) : '-'))
+const avgPriceText = computed(() => {
+  if (!priced.value.length) return '-'
+  const sum = priced.value.reduce((acc, p) => acc + p.price, 0)
+  return String(Math.round(sum / priced.value.length))
+})
 
 const minPrice = computed(() => (priced.value.length ? Math.min(...priced.value.map((p) => p.price)) : 0))
 const maxPrice = computed(() => (priced.value.length ? Math.max(...priced.value.map((p) => p.price)) : 0))
@@ -54,13 +60,19 @@ const gridLines = computed(() => [0, 1, 2, 3].map((i) => ({
   y: h - 8 - (i / 3) * (h - 24),
 })))
 
-// x 轴标签：首/中/尾三点，避免密集重叠
+// x 轴标签：所有日期（去重后 5-7 天，全部展示或等分展示）
 const xLabels = computed(() => {
   const n = priced.value.length
   if (!n) return []
+  if (n <= 7) {
+    return priced.value.map((p, i) => ({
+      x: n === 1 ? w / 2 : (i * (w - 8)) / (n - 1) + 4,
+      text: p.date.slice(5),
+    }))
+  }
   const idx = [0, Math.floor((n - 1) / 2), n - 1]
   return [...new Set(idx)].map((i) => ({
-    x: n === 1 ? w / 2 : (i * (w - 8)) / (n - 1) + 4,
+    x: (i * (w - 8)) / (n - 1) + 4,
     text: priced.value[i].date.slice(5),
   }))
 })

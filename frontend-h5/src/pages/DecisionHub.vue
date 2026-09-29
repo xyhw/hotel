@@ -32,11 +32,11 @@
       <!-- 汇总指标栏 -->
       <div class="decision-summary-bar">
         <div class="sum-item urgent">
-          <span class="num">{{ urgentAlerts.length }}</span>
+          <span class="num">{{ urgentGroups.length }}</span>
           <span class="label">紧急应对</span>
         </div>
         <div class="sum-item opportunity">
-          <span class="num">{{ oppAlerts.length }}</span>
+          <span class="num">{{ oppGroups.length }}</span>
           <span class="label">收益机会</span>
         </div>
         <div class="sum-item ai">
@@ -45,70 +45,93 @@
         </div>
       </div>
 
-      <!-- 1. 紧急应对卡片（对手降价、价格倒挂等） -->
-      <div v-if="urgentAlerts.length" class="card-section">
+      <!-- 1. 紧急应对卡片（对手降价、价格倒挂等；同规则已聚合） -->
+      <div v-if="urgentGroups.length" class="card-section">
         <div class="section-title-wrap">
           <span class="sec-dot red"></span>
           <span class="sec-title">紧急应对 · 竞对降价/价格倒挂</span>
-          <span class="sec-badge">{{ urgentAlerts.length }}</span>
+          <span class="sec-badge">{{ urgentGroups.length }}</span>
         </div>
 
-        <div v-for="alert in urgentAlerts" :key="alert._id" class="action-card urgent">
+        <div v-for="g in urgentGroups" :key="g.key" class="action-card urgent">
           <div class="card-top">
-            <span class="card-type-tag red">价格倒挂预警</span>
-            <span class="card-time">{{ formatTime(alert.sentAt) }}</span>
+            <span class="card-type-tag" :class="alertTypeBadge(g.latest).tone">{{ alertTypeBadge(g.latest).text }}</span>
+            <span class="card-time">{{ groupTimeSummary(g) }}</span>
           </div>
-          <div class="card-title">{{ alert.title }}</div>
-          <div class="card-detail">{{ alert.detail }}</div>
+          <div class="card-title">{{ g.latest.title }}</div>
+          <div class="card-detail">{{ g.latest.detail }}</div>
 
           <div class="suggestion-box">
             <span class="sugg-icon">👉</span>
             <div class="sugg-content">
               <span class="sugg-label">建议动作：</span>
-              <span class="sugg-text">{{ getActionText(alert, '跟进下调价格或调整对应房型策略，防止客流流失') }}</span>
+              <span class="sugg-text">{{ getActionText(g.latest, '跟进下调价格或调整对应房型策略，防止客流流失') }}</span>
+            </div>
+          </div>
+
+          <!-- 同规则多次触发：可展开看每次明细 -->
+          <div v-if="g.count > 1" class="group-expand-bar" @click="toggleGroup(g.key)">
+            <span class="expand-text">共 {{ g.count }} 次触发</span>
+            <span class="expand-caret">{{ expandedGroup === g.key ? '收起 ▴' : '查看明细 ▾' }}</span>
+          </div>
+          <div v-if="expandedGroup === g.key" class="group-detail-box">
+            <div v-for="a in g.alerts" :key="a._id" class="group-detail-row">
+              <span class="gd-time">{{ formatGroupTime(a.sentAt) }}</span>
+              <span class="gd-text">{{ a.detail || a.title }}</span>
             </div>
           </div>
 
           <div class="card-actions">
-            <van-button size="small" type="primary" :loading="operatingId === alert._id" @click="handleAlert(alert, 'resolved', '已执行调价')">
+            <van-button size="small" type="primary" :loading="operatingId === g.latest._id" @click="handleGroup(g, 'resolved', '已执行调价')">
               ✅ 已执行调价
             </van-button>
-            <van-button size="small" plain :loading="operatingId === alert._id" @click="handleAlert(alert, 'ignored', '暂不调价')">
+            <van-button size="small" plain :loading="operatingId === g.latest._id" @click="handleGroup(g, 'ignored', '暂不调价')">
               忽略
             </van-button>
           </div>
         </div>
       </div>
 
-      <!-- 2. 收益机会卡片（对手售罄/满房溢出拦截） -->
-      <div v-if="oppAlerts.length" class="card-section">
+      <!-- 2. 收益机会卡片（对手售罄/满房溢出拦截；同规则已聚合） -->
+      <div v-if="oppGroups.length" class="card-section">
         <div class="section-title-wrap">
           <span class="sec-dot green"></span>
           <span class="sec-title">收益机会 · 竞对售罄溢出拦截</span>
-          <span class="sec-badge">{{ oppAlerts.length }}</span>
+          <span class="sec-badge">{{ oppGroups.length }}</span>
         </div>
 
-        <div v-for="alert in oppAlerts" :key="alert._id" class="action-card opportunity">
+        <div v-for="g in oppGroups" :key="g.key" class="action-card opportunity">
           <div class="card-top">
-            <span class="card-type-tag green">满房溢出机会</span>
-            <span class="card-time">{{ formatTime(alert.sentAt) }}</span>
+            <span class="card-type-tag" :class="alertTypeBadge(g.latest).tone">{{ alertTypeBadge(g.latest).text }}</span>
+            <span class="card-time">{{ groupTimeSummary(g) }}</span>
           </div>
-          <div class="card-title">{{ alert.title }}</div>
-          <div class="card-detail">{{ alert.detail }}</div>
+          <div class="card-title">{{ g.latest.title }}</div>
+          <div class="card-detail">{{ g.latest.detail }}</div>
 
           <div class="suggestion-box">
             <span class="sugg-icon">💰</span>
             <div class="sugg-content">
               <span class="sugg-label">建议动作：</span>
-              <span class="sugg-text">{{ getActionText(alert, '竞对已满房，可适当上调对应房型价格或锁紧低价渠道，吃下高价溢出客户') }}</span>
+              <span class="sugg-text">{{ getActionText(g.latest, '竞对已满房，可适当上调对应房型价格或锁紧低价渠道，吃下高价溢出客户') }}</span>
+            </div>
+          </div>
+
+          <div v-if="g.count > 1" class="group-expand-bar" @click="toggleGroup(g.key)">
+            <span class="expand-text">共 {{ g.count }} 次触发</span>
+            <span class="expand-caret">{{ expandedGroup === g.key ? '收起 ▴' : '查看明细 ▾' }}</span>
+          </div>
+          <div v-if="expandedGroup === g.key" class="group-detail-box">
+            <div v-for="a in g.alerts" :key="a._id" class="group-detail-row">
+              <span class="gd-time">{{ formatGroupTime(a.sentAt) }}</span>
+              <span class="gd-text">{{ a.detail || a.title }}</span>
             </div>
           </div>
 
           <div class="card-actions">
-            <van-button size="small" type="success" :loading="operatingId === alert._id" @click="handleAlert(alert, 'resolved', '已提价拦截')">
+            <van-button size="small" type="success" :loading="operatingId === g.latest._id" @click="handleGroup(g, 'resolved', '已提价拦截')">
               ✅ 已执行提价
             </van-button>
-            <van-button size="small" plain :loading="operatingId === alert._id" @click="handleAlert(alert, 'ignored', '保持当前价')">
+            <van-button size="small" plain :loading="operatingId === g.latest._id" @click="handleGroup(g, 'ignored', '保持当前价')">
               忽略
             </van-button>
           </div>
@@ -147,7 +170,7 @@
       </div>
 
       <!-- 4. 当没有任何待决策事项时的完备态 -->
-      <div v-if="!urgentAlerts.length && !oppAlerts.length && !aiSummaryCard" class="card empty-card">
+      <div v-if="!urgentGroups.length && !oppGroups.length && !aiSummaryCard" class="card empty-card">
         <div class="all-clear-icon">🎉</div>
         <div class="all-clear-title">今日暂无紧急调价事项</div>
         <div class="all-clear-sub">当前酒店价格竞争力与房态保持平稳，继续保持关注。</div>
@@ -215,6 +238,7 @@ import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { getMonitorList } from '../services/hotels'
 import { getAlerts, updateAlertStatus, getAlertRules, updateAlertRule } from '../services/alerts'
+import { groupAlerts, groupTimeSummary, formatGroupTime, alertTypeBadge, type AlertGroup } from '../utils/alertGrouping'
 import { getAiAdviceOverview, getAiAdviceDetail } from '../services/aiAdvice'
 import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
 
@@ -224,6 +248,17 @@ const operatingId = ref('')
 const claimedHotels = ref<any[]>([])
 const currentHotelId = ref(globalHotelId.value || '')
 const showPicker = ref(false)
+// 展开中的聚合卡片 key
+const expandedGroup = ref('')
+
+function toggleGroup(key: string) {
+  expandedGroup.value = expandedGroup.value === key ? '' : key
+}
+
+// 聚合卡片专用时间摘要
+function groupTimeSummaryText(g: AlertGroup) {
+  return groupTimeSummary(g)
+}
 
 // 数据源：当前主酒店的预警与 AI 建议
 const hotelAlerts = ref<any[]>([])
@@ -238,27 +273,45 @@ const currentHotel = computed(() => {
   return claimedHotels.value.find((h) => String(h.hotelId) === currentHotelId.value) || claimedHotels.value[0] || null
 })
 
-// 1. 紧急应对类：对手降价、价格变动幅高等
-const urgentAlerts = computed(() => {
-  return hotelAlerts.value.filter(a => {
+// 1. 紧急应对类：对手降价、价格倒挂等（已按规则聚合，避免同一规则刷屏）
+const urgentGroups = computed<AlertGroup[]>(() => {
+  const list = hotelAlerts.value.filter(a => {
     return a.status === 'pending' && (
       a.basis?.metric === 'competitor_price_below_mine' ||
       a.severity === 'high' ||
       a.type === 'price_change'
     )
   })
+  return groupAlerts(list)
 })
 
-// 2. 收益机会类：竞对售罄、满房溢出机会等
-const oppAlerts = computed(() => {
-  return hotelAlerts.value.filter(a => {
+// 2. 收益机会类：竞对售罄、满房溢出机会等（已聚合）
+const oppGroups = computed<AlertGroup[]>(() => {
+  const list = hotelAlerts.value.filter(a => {
     return a.status === 'pending' && (
       a.basis?.metric === 'competitor_soldout_chance' ||
       a.type === 'competitor_opportunity' ||
       a.type === 'sold_out'
     )
   })
+  return groupAlerts(list)
 })
+
+// 保留原始条数统计（汇总栏展示“涉及预警条数”）
+const urgentAlerts = computed(() => hotelAlerts.value.filter(a =>
+  a.status === 'pending' && (
+    a.basis?.metric === 'competitor_price_below_mine' ||
+    a.severity === 'high' ||
+    a.type === 'price_change'
+  )
+))
+const oppAlerts = computed(() => hotelAlerts.value.filter(a =>
+  a.status === 'pending' && (
+    a.basis?.metric === 'competitor_soldout_chance' ||
+    a.type === 'competitor_opportunity' ||
+    a.type === 'sold_out'
+  )
+))
 
 // 3. AI 收益建议卡片
 const aiSummaryCard = computed(() => {
@@ -281,7 +334,26 @@ function getActionText(alert: any, fallback: string) {
   return alert.actionSuggestion || fallback
 }
 
-// 动作闭环：标记已处理或忽略
+// 动作闭环：批量流转整组告警（同规则多次触发一次性处理）
+async function handleGroup(group: AlertGroup, status: 'resolved' | 'ignored', note: string) {
+  const ids = group.ids
+  if (!ids.length) return
+  operatingId.value = group.latest._id
+  try {
+    await Promise.all(ids.map(id => updateAlertStatus(id, status, note)))
+    showToast(status === 'resolved' ? `已处理 ${ids.length} 条预警` : `已忽略 ${ids.length} 条预警`)
+    // 从当前待办中移除整组
+    const idSet = new Set(ids)
+    hotelAlerts.value = hotelAlerts.value.filter(a => !idSet.has(String(a._id)))
+    expandedGroup.value = ''
+  } catch (err: any) {
+    showToast(err.message || '操作失败')
+  } finally {
+    operatingId.value = ''
+  }
+}
+
+// 单条流转（保留兼容）
 async function handleAlert(alert: any, status: 'resolved' | 'ignored', note: string) {
   operatingId.value = alert._id
   try {
@@ -458,6 +530,7 @@ onMounted(async () => {
   border-radius: 4px;
 }
 .card-type-tag.red { background: #fff1f0; color: #cf1322; }
+.card-type-tag.orange { background: #fff7e6; color: #d46b08; }
 .card-type-tag.green { background: #f6ffed; color: #389e0d; }
 .card-type-tag.blue { background: #e6f7ff; color: #1890ff; }
 .card-time { font-size: 11px; color: var(--text-muted); }
@@ -495,6 +568,47 @@ onMounted(async () => {
   justify-content: flex-end;
   gap: 10px;
 }
+
+/* 聚合卡片：同规则多次触发的展开区 */
+.group-expand-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.03);
+  font-size: 12px;
+  cursor: pointer;
+}
+.expand-text { color: var(--text-muted, #8c8c8c); }
+.expand-caret { color: var(--accent-primary, #1989fa); font-weight: 600; }
+.group-detail-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-left: 3px solid rgba(25, 137, 250, 0.4);
+  border-radius: 0 6px 6px 0;
+  background: rgba(25, 137, 250, 0.04);
+  max-height: 220px;
+  overflow-y: auto;
+}
+.group-detail-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 4px 0;
+  border-bottom: 1px dashed rgba(0, 0, 0, 0.06);
+}
+.group-detail-row:last-child { border-bottom: none; }
+.gd-time {
+  flex-shrink: 0;
+  width: 62px;
+  color: var(--text-muted, #8c8c8c);
+  font-size: 11px;
+}
+.gd-text { flex: 1; min-width: 0; color: var(--text-strong, #262626); }
 
 /* AI 卡片样式 */
 .ai-body { margin-bottom: 10px; }

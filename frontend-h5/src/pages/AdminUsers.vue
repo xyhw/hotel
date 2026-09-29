@@ -130,6 +130,17 @@
           >{{ detailUser.isActive ? '停用' : '启用' }}</van-button>
         </div>
 
+        <div class="form-row" style="margin-top: 8px;">
+          <van-button 
+            type="danger" 
+            plain 
+            size="small" 
+            block
+            :loading="resettingPassword" 
+            @click="handleResetPassword"
+          >重置密码为 123456</van-button>
+        </div>
+
         <div class="section-title">积分操作</div>
         <div class="form-row">
           <select v-model="creditBucket" class="plain-select">
@@ -149,7 +160,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { showToast } from 'vant'
+import { showToast, showConfirmDialog } from 'vant'
 import { ensureAdmin } from '../services/auth'
 import {
   getUsers,
@@ -158,11 +169,13 @@ import {
   updateUserPlan,
   updateUserRole,
   setUserActive,
+  changeUserPassword,
 } from '../services/admin'
 
 const users = ref<any[]>([])
 const loading = ref(false)
 const saving = ref(false)
+const resettingPassword = ref(false)
 const q = ref('')
 const page = ref(1)
 const limit = ref(20)
@@ -355,6 +368,32 @@ async function handleGrantCredits() {
     showToast(e.message || '发积分失败')
   } finally {
     saving.value = false
+  }
+}
+
+async function handleResetPassword() {
+  if (!detailUser.value) return
+  const userName = detailUser.value.nickname || detailUser.value.username || '该用户'
+  try {
+    await showConfirmDialog({
+      title: '重置密码确认',
+      message: `确定要将用户「${userName}」的密码重置为 123456 吗？`,
+      confirmButtonText: '确定重置',
+      confirmButtonColor: '#ee0a24',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return // 用户点击取消
+  }
+
+  resettingPassword.value = true
+  try {
+    await changeUserPassword(detailUser.value.id, { newPassword: '123456' })
+    showToast('密码已成功重置为 123456')
+  } catch (e: any) {
+    showToast(e.message || '重置密码失败')
+  } finally {
+    resettingPassword.value = false
   }
 }
 

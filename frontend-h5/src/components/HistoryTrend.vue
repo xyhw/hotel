@@ -7,8 +7,8 @@
         <polyline :points="linePoints" class="line" />
         <circle v-for="(p, i) in pointCoords" :key="i" :cx="p.x" :cy="p.y" r="2.5" class="dot" />
         <text v-for="t in xLabels" :key="t.x" :x="t.x" :y="h + 14" class="x-label">{{ t.text }}</text>
-        <text :x="4" :y="gridLines[0].y - 3" class="y-label">{{ maxPriceText }}</text>
-        <text :x="4" :y="gridLines[gridLines.length - 1].y + 12" class="y-label">{{ minPriceText }}</text>
+        <text :x="4" :y="gridLines[gridLines.length - 1].y + 10" class="y-label">¥{{ maxPriceText }}</text>
+        <text :x="4" :y="gridLines[0].y - 2" class="y-label">¥{{ minPriceText }}</text>
       </svg>
       <div class="trend-summary">
         <span>区间最低 <b>¥{{ minPriceText }}</b></span>

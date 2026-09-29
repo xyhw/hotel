@@ -142,7 +142,7 @@
       <div v-if="aiSummaryCard" class="card-section">
         <div class="section-title-wrap">
           <span class="sec-dot blue"></span>
-          <span class="sec-title">AI收益研判 · 动态策略</span>
+          <span class="sec-title">AI收益研判 · 竞对动态解读</span>
         </div>
 
         <div class="action-card ai" @click="goAiDetail">
@@ -331,6 +331,12 @@ function formatTime(t: any) {
 }
 
 function getActionText(alert: any, fallback: string) {
+  // 兼容 M4 对比类 basis 文案「低于你」口径
+  if (alert?.basis?.metric === 'competitor_price_below_mine') {
+    const comp = alert.basis.competitorName || '竞对'
+    const room = alert.basis.roomName ? ` ${alert.basis.roomName}` : ''
+    return `${comp}${room}价格低于你，建议跟进下调价格或调整对应房型策略，防止客流流失`
+  }
   return alert.actionSuggestion || fallback
 }
 

@@ -106,6 +106,19 @@ export function startScheduler() {
   // 启动未来7天采集调度器
   startFuture7dScheduler();
 
+  // P0-3：告警生命周期归档任务（每天凌晨 03:30 自动归档超 7 天的 pending 告警）
+  cron.schedule('30 3 * * *', async () => {
+    try {
+      const { archiveExpiredAlerts } = await import('./alertService.mjs');
+      const count = await archiveExpiredAlerts({ days: 7 });
+      if (count > 0) {
+        console.log(`[scheduler] 🗄️ 自动归档超7天过期告警: ${count} 条`);
+      }
+    } catch (err) {
+      console.error('[scheduler] 告警归档任务失败:', err.message);
+    }
+  });
+
 }
 
 export async function runScheduledScrapeOnce() {

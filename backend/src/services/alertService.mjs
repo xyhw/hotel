@@ -365,7 +365,7 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
         ? `竞对「${sig.competitorName}」${sig.roomName} ¥${sig.compPrice}，低于你 ¥${sig.myPrice} 约 ${gapPctTxt}%`
         : `竞对「${sig.competitorName}」售罄率 ${sig.soldOutRate}%，你最低价低于它 ¥${gapYuan} —— 满房机会`;
 
-      const created = await Alert.create({
+      const { alert: created, isNew } = await recordOrAggregateAlert({
         userId,
         hotelId,
         hotelName,
@@ -376,7 +376,6 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
         title: `${hotelName} · ${rule.name}`,
         detail,
         severity: rule.severity || 'medium',
-        status: 'pending',
         basis: {
           metric: rule.metric,
           value: Number(value),
@@ -399,8 +398,8 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
         sentAt: new Date(),
       });
 
-      // 推送通道（微信）当前不可达，保持 skipped 兼容；智能体推送另立里程碑对接
-      if (rule.notifyMode !== 'silent') {
+      // 仅新告警触发推送通道（避免同一天重复推送打扰用户）
+      if (isNew && rule.notifyMode !== 'silent') {
         const alertId = created._id;
         Promise.resolve()
           .then(() => pushAlertNotification(user, rule, Number(value), latest, myLatest))
@@ -483,7 +482,7 @@ export async function checkAlerts(userId, hotelId, latest) {
     const title = `${latest.hotelName} · ${rule.name}`;
     const detail = `${metricLabel} 当前值 ${displayVal}，命中规则 ${rule.operator} ${thresholdText}${rule.operator === 'between' ? ` ~ ${thresholdMaxText}` : ''}`;
 
-    const created = await Alert.create({
+    const { alert: created, isNew } = await recordOrAggregateAlert({
       userId,
       hotelId,
       hotelName: latest.hotelName,
@@ -494,7 +493,6 @@ export async function checkAlerts(userId, hotelId, latest) {
       title,
       detail,
       severity: rule.severity || 'medium',
-      status: 'pending',
       basis: {
         metric: rule.metric,
         value: Number(value),
@@ -515,8 +513,8 @@ export async function checkAlerts(userId, hotelId, latest) {
       sentAt: new Date(),
     });
 
-    // 异步推送，不阻塞告警检测主流程；推送结果异步回写 Alert.pushStatus*
-    if (rule.notifyMode !== 'silent') {
+    // 仅新告警触发推送通道（避免同一天重复推送打扰用户）
+    if (isNew && rule.notifyMode !== 'silent') {
       const alertId = created._id;
       Promise.resolve()
         .then(() => pushAlertNotification(user, rule, Number(value), latest, prev))
@@ -539,3 +537,107 @@ export async function checkAlerts(userId, hotelId, latest) {
     console.log(`[alert] 🔔 ${title}`);
   }
 }
+
+/**
+ * 记录新告警或累加聚合当天已存在的同规则告警（P0 治理核心）
+ * 同一用户 + 酒店 + 规则在同一自然日（today）若已存在 pending 告警，
+ * 则不再创建新行，而是累加 occurrenceCount 并更新最新状态（最新文案/最新数据/最近触发时间）。
+ */
+export async function recordOrAggregateAlert(payload) {
+  const {
+    userId,
+    hotelId,
+    ruleId,
+    type,
+    hotelName = '',
+    ruleName = '',
+    title,
+    detail,
+    severity = 'medium',
+    basis = null,
+    actionSuggestion = '',
+    actionUrl = '',
+    scrapeRecordId = null,
+    sentAt = new Date(),
+  } = payload;
+
+  const startOfDay = dayjs(sentAt).startOf('day').toDate();
+  const endOfDay = dayjs(sentAt).endOf('day').toDate();
+
+  // 查找当天同 rule 的 pending 告警
+  const existing = await Alert.findOne({
+    userId,
+    hotelId,
+    ruleId: ruleId || null,
+    status: 'pending',
+    sentAt: { $gte: startOfDay, $lte: endOfDay },
+  });
+
+  if (existing) {
+    // 累加次数，刷新最新明细与时间
+    const updated = await Alert.findByIdAndUpdate(
+      existing._id,
+      {
+        $inc: { occurrenceCount: 1 },
+        $set: {
+          detail,
+          title,
+          basis,
+          actionSuggestion,
+          actionUrl,
+          scrapeRecordId,
+          lastSeenAt: sentAt,
+        },
+      },
+      { new: true }
+    );
+    return { alert: updated, isNew: false };
+  }
+
+  // 首次触发：新建告警行
+  const created = await Alert.create({
+    userId,
+    hotelId,
+    hotelName,
+    type,
+    ruleId: ruleId || null,
+    scrapeRecordId,
+    ruleName,
+    title,
+    detail,
+    severity,
+    status: 'pending',
+    basis,
+    actionSuggestion,
+    actionUrl,
+    occurrenceCount: 1,
+    firstSeenAt: sentAt,
+    lastSeenAt: sentAt,
+    sentAt,
+  });
+
+  return { alert: created, isNew: true };
+}
+
+/**
+ * 告警生命周期归档任务（P0-3 止血治理）
+ * 将超过指定天数（默认 7 天）仍为 pending 的老告警自动流转为 expired 状态。
+ * 防止历史告警无限制膨胀、永久占用用户的待办视线。
+ */
+export async function archiveExpiredAlerts(options = {}) {
+  const { days = 7, userId = null } = options;
+  const cutoff = dayjs().subtract(Number(days), 'day').toDate();
+
+  const query = {
+    status: { $in: ['pending', 'processing'] },
+    sentAt: { $lt: cutoff },
+  };
+  if (userId) query.userId = userId;
+
+  const res = await Alert.updateMany(query, {
+    $set: { status: 'expired' },
+  });
+
+  return res.modifiedCount || 0;
+}
+

@@ -13,7 +13,11 @@ const alertSchema = new mongoose.Schema({
   title:     { type: String, required: true },
   detail:    { type: String, default: '' },
   severity:  { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
-  status:    { type: String, enum: ['pending', 'processing', 'resolved', 'ignored'], default: 'pending', index: true },
+  status:    { type: String, enum: ['pending', 'processing', 'resolved', 'ignored', 'expired'], default: 'pending', index: true },
+  // 同日同规则去重聚合（P0 治理）：同 userId+hotelId+ruleId+自然日只保留一条
+  occurrenceCount: { type: Number, default: 1 },
+  firstSeenAt: { type: Date, default: null },
+  lastSeenAt:  { type: Date, default: null },
   basis:     { type: mongoose.Schema.Types.Mixed, default: null },
   actionSuggestion: { type: String, default: '' },
   actionUrl: { type: String, default: '' },
@@ -35,5 +39,8 @@ const alertSchema = new mongoose.Schema({
 
 alertSchema.index({ userId: 1, sentAt: -1 });
 alertSchema.index({ userId: 1, hotelId: 1, ruleId: 1, sentAt: -1 });
+// P0 治理：同日去重查重 + 过期归档定时扫描
+alertSchema.index({ userId: 1, hotelId: 1, ruleId: 1, status: 1 });
+alertSchema.index({ status: 1, sentAt: 1 });
 
 export default mongoose.model('Alert', alertSchema);

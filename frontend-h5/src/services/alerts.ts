@@ -1,6 +1,6 @@
 import http from './http'
 
-export type AlertStatus = 'pending' | 'processing' | 'resolved' | 'ignored'
+export type AlertStatus = 'pending' | 'processing' | 'resolved' | 'ignored' | 'expired'
 
 export async function getAlerts(params?: {
   hotelId?: string

@@ -28,6 +28,7 @@
               <el-option label="处理中" value="processing" />
               <el-option label="已备注" value="resolved" />
               <el-option label="已忽略" value="ignored" />
+              <el-option label="已过期归档" value="expired" />
             </el-select>
             <el-select v-model="filterFavorite" placeholder="收藏" clearable style="width:120px" @change="loadAlerts">
               <el-option label="已收藏" :value="true" />
@@ -330,10 +331,10 @@ function formatTime(v) {
   return new Date(v).toLocaleString('zh-CN')
 }
 function statusText(v) {
-  return ({ pending: '待处理', processing: '处理中', resolved: '已备注', ignored: '已忽略' }[v] || v || '-')
+  return ({ pending: '待处理', processing: '处理中', resolved: '已备注', ignored: '已忽略', expired: '已过期归档' }[v] || v || '-')
 }
 function statusTagMap(v) {
-  return ({ pending: 'warning', processing: 'primary', resolved: 'success', ignored: 'info' }[v] || 'info')
+  return ({ pending: 'warning', processing: 'primary', resolved: 'success', ignored: 'info', expired: 'info' }[v] || 'info')
 }
 function metricLabel(v) {
   return metricOptions.find(x => x.value === v)?.label || v || '-'

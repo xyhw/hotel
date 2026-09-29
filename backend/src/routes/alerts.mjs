@@ -51,18 +51,18 @@ async function enrichAlertFacts(userId, alerts = []) {
 
   await Promise.all(list.map(async (alert) => {
     const basis = alert?.basis && typeof alert.basis === 'object' ? { ...alert.basis } : null;
-    if (!basis || !alert?.scrapeRecordId) return;
-    if (basis.metric !== 'price_change_pct') return;
+    if (!basis || !alert?.scrapeRecordId) return alert;
+    if (basis.metric !== 'price_change_pct') return alert;
     if (basis.currentValue && basis.previousValue && basis.roomName) {
       alert.basis = basis;
-      return;
+      return alert;
     }
 
     const current = await ScrapeRecord.findOne(
       { _id: alert.scrapeRecordId, userId },
       { minPrice: 1, rooms: 1, date: 1 }
     ).lean();
-    if (!current) return;
+    if (!current) return alert;
 
     const prevDate = current.date ? dayjs(current.date).subtract(1, 'day').format('YYYY-MM-DD') : '';
     let prev = null;
@@ -77,6 +77,7 @@ async function enrichAlertFacts(userId, alerts = []) {
     basis.previousValue = basis.previousValue ?? Number(prev?.minPrice || 0);
     basis.roomName = basis.roomName || pickLowestRoomName(current) || pickLowestRoomName(prev);
     alert.basis = basis;
+    return alert;
   }));
 
   return list;
@@ -161,7 +162,7 @@ router.patch('/read', authenticate, async (req, res, next) => {
 router.patch('/:id/status', authenticate, async (req, res, next) => {
   try {
     const { status, note = '' } = req.body || {};
-    const allowed = ['pending', 'processing', 'resolved', 'ignored'];
+    const allowed = ['pending', 'processing', 'resolved', 'ignored', 'expired'];
     if (!allowed.includes(status)) {
       return res.status(400).json({ error: 'invalid_status' });
     }

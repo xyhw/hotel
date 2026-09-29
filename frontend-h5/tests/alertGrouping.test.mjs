@@ -9,7 +9,11 @@ const src = readFileSync(new URL('../src/utils/alertGrouping.ts', import.meta.ur
 test('groupAlerts groups same rule+type+day into one entry', () => {
   assert.ok(src.includes('export function groupAlerts'), '应导出 groupAlerts')
   assert.ok(src.includes('ruleId') && src.includes('ruleName'), '分组键应基于 ruleId/ruleName')
-  assert.ok(src.includes('count: sorted.length'), '分组应统计累计触发次数')
+  // P0-2 后端聚合后，count 必须融合 occurrenceCount（而不是只数行数）
+  assert.ok(src.includes('occurrenceCount'), '分组应融合 occurrenceCount（P0-2 同日去重聚合输出）')
+  assert.ok(!src.includes('count: sorted.length'), 'count 不应用行数（否则同日聚合后丢失累计次数）')
+  // P0-A 修复验证：分组键须包含竞对维度，避免不同竞对的同规则告警被合并成一张卡
+  assert.ok(src.includes('competitorHotelId'), '分组键应含竞对维度（basis.competitorHotelId），避免张冠李戴')
 })
 
 test('formatGroupTime unifies relative and absolute time styles', () => {

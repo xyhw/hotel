@@ -237,7 +237,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { getMonitorList } from '../services/hotels'
-import { getAlerts, updateAlertStatus, getAlertRules, updateAlertRule } from '../services/alerts'
+import { getAlerts, updateAlertStatus, getAlertRules, updateAlertRule, markRead } from '../services/alerts'
 import { groupAlerts, groupTimeSummary, formatGroupTime, alertTypeBadge, type AlertGroup } from '../utils/alertGrouping'
 import { getAiAdviceOverview, getAiAdviceDetail } from '../services/aiAdvice'
 import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
@@ -422,6 +422,10 @@ async function loadDecisionData(hotelId: string) {
     ])
     hotelAlerts.value = alertRes.alerts || []
     aiDetail.value = aiRes
+    // P0-C：看过即已读 —— 把本店 pending 告警静默标为已读，让首页/我的「未读」数字可归零
+    if (hotelAlerts.value.length) {
+      markRead(hotelAlerts.value.map((a: any) => String(a._id))).catch(() => {})
+    }
   } catch {
     hotelAlerts.value = []
     aiDetail.value = null

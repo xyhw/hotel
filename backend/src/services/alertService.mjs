@@ -540,8 +540,10 @@ export async function checkAlerts(userId, hotelId, latest) {
 
 /**
  * 记录新告警或累加聚合当天已存在的同规则告警（P0 治理核心）
- * 同一用户 + 酒店 + 规则在同一自然日（today）若已存在 pending 告警，
- * 则不再创建新行，而是累加 occurrenceCount 并更新最新状态（最新文案/最新数据/最近触发时间）。
+ * 去重维度：同一用户 + 酒店 + 规则 + （竞对告警时）竞对酒店，在同一自然日（today）
+ * 若已存在 pending 告警，则不再创建新行，而是累加 occurrenceCount 并更新最新状态。
+ * 竞对告警必须把 basis.competitorHotelId 纳入去重键：否则竞对 B 的降价
+ * 会覆盖竞对 A 当天已存在的告警明细（张冠李戴），且误判 isNew=false 跳过推送。
  */
 export async function recordOrAggregateAlert(payload) {
   const {
@@ -564,14 +566,22 @@ export async function recordOrAggregateAlert(payload) {
   const startOfDay = dayjs(sentAt).startOf('day').toDate();
   const endOfDay = dayjs(sentAt).endOf('day').toDate();
 
-  // 查找当天同 rule 的 pending 告警
-  const existing = await Alert.findOne({
+  // 查找当天同 rule 的 pending 告警（竞对告警按竞对酒店细分去重）
+  const competitorHotelId = basis?.competitorHotelId || null;
+  const matchExisting = {
     userId,
     hotelId,
     ruleId: ruleId || null,
     status: 'pending',
     sentAt: { $gte: startOfDay, $lte: endOfDay },
-  });
+  };
+  if (competitorHotelId) {
+    matchExisting['basis.competitorHotelId'] = competitorHotelId;
+  } else {
+    // 非竞对告警：排除竞对告警行，防止误匹配到同规则的竞对记录
+    matchExisting['basis.competitorHotelId'] = null;
+  }
+  const existing = await Alert.findOne(matchExisting);
 
   if (existing) {
     // 累加次数，刷新最新明细与时间

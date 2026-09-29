@@ -15,6 +15,10 @@ export interface AlertLike {
   sentAt?: string
   actionSuggestion?: string
   basis?: Record<string, unknown>
+  /** P0-2 后端同日聚合：同一天反复触发累加在此字段，不再新增行 */
+  occurrenceCount?: number
+  firstSeenAt?: string
+  lastSeenAt?: string
   [key: string]: any
 }
 
@@ -65,25 +69,33 @@ export function groupAlerts(alerts: AlertLike[], opts: { sameDayOnly?: boolean }
     const typeKey = String(a.type || '')
     // 按自然日分组时,同一天同一规则的多次触发归为一组
     const dayKey = sameDayOnly ? String(a.sentAt || '').slice(0, 10) : ''
-    const key = `${ruleKey}::${typeKey}::${dayKey}`
+    // 分组键：规则 + 类型 + 竞对维度（不同竞对的价格倒挂各自一张卡，不可张冠李戴）
+    const competitorKey = String(a.basis?.competitorHotelId || '')
+    const key = `${ruleKey}::${typeKey}::${competitorKey}::${dayKey}`
     if (!map.has(key)) map.set(key, [])
     map.get(key)!.push(a)
   }
 
   const groups: AlertGroup[] = []
   for (const [key, list] of map.entries()) {
-    // 时间倒序,最新在前
+    // 时间倒序，最新在前
     const sorted = [...list].sort((x, y) => toTs(y.sentAt) - toTs(x.sentAt))
     const latest = sorted[0]
+    // P0-B：count 融合后端 occurrenceCount —— 同一条记录本身就代表当天累计触发 N 次
+    const occSum = sorted.reduce(
+      (acc, x) => acc + Math.max(1, Number(x?.occurrenceCount) || 1),
+      0
+    )
     groups.push({
       key,
       ruleName: String(latest.ruleName || latest.title || '预警'),
       type: String(latest.type || ''),
       latest,
       alerts: sorted,
-      count: sorted.length,
-      firstSeenAt: sorted[sorted.length - 1]?.sentAt || '',
-      lastSeenAt: latest?.sentAt || '',
+      count: occSum,
+      // firstSeenAt 优先取后端记录的首见时间（P0-2 引入），退化到最早一条 sentAt
+      firstSeenAt: String(latest.firstSeenAt || sorted[sorted.length - 1]?.sentAt || ''),
+      lastSeenAt: latest?.lastSeenAt || latest?.sentAt || '',
       ids: sorted.map((x) => String(x._id)),
     })
   }

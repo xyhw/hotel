@@ -38,6 +38,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/admin', name: 'AdminDashboard', component: AdminDashboard, meta: { requiresAdmin: true, title: 'H5 管理后台' } },
   { path: '/orders', name: 'Orders', component: () => import('../pages/Orders.vue') },
   { path: '/settings', name: 'Settings', component: () => import('../pages/Settings.vue') },
+  { path: '/robot-notice', name: 'RobotNotice', component: () => import('../pages/RobotNotice.vue') },
   ...getAdminRouteRecords(),
   { path: '/:pathMatch(.*)*', redirect: '/' }
 ]

@@ -41,30 +41,38 @@ export async function pushAlertNotification(user, rule, value, latest, prev, dep
 // aibot 通道依赖注入(守护进程外生产默认实现;测试注入桩)
 function defaultPushDeps() {
   return {
-    findActiveBindingByHotel: async (hotelId) => {
+    // 找该用户某酒店的群绑定(userId+hotelId 双键,防多用户同店互串),
+    // 并解析出该绑定使用的集团机器人
+    findActiveBindingByHotel: async (userId, hotelId) => {
       const AibotBinding = (await import('../models/AibotBinding.mjs')).default;
-      const b = await AibotBinding.findOne({ hotelId, status: { $in: ['active', 'pending'] } }).lean();
+      const AibotBot = (await import('../models/AibotBot.mjs')).default;
+      // lean 对象没有 select:false 字段——webhookKey 需显式 select
+      const b = await AibotBinding.findOne({ userId, hotelId, status: { $in: ['active', 'pending'] } })
+        .select('+webhookKey').lean();
       if (!b) return null;
-      // lean 对象没有 select:false 字段——需显式 select 才有 webhookKey;
-      // 一律显式查,避免双查询。
-      const full = await AibotBinding.findOne({ hotelId, status: { $in: ['active', 'pending'] } })
-        .select('+webhookKey +botSecret +botId').lean();
-      return full;
+      const bot = b.botRef
+        ? await AibotBot.findOne({ _id: b.botRef }).select('+botSecret').lean()
+        : null;
+      return { ...b, bot };
     },
-    sendAibotAlertCard: async (binding, payload) => {
+    sendAibotAlertCard: async (bindingCtx, payload) => {
       const { sendAibotAlertCard } = await import('./aibot/outbound.mjs');
-      return sendAibotAlertCard(binding, payload);
+      return sendAibotAlertCard(bindingCtx, payload);
     },
     sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
   };
 }
 
-// 智能机器人分支:告警卡片走 aibot 腿(已激活时),@ 提醒走同群 webhook 腿。
+// 智能机器人分支:告警卡片走 aibot 腿(已激活群),@ 提醒走同群 webhook 腿。
 // 双腿独立成败:aibot 失败但 webhook 成功 → partial 成功(触达目标达成);
-// 绑定不存在 → skipped;绑定 pending → webhook 兜底单发。
+// 两条腿都不可用时回落到用户级 webhook;完全没有可用通道才 skipped。
 async function pushViaAibot(user, rule, value, latest, prev, deps) {
-  const binding = await deps.findActiveBindingByHotel(latest?.hotelId);
-  if (!binding) return { success: false, skipped: 'no_aibot_binding' };
+  const binding = await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
+  if (!binding) {
+    // 该酒店没有群绑定:回落用户级 webhook(若配置),避免漏通知
+    if (user?.wecomBotKey) return pushViaWecomBot(user, rule, value, latest, prev);
+    return { success: false, skipped: 'no_aibot_binding' };
+  }
 
   const type = resolveAlertType(rule.metric);
   const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
@@ -76,21 +84,30 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     actionUrl: `/hotel/${latest?.hotelId || ''}`,
   });
   const errors = [];
+  const bot = binding.bot || null;
+  const pushCtx = {
+    status: binding.status,
+    chatid: binding.chatid,
+    botId: bot?.botId || '',
+    webhookKey: binding.webhookKey,
+  };
 
-  // 腿1:aibot 告警卡片(仅已激活群)
+  // 腿1:aibot 告警卡片(仅已激活群 + 机器人可用)
   let aibotOk = false;
-  if (binding.status === 'active' && binding.chatid) {
-    const r = await deps.sendAibotAlertCard(binding, { content, type, severity, ruleName: rule?.name, latest });
+  if (pushCtx.status === 'active' && pushCtx.chatid && bot) {
+    const r = await deps.sendAibotAlertCard(pushCtx, { content, type, severity, ruleName: rule?.name, latest });
     aibotOk = r?.ok === true;
     if (!aibotOk) errors.push(`aibot: ${r?.error || '发送失败'}`);
+  } else if (!bot) {
+    errors.push('aibot: 机器人不可用(未配置或已删除)');
   } else {
     errors.push('aibot: 群未激活(pending)');
   }
 
   // 腿2:同群 webhook @ 提醒(绑定了 key 时)
   let wecomOk = false;
-  if (binding.webhookKey) {
-    const r = await deps.sendWecomBotText(binding.webhookKey, {
+  if (pushCtx.webhookKey) {
+    const r = await deps.sendWecomBotText(pushCtx.webhookKey, {
       content: `🔔 ${content.split('\n')[0]}\n${content.split('\n').slice(1).join('\n')}`,
       mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
     });
@@ -99,9 +116,12 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
   }
 
   if (aibotOk || wecomOk) {
-    const partial = !(aibotOk && (wecomOk || !binding.webhookKey));
+    const partial = !(aibotOk && (wecomOk || !pushCtx.webhookKey));
     return { success: true, partial: partial || undefined, error: errors.length ? errors.join('; ') : undefined };
   }
+
+  // 双腿全失败:兜底用户级 webhook,再不济才算失败
+  if (user?.wecomBotKey) return pushViaWecomBot(user, rule, value, latest, prev);
   return { success: false, error: errors.join('; ') || 'aibot 通道发送失败' };
 }
 

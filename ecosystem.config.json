@@ -50,6 +50,25 @@
       "out_file": "/home/bttme/.pm2/logs/hotelradar-admin-out.log",
       "merge_logs": true,
       "log_date_format": "YYYY-MM-DD HH:mm:ss"
+    },
+    {
+      "name": "hotelradar-aibot",
+      "script": "src/aibot/start.mjs",
+      "cwd": "/home/bttme/hotelradar-v1.01/backend",
+      "interpreter": "node",
+      "watch": false,
+      "instances": 1,
+      "exec_mode": "fork",
+      "autorestart": true,
+      "max_restarts": 10,
+      "restart_delay": 3000,
+      "error_file": "/home/bttme/.pm2/logs/hotelradar-aibot-error.log",
+      "out_file": "/home/bttme/.pm2/logs/hotelradar-aibot-out.log",
+      "merge_logs": true,
+      "log_date_format": "YYYY-MM-DD HH:mm:ss",
+      "env": {
+        "NODE_ENV": "production"
+      }
     }
   ]
 }

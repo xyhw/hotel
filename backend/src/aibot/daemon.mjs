@@ -1,28 +1,34 @@
 // src/aibot/daemon.mjs
 // 智能机器人守护进程:常驻连接池 + 群消息命令路由 + 告警出站接线。
-// 生命周期:start() 读全部绑定建连接 → 池事件 → handleAibotCommand → WSClient 回复。
+// 生命周期:start() 按 AibotBot(集团级凭证)建连接 → 池事件 → handleAibotCommand → WSClient 回复。
+// 连接归属:同一机器人只允许一条长连接,连接只在本进程建立;backend 写库后由周期同步感知。
 // 部署形态:PM2 第四应用(hotelradar-aibot),与 backend 同库不同进程。
 
 import mongoose from 'mongoose';
 import { handleAibotCommand, HANDLER_NO_REPLY } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
 
+// 机器人连接同步周期:创建/删除机器人后最迟一个周期生效(口令 15 分钟 TTL,延迟无感)
+export const BOT_SYNC_INTERVAL_MS = 15 * 1000;
+
 // 数据库依赖实现(注入 commandRouter 的 deps 契约)。
 // 动态 import 惰性解析:daemon 可独立于 backend 主进程启动(单独进程注册模型)。
 async function loadModels() {
   const Alert = mongoose.models.Alert || (await import('../models/Alert.mjs')).default;
   const ScrapeRecord = mongoose.models.ScrapeRecord || (await import('../models/ScrapeRecord.mjs')).default;
+  const MonitorList = mongoose.models.MonitorList || (await import('../models/MonitorList.mjs')).default;
+  const AibotBot = mongoose.models.AibotBot || (await import('../models/AibotBot.mjs')).default;
   const AibotBinding = mongoose.models.AibotBinding || (await import('../models/AibotBinding.mjs')).default;
-  return { Alert, ScrapeRecord, AibotBinding };
+  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding };
 }
 
 async function buildDbDeps() {
-  const { Alert, ScrapeRecord, AibotBinding } = await loadModels();
-  return buildDbDepsFromModels({ Alert, ScrapeRecord, AibotBinding });
+  const models = await loadModels();
+  return buildDbDepsFromModels(models);
 }
 
-// 由模型三元组构建 commandRouter 依赖契约(生产与测试共用同一实现,测试注入已连接模型)
-function buildDbDepsFromModels({ Alert, ScrapeRecord, AibotBinding }) {
+// 由模型集合构建 commandRouter 依赖契约(生产与测试共用同一实现,测试注入已连接模型)
+function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding }) {
   return {
     // 按口令找 pending 绑定:口令哈希是查询键
     findPendingByCode: async (code) => {
@@ -42,6 +48,11 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, AibotBinding }) {
         { _id: binding._id },
         { $set: { chatid: '', status: 'pending', bindingCodeHash: '', bindingCodeExpireAt: null } },
       );
+    },
+    // 机器人归属:帧来自哪台机器人 → 它属于哪个账号(口令防冒用校验)
+    getBotOwnerUserId: async (botId) => {
+      const bot = await AibotBot.findOne({ botId, status: 'active' }).select('userId').lean();
+      return bot?.userId ? String(bot.userId) : null;
     },
     // 今日价格:主形态最新一条
     getTodayPrice: async (hotelId) => {
@@ -64,6 +75,21 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, AibotBinding }) {
     },
     getRecentAlerts: async (hotelId, limit) => Alert.find({ hotelId })
       .sort({ sentAt: -1 }).limit(limit).lean(),
+    // 「我的酒店」指令:该账号监控中的全部酒店 + 最新价
+    listUserHotels: async (userId) => {
+      const { isMainFormRecord } = await import('../services/compareService.mjs');
+      const hotels = await MonitorList.find({ userId, isActive: true }).sort({ addedAt: 1 }).lean();
+      const rows = [];
+      for (const h of hotels) {
+        const rec = await ScrapeRecord.findOne({ hotelId: h.hotelId }).sort({ scrapedAt: -1 }).lean();
+        rows.push({
+          hotelId: h.hotelId,
+          hotelName: h.name || h.hotelId,
+          minPrice: rec && isMainFormRecord(rec) ? rec.minPrice : null,
+        });
+      }
+      return rows;
+    },
     isBindingCodeValid,
   };
 }
@@ -71,6 +97,7 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, AibotBinding }) {
 export function createDaemon({ pool, models } = {}) {
   let started = false;
   let unhook = null;
+  let syncTimer = null;
 
   // deps 惰性解析:daemon 独立进程启动时 mongoose.models.* 尚未注册,
   // 首次用到时动态 import 模型并构建 deps;解析后缓存复用。
@@ -84,24 +111,59 @@ export function createDaemon({ pool, models } = {}) {
     return depsPromise;
   }
 
-  async function syncBindings() {
-    const AibotBinding = mongoose.models.AibotBinding || (await import('../models/AibotBinding.mjs')).default;
-    const bindings = await AibotBinding.find({ status: 'active' }).select('+botSecret');
-    for (const b of bindings) {
-      await pool.ensure({ botId: b.botId, secret: b.botSecret });
+  // 连接同步:按 Bot 表(active)建连;逐条容错,单台失败不断整轮。
+  async function syncBots() {
+    const { AibotBot } = await loadModels();
+    let bots = [];
+    try {
+      bots = await AibotBot.find({ status: 'active' }).select('+botSecret');
+    } catch (err) {
+      console.error('[aibot] 同步机器人列表失败:', err.message);
+      return { connected: 0, error: err.message };
     }
-    // 清理:active 绑定已不存在的连接(绑定被删/失效)
-    for (const botId of new Set([...pool.clients.keys()])) {
-      if (!bindings.some((b) => b.botId === botId)) {
-        await pool.remove(botId);
+    for (const bot of bots) {
+      try {
+        const r = await pool.ensure({ botId: bot.botId, secret: bot.botSecret });
+        if (!r.reused) {
+          // 新建连接(或 secret 变更重建):记录连接时间并清空旧错误
+          await AibotBot.updateOne(
+            { _id: bot._id },
+            { $set: { lastConnectedAt: new Date(), lastError: '' } },
+          );
+        }
+      } catch (err) {
+        await AibotBot.updateOne(
+          { _id: bot._id },
+          { $set: { lastError: `连接失败: ${err.message}` } },
+        ).catch(() => {});
+        console.error('[aibot] 机器人连接失败:', bot.botId, err.message);
       }
     }
+    // 清理:已失效/被删机器人的连接
+    const activeIds = new Set(bots.map((b) => b.botId));
+    for (const botId of [...pool.clients.keys()]) {
+      if (!activeIds.has(botId)) await pool.remove(botId);
+    }
+    return { connected: activeIds.size };
   }
 
   // 帧处理:群消息 → 路由 → 回复
   async function onFrame(frameInfo) {
     const client = pool.get(frameInfo.botId);
     if (!client) return;
+
+    // 连接断开事件:记排障信息,不进命令路由
+    if (frameInfo.event === 'disconnected_event') {
+      try {
+        const { AibotBot } = await loadModels();
+        await AibotBot.updateOne(
+          { botId: frameInfo.botId },
+          { $set: { lastError: '连接断开(被新连接踢掉或凭证失效),等待下轮同步' } },
+        );
+      } catch { /* 统计失败不影响主流程 */ }
+      return;
+    }
+
     const deps = await getDeps();
     const out = await handleAibotCommand(frameInfo, deps);
     if (out === HANDLER_NO_REPLY) return;
@@ -115,7 +177,7 @@ export function createDaemon({ pool, models } = {}) {
     }
     // 活跃度维护(尽力而为)
     try {
-      const AibotBinding = mongoose.models.AibotBinding || (await import('../models/AibotBinding.mjs')).default;
+      const { AibotBinding } = await loadModels();
       const chatid = frame?.body?.chatid;
       if (chatid) await AibotBinding.updateOne({ chatid, status: 'active' }, { $set: { lastMsgAt: new Date() } });
     } catch { /* 统计失败不影响主流程 */ }
@@ -126,15 +188,19 @@ export function createDaemon({ pool, models } = {}) {
       if (started) return;
       started = true;
       unhook = pool.onMessage(onFrame);
-      await syncBindings();
-      console.log('[aibot] 守护进程已启动');
+      await syncBots();
+      syncTimer = setInterval(() => {
+        syncBots().catch(() => {});
+      }, BOT_SYNC_INTERVAL_MS);
+      console.log('[aibot] 守护进程已启动(机器人同步周期 15s)');
     },
     async stop() {
       started = false;
+      if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
       unhook?.();
       await pool.stop();
     },
-    syncBindings, // 暴露给绑定管理路由:创建/激活/删除绑定时调用
+    syncBots, // 创建/删除机器人后可手动触发(跨进程场景主要靠周期同步)
     onFrame, // 测试直接注入帧
   };
 }

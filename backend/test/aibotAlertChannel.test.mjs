@@ -15,7 +15,6 @@ function stubWecomFetch() {
 }
 
 let aibotPushes = [];
-let aibotDeps = null;
 async function stubAibotPush(payload) {
   aibotPushes.push(payload);
   return { ok: true };
@@ -28,6 +27,20 @@ const LATEST = {
   minPrice: 434,
   rooms: [{ name: '大床房', minPrice: 434 }],
 };
+const USER_ID = 'u-1';
+
+// 绑定视图:机器人凭证在 bot 上,绑定只带 botRef
+function makeBinding(over = {}) {
+  return {
+    userId: USER_ID,
+    hotelId: 'WYN123',
+    chatid: 'CHAT-1',
+    status: 'active',
+    webhookKey: '',
+    bot: { botId: 'bot-x', status: 'active' },
+    ...over,
+  };
+}
 
 describe('pushAlertNotification aibot 通道分流', () => {
   beforeEach(() => {
@@ -40,17 +53,14 @@ describe('pushAlertNotification aibot 通道分流', () => {
 
   it('pushChannel=aibot 且绑定激活:发 aibot 卡片 + webhook @ 腿双发', async () => {
     const user = {
+      _id: USER_ID,
       pushChannel: 'aibot',
       wecomMentionMobile: '13800001111',
     };
-    const binding = {
-      hotelId: 'WYN123',
-      chatid: 'CHAT-1',
-      status: 'active',
-      webhookKey: '693a91f6-1111-2222-3333-444455556666',
-    };
+    const binding = makeBinding({ webhookKey: '693a91f6-1111-2222-3333-444455556666' });
     const deps = {
-      findActiveBindingByHotel: async (hotelId) => {
+      findActiveBindingByHotel: async (userId, hotelId) => {
+        assert.equal(String(userId), USER_ID, '必须按 userId 限定,防多用户同店互串');
         assert.equal(hotelId, 'WYN123');
         return binding;
       },
@@ -59,9 +69,10 @@ describe('pushAlertNotification aibot 通道分流', () => {
     };
     const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, { minPrice: 388 }, deps);
     assert.equal(res.success, true);
-    // aibot 腿:1 条告警卡片
+    // aibot 腿:1 条告警卡片(推送上下文带 botId/chatid)
     assert.equal(aibotPushes.length, 1);
     assert.equal(aibotPushes[0].binding.chatid, 'CHAT-1');
+    assert.equal(aibotPushes[0].binding.botId, 'bot-x');
     assert.match(aibotPushes[0].payload.content, /汉庭·郑州测试店/);
     // webhook 腿:1 条 @ 提醒
     assert.equal(wecomCalls.length, 1);
@@ -69,13 +80,8 @@ describe('pushAlertNotification aibot 通道分流', () => {
   });
 
   it('pushChannel=aibot 但绑定 pending(群未激活):走 webhook 兜底单发', async () => {
-    const user = { pushChannel: 'aibot' };
-    const binding = {
-      hotelId: 'WYN123',
-      chatid: '',
-      status: 'pending',
-      webhookKey: '693a91f6-1111-2222-3333-444455556666',
-    };
+    const user = { _id: USER_ID, pushChannel: 'aibot' };
+    const binding = makeBinding({ chatid: '', status: 'pending', webhookKey: '693a91f6-1111-2222-3333-444455556666' });
     const deps = {
       findActiveBindingByHotel: async () => binding,
       sendAibotAlertCard: async () => { throw new Error('should not be called'); },
@@ -87,8 +93,8 @@ describe('pushAlertNotification aibot 通道分流', () => {
     assert.equal(wecomCalls.length, 1, 'webhook 兜底必须发出');
   });
 
-  it('pushChannel=aibot 无任何绑定:skipped no_aibot_binding', async () => {
-    const user = { pushChannel: 'aibot' };
+  it('pushChannel=aibot 无任何绑定且无用户 webhook:skipped no_aibot_binding', async () => {
+    const user = { _id: USER_ID, pushChannel: 'aibot' };
     const deps = {
       findActiveBindingByHotel: async () => null,
     };
@@ -99,12 +105,20 @@ describe('pushAlertNotification aibot 通道分流', () => {
     assert.equal(aibotPushes.length, 0);
   });
 
-  it('pushChannel=aibot aibot 腿失败但 webhook 腿成功:结果为部分成功(partial)', async () => {
-    const user = { pushChannel: 'aibot', wecomMentionMobile: '13800001111' };
-    const binding = {
-      hotelId: 'WYN123', chatid: 'CHAT-1', status: 'active',
-      webhookKey: '693a91f6-1111-2222-3333-444455556666',
+  it('pushChannel=aibot 无群绑定但配了用户级 webhook:回落用户级推送', async () => {
+    const user = { _id: USER_ID, pushChannel: 'aibot', wecomBotKey: '693a91f6-aaaa-bbbb-cccc-444455556666' };
+    const deps = {
+      findActiveBindingByHotel: async () => null,
+      sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
     };
+    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, { minPrice: 388 }, deps);
+    assert.equal(res.success, true, '无群绑定时不得漏通知,回落用户级 webhook');
+    assert.equal(wecomCalls.length, 1);
+  });
+
+  it('aibot 腿失败但 webhook 腿成功:结果为部分成功(partial)', async () => {
+    const user = { _id: USER_ID, pushChannel: 'aibot', wecomMentionMobile: '13800001111' };
+    const binding = makeBinding({ webhookKey: '693a91f6-1111-2222-3333-444455556666' });
     const deps = {
       findActiveBindingByHotel: async () => binding,
       sendAibotAlertCard: async () => ({ ok: false, error: 'ws disconnected' }),
@@ -116,9 +130,9 @@ describe('pushAlertNotification aibot 通道分流', () => {
     assert.match(res.error, /aibot/);
   });
 
-  it('pushChannel=aibot 绑定无 webhookKey:仅 aibot 腿,无 @ 提醒', async () => {
-    const user = { pushChannel: 'aibot', wecomMentionMobile: '13800001111' };
-    const binding = { hotelId: 'WYN123', chatid: 'CHAT-1', status: 'active', webhookKey: '' };
+  it('绑定无 webhookKey:仅 aibot 腿,无 @ 提醒', async () => {
+    const user = { _id: USER_ID, pushChannel: 'aibot', wecomMentionMobile: '13800001111' };
+    const binding = makeBinding({ webhookKey: '' });
     const deps = {
       findActiveBindingByHotel: async () => binding,
       sendAibotAlertCard: async (b, payload) => stubAibotPush({ binding: b, payload }),
@@ -128,6 +142,19 @@ describe('pushAlertNotification aibot 通道分流', () => {
     assert.equal(res.success, true);
     assert.equal(aibotPushes.length, 1);
     assert.equal(wecomCalls.length, 0);
+  });
+
+  it('绑定存在但机器人不可用(botRef 悬空):双腿失败后回落用户级 webhook', async () => {
+    const user = { _id: USER_ID, pushChannel: 'aibot', wecomBotKey: '693a91f6-aaaa-bbbb-cccc-444455556666' };
+    const binding = makeBinding({ bot: null });
+    const deps = {
+      findActiveBindingByHotel: async () => binding,
+      sendAibotAlertCard: async () => { throw new Error('should not be called: 机器人缺失'); },
+      sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
+    };
+    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, null, deps);
+    assert.equal(res.success, true);
+    assert.equal(wecomCalls.length, 1, '机器人不可用时必须回落,避免告警静默丢失');
   });
 
   it('User pushChannel 枚举:aibot 是合法通道(模型层回归)', async () => {

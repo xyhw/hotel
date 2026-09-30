@@ -4,12 +4,18 @@ import assert from 'node:assert/strict';
 import AibotBinding from '../src/models/AibotBinding.mjs';
 import { generateBindingCode, normalizeBindingCode, hashBindingCode, isBindingCodeValid, isBindingCodeExpired, BINDING_CODE_TTL_MS } from '../src/aibot/bindingCode.mjs';
 
-describe('AibotBinding 模型', () => {
-  it('schema 含核心字段:userId/hotelId/botId/botSecret/chatid/status/webhookKey', () => {
+describe('AibotBinding 模型(群绑定:一店一群)', () => {
+  it('schema 含核心字段:userId/hotelId/botRef/chatid/status/webhookKey', () => {
     const paths = Object.keys(AibotBinding.schema.paths);
-    for (const f of ['userId', 'hotelId', 'botId', 'botSecret', 'chatid', 'status', 'webhookKey', 'bindingCodeHash', 'bindingCodeExpireAt', 'activatedAt', 'lastMsgAt']) {
+    for (const f of ['userId', 'hotelId', 'hotelName', 'botRef', 'chatid', 'status', 'webhookKey', 'bindingCodeHash', 'bindingCodeExpireAt', 'activatedAt', 'lastMsgAt', 'lastError']) {
       assert.ok(paths.includes(f), `缺少字段 ${f}`);
     }
+  });
+
+  it('机器人凭证不落在绑定上(botId/botSecret 已上提到 AibotBot)', () => {
+    const paths = Object.keys(AibotBinding.schema.paths);
+    assert.ok(!paths.includes('botId'), '绑定不应再持有 botId');
+    assert.ok(!paths.includes('botSecret'), '绑定不应再持有 botSecret');
   });
 
   it('status 枚举: pending | active | invalid', () => {
@@ -17,35 +23,41 @@ describe('AibotBinding 模型', () => {
     assert.deepEqual(enumVals.sort(), ['active', 'invalid', 'pending']);
   });
 
-  it('唯一索引: hotelId + botId 组合唯一(一店一机器人);hotelId 单列索引用于查询', () => {
+  it('唯一索引:userId+hotelId 组合唯一(一店一绑定);chatid 仅 active 唯一(一群一店)', () => {
     const idx = AibotBinding.schema.indexes();
-    const combo = idx.find((i) => JSON.stringify(i[0]).includes('hotelId') && JSON.stringify(i[0]).includes('botId') && i[1]?.unique === true);
-    assert.ok(combo, 'hotelId+botId 组合唯一索引缺失');
-    assert.ok(idx.some((i) => JSON.stringify(i[0]) === '{"hotelId":1}'), 'hotelId 单列索引缺失');
+    const combo = idx.find((i) => JSON.stringify(i[0]) === '{"userId":1,"hotelId":1}' && i[1]?.unique === true);
+    assert.ok(combo, 'userId+hotelId 组合唯一索引缺失');
+    const chatidIdx = idx.find((i) => JSON.stringify(i[0]) === '{"chatid":1}' && i[1]?.unique === true);
+    assert.ok(chatidIdx, 'chatid 唯一索引缺失');
+    assert.equal(chatidIdx[1]?.partialFilterExpression?.status, 'active', 'chatid 唯一性应只约束 active');
   });
 
-  it('botSecret/webhookKey 默认查询不吐密文(select:false 行为)', async () => {
+  it('webhookKey 默认查询不吐密文(select:false 行为)', async () => {
     const mongoose = (await import('mongoose')).default;
-    const uri = process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27018/hotelradar_test';
+    const uri = process.env.MONGO_TEST_URI_AIBOT || 'mongodb://127.0.0.1:27018/hotelradar_test_aibot_binding';
     await mongoose.connect(uri);
     try {
       const doc = await AibotBinding.create({
         userId: new mongoose.Types.ObjectId(),
         hotelId: `HOTEL-SEL-${Date.now()}`,
-        botId: 'bot-sel-test',
-        botSecret: 'SECRET-PLAIN-TEXT',
+        botRef: new mongoose.Types.ObjectId(),
         webhookKey: 'WEBHOOK-PLAIN-KEY',
       });
       const found = await AibotBinding.findOne({ _id: doc._id });
-      assert.equal(found.botSecret, undefined, '默认查询不得返回 botSecret');
       assert.equal(found.webhookKey, undefined, '默认查询不得返回 webhookKey');
-      const explicit = await AibotBinding.findOne({ _id: doc._id }).select('+botSecret +webhookKey');
-      assert.equal(explicit.botSecret, 'SECRET-PLAIN-TEXT');
+      const explicit = await AibotBinding.findOne({ _id: doc._id }).select('+webhookKey');
       assert.equal(explicit.webhookKey, 'WEBHOOK-PLAIN-KEY');
       await doc.deleteOne();
     } finally {
       await mongoose.disconnect();
     }
+  });
+
+  it('isPushable:仅 active 且有 chatid 为真', () => {
+    const mk = (status, chatid) => new AibotBinding({ status, chatid });
+    assert.equal(mk('active', 'CHAT-1').isPushable(), true);
+    assert.equal(mk('active', '').isPushable(), false);
+    assert.equal(mk('pending', 'CHAT-1').isPushable(), false);
   });
 });
 

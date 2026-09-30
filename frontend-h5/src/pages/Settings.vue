@@ -23,7 +23,7 @@
     </div>
 
     <!-- 弹窗: 邮箱管理 -->
-    <van-popup v-model:show="emailVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+    <van-popup teleport="body" v-model:show="emailVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">邮箱管理</div>
       <van-field v-model="emailForm.email" label="邮箱" placeholder="请输入邮箱" />
       <div class="helper-text">更新邮箱后可接收系统通知和找回密码。</div>
@@ -43,6 +43,13 @@
           @click="channelVisible = true"
         />
         <van-cell
+          v-if="notif.pushChannel === 'aibot'"
+          title="智能机器人"
+          :value="aibotChannelLabel"
+          is-link
+          to="/profile"
+        />
+        <van-cell
           title="企微群机器人"
           :value="notif.wecomBotKeyBound ? `已绑定 ${notif.wecomBotKeyMasked}` : '未绑定'"
           is-link
@@ -57,23 +64,28 @@
         />
       </van-cell-group>
       <div class="helper-text" style="padding: 0 4px 0 16px">
-        在企业微信群里「添加群机器人」并复制 Webhook 地址粘贴到此处，价格/库存告警将实时推送到该群。
+        群机器人：在企业微信群里「添加群机器人」并复制 Webhook 地址粘贴到此处。
+        智能机器人：在「我的」里添加机器人并为每家酒店绑定通知群，支持群里 @ 机器人查询与处理告警。
       </div>
     </div>
 
     <!-- 弹窗: 通知方式 -->
-    <van-popup v-model:show="channelVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+    <van-popup teleport="body" v-model:show="channelVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">通知方式</div>
       <van-cell-group inset>
         <van-cell title="应用内(默认)" :value="notif.pushChannel === null ? '当前' : ''" clickable @click="saveChannel(null)" />
+        <van-cell title="智能机器人(群通知)" :value="notif.pushChannel === 'aibot' ? '当前' : ''" clickable @click="saveChannel('aibot')" />
         <van-cell title="企业微信群机器人" :value="notif.pushChannel === 'wecom_bot' ? '当前' : ''" clickable @click="saveChannel('wecom_bot')" />
       </van-cell-group>
       <div v-if="notif.pushChannel === null" class="helper-text">应用内仅在打开应用时看到告警列表。</div>
+      <div v-else-if="notif.pushChannel === 'aibot'" class="helper-text">
+        告警按酒店推送到各自的通知群；需先在「我的」里添加机器人并至少激活一个群（当前已激活 {{ notif.aibotActiveCount || 0 }} 个）。
+      </div>
       <div v-else class="helper-text">告警将推送到已绑定的企微群，支持 @ 指定成员。</div>
     </van-popup>
 
     <!-- 弹窗: 企微机器人绑定 -->
-    <van-popup v-model:show="wecomVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+    <van-popup teleport="body" v-model:show="wecomVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">企微群机器人</div>
       <van-field
         v-model="wecomKeyInput"
@@ -93,7 +105,7 @@
     </van-popup>
 
     <!-- 弹窗: @ 提醒手机号 -->
-    <van-popup v-model:show="mentionVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+    <van-popup teleport="body" v-model:show="mentionVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">@ 提醒手机号</div>
       <van-field
         v-model="mentionInput"
@@ -108,7 +120,7 @@
     </van-popup>
 
     <!-- 弹窗: 密码管理 -->
-    <van-popup v-model:show="passwordVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+    <van-popup teleport="body" v-model:show="passwordVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">{{ hasPassword ? '修改密码' : '设置密码' }}</div>
       <van-field
         v-if="hasPassword"
@@ -153,6 +165,8 @@ const notif = reactive<any>({
   wecomBotKeyBound: false,
   wecomBotKeyMasked: '',
   wecomMentionMobile: '',
+  aibotBotCount: 0,
+  aibotActiveCount: 0,
 })
 const channelVisible = ref(false)
 const wecomVisible = ref(false)
@@ -164,8 +178,29 @@ const mentionSaving = ref(false)
 
 const notifChannelLabel = computed(() => {
   if (notif.pushChannel === 'wecom_bot') return notif.wecomBotKeyBound ? '企微群机器人' : '待绑定'
+  if (notif.pushChannel === 'aibot') return '智能机器人'
   return '应用内'
 })
+
+const aibotChannelLabel = computed(() => {
+  const active = Number(notif.aibotActiveCount || 0)
+  const bots = Number(notif.aibotBotCount || 0)
+  if (!bots) return '未添加机器人'
+  if (!active) return '机器人在线，待激活通知群'
+  return `已连接 · ${active} 个通知群`
+})
+
+async function saveChannel(channel: string | null) {
+  try {
+    const cfg = await updateNotificationConfig({ pushChannel: channel })
+    Object.assign(notif, cfg)
+    channelVisible.value = false
+    const label = channel === 'wecom_bot' ? '已切换到企微群机器人' : channel === 'aibot' ? '已切换到智能机器人' : '已切换到应用内'
+    showToast(label)
+  } catch (e: any) {
+    showToast(e.message || '切换失败')
+  }
+}
 
 async function loadNotif() {
   try {
@@ -173,17 +208,6 @@ async function loadNotif() {
     Object.assign(notif, cfg)
     mentionInput.value = cfg.wecomMentionMobile || ''
   } catch {}
-}
-
-async function saveChannel(channel: string | null) {
-  try {
-    const cfg = await updateNotificationConfig({ pushChannel: channel })
-    Object.assign(notif, cfg)
-    channelVisible.value = false
-    showToast(channel === 'wecom_bot' ? '已切换到企微群机器人' : '已切换到应用内')
-  } catch (e: any) {
-    showToast(e.message || '切换失败')
-  }
 }
 
 function openWecomPopup() {

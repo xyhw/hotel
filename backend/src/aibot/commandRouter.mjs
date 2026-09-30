@@ -3,7 +3,7 @@
 // 纯函数核心(handleAibotCommand + 注入 deps),守护进程负责接线与发送,
 // 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
 
-import { normalizeBindingCode, hashBindingCode, isBindingCodeValid } from './bindingCode.mjs';
+import { normalizeBindingCode, isBindingCodeValid } from './bindingCode.mjs';
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 
@@ -23,6 +23,7 @@ const COMMAND_ALIASES = [
   ['price', ['价格', '今日价格', '价格?', '多少钱']],
   ['competitor', ['竞对', '竞对价格', '竞争对手', '比价']],
   ['alerts', ['告警', '最新告警', '预警']],
+  ['myhotels', ['我的酒店', '酒店列表', '我的店']],
   ['bind', ['绑定', '关联']],
   ['unbind', ['解绑', '解除绑定']],
   ['help', ['帮助', '指令', '怎么用', '你能干什么']],
@@ -58,9 +59,11 @@ export function parseCommand(input) {
 // findActiveByChatid(chatid) -> binding|null
 // activateBinding(bindingId, chatid, byUserid)
 // deactivateBinding(bindingId)
+// getBotOwnerUserId(botId) -> userId|null(口令归属校验,可选)
 // getTodayPrice(hotelId) -> { hotelName, minPrice, rooms:[{name,minPrice}] }|null
 // getCompetitorCompare(hotelId) -> { rows:[{name,minPrice,mine}] }|null
 // getRecentAlerts(hotelId, limit) -> [{title,detail,severity,sentAt}]
+// listUserHotels(userId) -> [{hotelId, hotelName, minPrice}](「我的酒店」指令)
 // now() -> Date
 
 // ---- 文案构造 ----
@@ -69,7 +72,8 @@ const HELP_TEXT = [
   '• `价格` — 本店今日各房型最低价',
   '• `竞对` — 竞对酒店最新比价',
   '• `告警` — 最近 5 条告警',
-  '• `绑定 <口令>` — 首次接入本群(口令在 HotelRadar 网页生成)',
+  '• `我的酒店` — 我的监控酒店列表',
+  '• `绑定 <口令>` — 首次接入本群(口令在 HotelRadar「我的 → 消息通知」生成)',
   '• `解绑` — 解除本群与本店的绑定',
   '• `帮助` — 指令列表',
 ].join('\n');
@@ -106,6 +110,17 @@ function fmtAlertsBlock(alerts) {
   return lines.join('\n');
 }
 
+function fmtMyHotels(hotels) {
+  if (!hotels?.length) return '暂无监控中的酒店。';
+  const lines = ['我的酒店:'];
+  hotels.forEach((h, i) => {
+    const price = h.minPrice ? ` ¥${h.minPrice}` : '';
+    lines.push(`${i + 1}. ${h.hotelName}${price}`);
+  });
+  lines.push('💡 在对应店的群里提问,查的就是那家店');
+  return lines.join('\n');
+}
+
 // ---- 主路由 ----
 export async function handleAibotCommand(frameInfo, deps) {
   try {
@@ -123,11 +138,18 @@ export async function handleAibotCommand(frameInfo, deps) {
 
     if (cmd === 'bind' || cmd === 'bind_usage') {
       if (cmd === 'bind_usage') {
-        return { kind: 'reply', content: '用法:`绑定 <口令>`。口令请在 HotelRadar 网页的酒店告警群设置里生成。' };
+        return { kind: 'reply', content: '用法:`绑定 <口令>`。口令请在 HotelRadar「我的 → 消息通知」里生成。' };
       }
       const pending = await deps.findPendingByCode(code);
       if (!pending || !isBindingCodeValid(pending, code)) {
-        return { kind: 'reply', content: '口令无效或已过期,请在网页重新生成后再试。' };
+        return { kind: 'reply', content: '口令无效或已过期,请在「我的 → 消息通知」重新生成后再试。' };
+      }
+      // 口令归属校验:发指令的机器人必须属于生成口令的账号(防冒用)
+      if (typeof deps.getBotOwnerUserId === 'function') {
+        const ownerId = await deps.getBotOwnerUserId(frameInfo.botId);
+        if (ownerId && String(pending.userId) !== String(ownerId)) {
+          return { kind: 'reply', content: '该口令不属于本机器人所属账号,请用生成口令账号的机器人完成绑定。' };
+        }
       }
       // 同一机器人可能有多条 pending 绑定(理论上),按口令找到的就是目标
       await deps.activateBinding(pending, chatid, body.from?.userid);
@@ -137,7 +159,7 @@ export async function handleAibotCommand(frameInfo, deps) {
     // 其余指令要求群已激活
     const binding = await deps.findActiveByChatid(chatid);
     if (!binding) {
-      return { kind: 'reply', content: '本群尚未绑定酒店。请先在 HotelRadar 网页生成口令,然后发送:`绑定 <口令>`' };
+      return { kind: 'reply', content: '本群尚未绑定酒店。请先在 HotelRadar「我的 → 消息通知」生成口令,然后发送:`绑定 <口令>`' };
     }
 
     switch (cmd) {
@@ -153,9 +175,16 @@ export async function handleAibotCommand(frameInfo, deps) {
         const alerts = await deps.getRecentAlerts(binding.hotelId, 5);
         return { kind: 'reply', content: fmtAlertsBlock(alerts) };
       }
+      case 'myhotels': {
+        if (typeof deps.listUserHotels !== 'function') {
+          return { kind: 'reply', content: '暂不支持该指令。' };
+        }
+        const hotels = await deps.listUserHotels(binding.userId);
+        return { kind: 'reply', content: fmtMyHotels(hotels) };
+      }
       case 'unbind': {
         await deps.deactivateBinding(binding);
-        return { kind: 'reply', content: '已解绑本群。如需重新绑定,请在网页生成新口令后发送「绑定 <口令>」。' };
+        return { kind: 'reply', content: '已解绑本群。如需重新绑定,请在「我的 → 消息通知」生成新口令后发送「绑定 <口令>」。' };
       }
       default:
         return { kind: 'reply', content: HELP_TEXT };

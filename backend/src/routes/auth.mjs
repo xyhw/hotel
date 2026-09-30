@@ -4,6 +4,8 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import User from '../models/User.mjs';
+import AibotBot from '../models/AibotBot.mjs';
+import AibotBinding from '../models/AibotBinding.mjs';
 import { authLimiter } from '../middleware/rateLimiter.mjs';
 import { getCreditAccountSummary } from '../services/creditService.mjs';
 import { getUserEntitlements } from '../services/entitlements.mjs';
@@ -232,11 +234,16 @@ router.get('/me', authenticate, async (req, res) => {
 router.get('/me/notification-config', authenticate, async (req, res) => {
   const u = await User.findById(req.user._id);
   if (!u) return res.status(401).json({ error: '用户不存在' });
+  // aibot 通道可用性:是否已配置机器人 + 是否有已激活的群绑定
+  const aibotBots = await AibotBot.countDocuments({ userId: u._id, status: 'active' });
+  const aibotBindings = await AibotBinding.countDocuments({ userId: u._id, status: 'active' });
   res.json({
     pushChannel: u.pushChannel || null,
     wecomBotKeyBound: Boolean(u.wecomBotKey),
     wecomBotKeyMasked: maskWecomBotKey(u.wecomBotKey),
     wecomMentionMobile: u.wecomMentionMobile || '',
+    aibotBotCount: aibotBots,
+    aibotActiveCount: aibotBindings,
   });
 });
 
@@ -264,8 +271,15 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
         const currentKey = update.wecomBotKey !== undefined ? update.wecomBotKey : u.wecomBotKey;
         if (!currentKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定企微群机器人' });
         update.pushChannel = 'wecom_bot';
+      } else if (pushChannel === 'aibot') {
+        // 智能机器人通道:必须已配置机器人且至少一个群完成激活,否则告警无处可发
+        const bots = await AibotBot.countDocuments({ userId: u._id, status: 'active' });
+        if (!bots) return res.status(400).json({ error: '请先在「我的 → 智能机器人」添加机器人' });
+        const active = await AibotBinding.countDocuments({ userId: u._id, status: 'active' });
+        if (!active) return res.status(400).json({ error: '还没有已激活的群,请先在「我的 → 消息通知」完成绑定' });
+        update.pushChannel = 'aibot';
       } else {
-        return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot 或 null' });
+        return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot / aibot 或 null' });
       }
     }
 
@@ -278,12 +292,16 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       await User.findByIdAndUpdate(u._id, { $set: update });
     }
     const fresh = await User.findById(u._id);
+    const aibotBots = await AibotBot.countDocuments({ userId: u._id, status: 'active' });
+    const aibotBindings = await AibotBinding.countDocuments({ userId: u._id, status: 'active' });
     res.json({
       ok: true,
       pushChannel: fresh.pushChannel || null,
       wecomBotKeyBound: Boolean(fresh.wecomBotKey),
       wecomBotKeyMasked: maskWecomBotKey(fresh.wecomBotKey),
       wecomMentionMobile: fresh.wecomMentionMobile || '',
+      aibotBotCount: aibotBots,
+      aibotActiveCount: aibotBindings,
     });
   } catch (err) {
     next(err);

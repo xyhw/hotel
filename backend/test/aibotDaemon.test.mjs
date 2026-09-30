@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 
 import mongoose from 'mongoose';
 
-// 守护进程接线契约:帧 → 路由 → 回复指令 → WSClient 调用;绑定激活 → 连接池接入。
+// 守护进程接线契约:帧 → 路由 → 回复指令 → WSClient 调用;机器人连接 → 连接池接入。
 // 全假连接,不真连企微。
 import { createDaemon } from '../src/aibot/daemon.mjs';
 import { AibotConnectionPool, createFakeWsClientForTest } from '../src/aibot/connectionPool.mjs';
 import AibotBinding from '../src/models/AibotBinding.mjs';
+import AibotBot from '../src/models/AibotBot.mjs';
 
-const MONGODB_TEST_URI = process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27018/hotelradar_test';
+// 专属测试库:避免与共享库 hotelradar_test(其他文件会 dropDatabase)互相踩踏
+const MONGODB_TEST_URI = process.env.MONGO_TEST_URI_AIBOT || 'mongodb://127.0.0.1:27018/hotelradar_test_aibot_daemon';
 
 function makeFakeClientFactory() {
   const clients = [];
@@ -43,14 +45,30 @@ async function waitFor(pred, { timeoutMs = 3000, intervalMs = 25, what = 'condit
   throw new Error(`waitFor 超时(${timeoutMs}ms): ${what}`);
 }
 
+function groupFrame(chatid, content, reqId) {
+  return {
+    body: {
+      chatid,
+      chattype: 'group',
+      from: { userid: 'u1' },
+      msgtype: 'text',
+      text: { content },
+    },
+    headers: { req_id: reqId },
+  };
+}
+
 describe('aibot daemon 接线契约', () => {
   let pool;
   let fx;
   let daemon;
+  let userId;
 
   beforeEach(async () => {
     await mongoose.connect(MONGODB_TEST_URI);
     await AibotBinding.deleteMany({});
+    await AibotBot.deleteMany({});
+    userId = new mongoose.Types.ObjectId();
     fx = makeFakeClientFactory();
     pool = new AibotConnectionPool({ clientFactory: fx.factory });
     daemon = createDaemon({ pool });
@@ -60,101 +78,141 @@ describe('aibot daemon 接线契约', () => {
   afterEach(async () => {
     await daemon?.stop();
     await AibotBinding.deleteMany({});
+    await AibotBot.deleteMany({});
     await mongoose.disconnect();
   });
 
-  it('start 时为所有 active 绑定建立连接', async () => {
-    await AibotBinding.create({
-      userId: new mongoose.Types.ObjectId(),
-      hotelId: 'WYN-DAEMON-1',
-      botId: 'bot-live',
-      botSecret: 's',
-      chatid: 'CHAT-LIVE',
-      status: 'active',
-    });
-    await daemon.syncBindings();
+  async function createBot(botId, over = {}) {
+    return AibotBot.create({ userId, botId, botSecret: 'secret-1', status: 'active', ...over });
+  }
+
+  it('start 时为所有 active 机器人建立连接(与是否已有绑定无关)', async () => {
+    await createBot('bot-live');
+    await daemon.syncBots();
     assert.equal(pool.has('bot-live'), true);
   });
 
-  it('收到群消息帧 → 路由 → replyStream 回复(markdown)', async () => {
+  it('pending 绑定所在机器人同样建连接(否则群里的绑定指令永远收不到)', async () => {
+    const bot = await createBot('bot-pending');
     await AibotBinding.create({
-      userId: new mongoose.Types.ObjectId(),
+      userId,
+      hotelId: 'WYN-PENDING',
+      botRef: bot._id,
+      status: 'pending',
+    });
+    await daemon.syncBots();
+    assert.equal(pool.has('bot-pending'), true, 'pending 阶段必须已连上,才能收到绑定口令指令');
+  });
+
+  it('机器人删除后连接被清理', async () => {
+    const bot = await createBot('bot-remove');
+    await daemon.syncBots();
+    assert.equal(pool.has('bot-remove'), true);
+    await AibotBot.deleteOne({ _id: bot._id });
+    await daemon.syncBots();
+    assert.equal(pool.has('bot-remove'), false, '机器人删除后必须断开连接');
+  });
+
+  it('invalid 机器人不建连接;单台连接失败不阻断其它机器人', async () => {
+    await createBot('bot-off', { status: 'invalid' });
+    const bad = await createBot('bot-bad');
+    await createBot('bot-good');
+    // 注入单台连接失败(握手失败):应被逐条容错吞掉并写 lastError
+    const origEnsure = pool.ensure.bind(pool);
+    pool.ensure = async (opts) => {
+      if (opts.botId === 'bot-bad') throw new Error('WS handshake failed');
+      return origEnsure(opts);
+    };
+    const r = await daemon.syncBots();
+    assert.equal(pool.has('bot-off'), false, 'invalid 机器人绝不建连');
+    assert.equal(pool.has('bot-good'), true, '单台失败不得影响其它机器人');
+    assert.ok(r.connected >= 1);
+    const badDoc = await AibotBot.findById(bad._id);
+    assert.match(String(badDoc.lastError), /连接失败/);
+  });
+
+  it('收到群消息帧 → 路由 → replyStream 回复(markdown)', async () => {
+    const bot = await createBot('bot-2');
+    await AibotBinding.create({
+      userId,
       hotelId: 'WYN-DAEMON-2',
-      botId: 'bot-2',
-      botSecret: 's',
+      botRef: bot._id,
       chatid: 'CHAT-2',
       status: 'active',
     });
-    await daemon.syncBindings();
+    await daemon.syncBots();
     const client = pool.get('bot-2');
-    client.emitFrame('message.text', {
-      body: {
-        chatid: 'CHAT-2',
-        chattype: 'group',
-        from: { userid: 'u1' },
-        msgtype: 'text',
-        text: { content: '@HotelRadar 帮助' },
-      },
-      headers: { req_id: 'r1' },
-    });
-    // 事件处理是异步的:轮询至回复出现(全量并发下固定 sleep 不稳)
+    client.emitFrame('message.text', groupFrame('CHAT-2', '@HotelRadar 帮助', 'r1'));
     await waitFor(() => client.replyStreamCalls.length >= 1, { what: '帮助指令回复' });
     const call = client.replyStreamCalls[0];
     assert.match(call.content, /指令/);
     assert.equal(call.finish, true);
   });
 
-  it('绑定指令:口令校验通过 → 激活 + 该 bot 接入连接池 + 回复确认', async () => {
+  it('绑定指令:口令校验通过 → 激活 + 回复确认(口令单次消费)', async () => {
     const { hashBindingCode } = await import('../src/aibot/bindingCode.mjs');
+    const bot = await createBot('bot-3');
     await AibotBinding.create({
-      userId: new mongoose.Types.ObjectId(),
+      userId,
       hotelId: 'WYN-DAEMON-3',
       hotelName: '汉庭·守护进程测试店',
-      botId: 'bot-3',
-      botSecret: 's',
+      botRef: bot._id,
       status: 'pending',
       chatid: '',
       bindingCodeHash: hashBindingCode('HR-AB12CD'),
       bindingCodeExpireAt: new Date(Date.now() + 15 * 60_000),
     });
-    // pending 绑定的 bot 还没连接——守护进程收到指令时按需接入
-    const client = (await pool.ensure({ botId: 'bot-3', secret: 's' }), pool.get('bot-3'));
-    client.emitFrame('message.text', {
-      body: {
-        chatid: 'CHAT-NEW',
-        chattype: 'group',
-        from: { userid: 'u1' },
-        msgtype: 'text',
-        text: { content: '@HotelRadar 绑定 HR-AB12CD' },
-      },
-      headers: { req_id: 'r2' },
-    });
+    await daemon.syncBots();
+    const client = pool.get('bot-3');
+    assert.ok(client, 'pending 绑定的机器人必须已连上');
+    client.emitFrame('message.text', groupFrame('CHAT-NEW', '@HotelRadar 绑定 HR-AB12CD', 'r2'));
     await waitFor(async () => {
-      const b = await AibotBinding.findOne({ botId: 'bot-3' }).select('+bindingCodeHash');
+      const b = await AibotBinding.findOne({ hotelId: 'WYN-DAEMON-3' }).select('+bindingCodeHash');
       return b?.status === 'active';
     }, { what: '绑定激活落库' });
-    // 激活落库
-    const b = await AibotBinding.findOne({ botId: 'bot-3' }).select('+bindingCodeHash');
-    assert.equal(b.status, 'active');
+    const b = await AibotBinding.findOne({ hotelId: 'WYN-DAEMON-3' }).select('+bindingCodeHash');
     assert.equal(b.chatid, 'CHAT-NEW');
     assert.equal(b.bindingCodeHash, '', '激活后口令必须单次消费清空');
-    // 回复确认
     await waitFor(() => client.replyStreamCalls.length >= 1, { what: '绑定确认回复' });
     assert.match(client.replyStreamCalls[0].content, /汉庭·守护进程测试店/);
   });
 
+  it('口令归属校验:别人的机器人用该口令绑定被拒绝(防冒用)', async () => {
+    const { hashBindingCode } = await import('../src/aibot/bindingCode.mjs');
+    // 口令属于账号 A;但群里 @ 的是账号 B 的机器人
+    const userA = new mongoose.Types.ObjectId();
+    await AibotBinding.create({
+      userId: userA,
+      hotelId: 'WYN-OWNER-A',
+      hotelName: '账号A的店',
+      status: 'pending',
+      bindingCodeHash: hashBindingCode('HR-OWNER1'),
+      bindingCodeExpireAt: new Date(Date.now() + 15 * 60_000),
+    });
+    const botB = await createBot('bot-ownerb'); // createBot 用本测试的 userId(账号 B)
+    await daemon.syncBots();
+    const client = pool.get('bot-ownerb');
+    client.emitFrame('message.text', groupFrame('CHAT-B', '@HotelRadar 绑定 HR-OWNER1', 'r-owner'));
+    await waitFor(() => client.replyStreamCalls.length >= 1, { what: '归属校验回复' });
+    assert.match(client.replyStreamCalls[0].content, /不属于本机器人/);
+    const b = await AibotBinding.findOne({ hotelId: 'WYN-OWNER-A' });
+    assert.equal(b.status, 'pending', '归属不匹配不得激活');
+    assert.equal(b.chatid, '', '归属不匹配不得写入 chatid');
+    assert.ok(botB);
+  });
+
   it('价格指令:查 ScrapeRecord 返回真实价格', async () => {
     const ScrapeRecord = (await import('../src/models/ScrapeRecord.mjs')).default;
+    const bot = await createBot('bot-4');
     await AibotBinding.create({
-      userId: new mongoose.Types.ObjectId(),
+      userId,
       hotelId: 'WYN-DAEMON-4',
-      botId: 'bot-4',
-      botSecret: 's',
+      botRef: bot._id,
       chatid: 'CHAT-4',
       status: 'active',
     });
     await ScrapeRecord.create({
-      userId: new mongoose.Types.ObjectId(),
+      userId,
       hotelId: 'WYN-DAEMON-4',
       providerId: 'jj',
       providerHotelId: 'DAEMON4',
@@ -162,24 +220,37 @@ describe('aibot daemon 接线契约', () => {
       date: new Date().toISOString().slice(0, 10),
       minPrice: 399,
       rooms: [{ name: '大床房', minPrice: 399, stock: 5 }],
-      raw: { provider: 'jj', note: '主采记录' }, // 主形态判定需 nearby/futurePrices/raw 任一非空,否则被当竞对补采记录过滤
+      raw: { provider: 'jj', note: '主采记录' },
       scrapedAt: new Date(),
     });
-    await daemon.syncBindings();
+    await daemon.syncBots();
     const client = pool.get('bot-4');
-    client.emitFrame('message.text', {
-      body: {
-        chatid: 'CHAT-4',
-        chattype: 'group',
-        from: { userid: 'u1' },
-        msgtype: 'text',
-        text: { content: '@HotelRadar 价格' },
-      },
-      headers: { req_id: 'r3' },
-    });
+    client.emitFrame('message.text', groupFrame('CHAT-4', '@HotelRadar 价格', 'r3'));
     await waitFor(() => client.replyStreamCalls.length >= 1, { what: '价格指令回复' });
     assert.match(client.replyStreamCalls[0].content, /汉庭·价格测试店/);
     assert.match(client.replyStreamCalls[0].content, /399/);
     await ScrapeRecord.deleteMany({ hotelId: 'WYN-DAEMON-4' });
+  });
+
+  it('我的酒店指令:列出该账号全部监控酒店(机器人是全系统入口)', async () => {
+    const MonitorList = (await import('../src/models/MonitorList.mjs')).default;
+    const bot = await createBot('bot-5');
+    await AibotBinding.create({
+      userId,
+      hotelId: 'WYN-DAEMON-5A',
+      botRef: bot._id,
+      chatid: 'CHAT-5',
+      status: 'active',
+    });
+    await MonitorList.create({ userId, hotelId: 'WYN-DAEMON-5A', name: '汉庭·五号A店' });
+    await MonitorList.create({ userId, hotelId: 'WYN-DAEMON-5B', name: '汉庭·五号B店' });
+    await daemon.syncBots();
+    const client = pool.get('bot-5');
+    client.emitFrame('message.text', groupFrame('CHAT-5', '@HotelRadar 我的酒店', 'r5'));
+    await waitFor(() => client.replyStreamCalls.length >= 1, { what: '我的酒店回复' });
+    const content = client.replyStreamCalls[0].content;
+    assert.match(content, /汉庭·五号A店/);
+    assert.match(content, /汉庭·五号B店/);
+    await MonitorList.deleteMany({ userId });
   });
 });

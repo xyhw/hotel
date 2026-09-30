@@ -19,6 +19,7 @@ import legacyOrderRoutes from './routes/orders.mjs';
 import aiAdviceRoutes from './routes/aiAdvice.mjs';
 import uiRoutes from './routes/ui.mjs';
 import wechatRoutes from './routes/wechat.mjs';
+import aibotRoutes from './routes/aibot.mjs';
 import { errorHandler } from './middleware/errorHandler.mjs';
 import { apiLimiter } from './middleware/rateLimiter.mjs';
 import adminRoutes from './routes/admin.mjs';
@@ -77,13 +78,21 @@ app.use('/api/orders', legacyOrderRoutes);
 app.use('/api/ai-advice', aiAdviceRoutes);
 app.use('/api/ui', uiRoutes);
 app.use('/api/wechat', wechatRoutes);
+app.use('/api/aibot', aibotRoutes);
 app.use('/api/admin', adminRoutes);
 
-// 健康检查
-const { version: APP_VERSION } = JSON.parse(
-  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
-);
-const healthHandler = (req, res) => {
+// 健康检查:版本号读取失败不阻断启动(仅用于展示)
+const APP_VERSION = (() => {
+  try {
+    const { version } = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    );
+    return version;
+  } catch {
+    return 'unknown';
+  }
+})();
+const healthHandler = (_req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
@@ -107,7 +116,7 @@ if (hasWebDist) {
 }
 
 // 404
-app.use((req, res) => {
+app.use((_req, res) => {
   res.status(404).json({ error: 'Not Found' });
 });
 

@@ -145,7 +145,9 @@ describe('aibot daemon 接线契约', () => {
     client.emitFrame('message.text', groupFrame('CHAT-2', '@HotelRadar 帮助', 'r1'));
     await waitFor(() => client.replyStreamCalls.length >= 1, { what: '帮助指令回复' });
     const call = client.replyStreamCalls[0];
-    assert.match(call.content, /指令/);
+    // 帮助菜单应列出可用指令(断言菜单结构而非固定词,避免文案微调就破)
+    assert.match(call.content, /HotelRadar 机器人/);
+    assert.match(call.content, /价格/);
     assert.equal(call.finish, true);
   });
 

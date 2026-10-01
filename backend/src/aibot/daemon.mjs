@@ -36,17 +36,46 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
       return AibotBinding.findOne({ status: 'pending', bindingCodeHash: hash })
         .select('+bindingCodeHash +bindingCodeExpireAt');
     },
+    // 一群多店:取本群全部 active 绑定(群内按 chatSelectedAt 定「当前门店」)
+    listActiveByChatid: async (chatid) => AibotBinding.find({ chatid, status: 'active' }),
+    // 兼容保留:单店语义的取一条(旧调用方与测试仍可能用)
     findActiveByChatid: async (chatid) => AibotBinding.findOne({ chatid, status: 'active' }),
     activateBinding: async (binding, chatid) => {
       await AibotBinding.updateOne(
         { _id: binding._id },
-        { $set: { chatid, status: 'active', activatedAt: new Date(), bindingCodeHash: '', bindingCodeExpireAt: null } },
+        {
+          $set: {
+            chatid,
+            status: 'active',
+            activatedAt: new Date(),
+            // 新绑定的门店自动成为本群「当前门店」
+            chatSelectedAt: new Date(),
+            bindingCodeHash: '',
+            bindingCodeExpireAt: null,
+          },
+        },
+      );
+    },
+    // 切换本群当前门店:只动 chatSelectedAt,不动 status/chatid
+    switchChatHotel: async (chatid, binding) => {
+      await AibotBinding.updateOne(
+        { _id: binding._id, chatid, status: 'active' },
+        { $set: { chatSelectedAt: new Date() } },
       );
     },
     deactivateBinding: async (binding) => {
       await AibotBinding.updateOne(
         { _id: binding._id },
-        { $set: { chatid: '', status: 'pending', bindingCodeHash: '', bindingCodeExpireAt: null } },
+        {
+          $set: {
+            chatid: '',
+            status: 'pending',
+            // 解绑后清掉选择时间:否则重绑时会残留旧时间,干扰「当前门店」判定
+            chatSelectedAt: null,
+            bindingCodeHash: '',
+            bindingCodeExpireAt: null,
+          },
+        },
       );
     },
     // 口令归属校验支撑:口令对应绑定的 botRef → 那台机器人的 botId。

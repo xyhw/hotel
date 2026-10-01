@@ -41,6 +41,10 @@ test('RobotNotice 页面提供智能机器人卡片与消息通知卡片(双线:
   assert.ok(src.includes('启用交互'), '应有启用交互(口令)入口')
   assert.ok(src.includes('updateBindingWebhook'), '应调用 webhook 设置接口')
   assert.ok(src.includes('webhook 地址或 36 位 Key'), 'webhook 输入应同时支持地址与裸 Key')
+  // 一群多店:通知线共用 webhook + 交互线切换当前门店
+  assert.ok(src.includes('多家门店可共用同一个群'), '应说明多店可共用同一 webhook')
+  assert.ok(src.includes('本群酒店'), '应引导群内查看本群门店')
+  assert.ok(src.includes('切换 2'), '应引导群内切换当前门店')
 })
 
 test('通知行展示双维度状态:通知(webhook)/交互(机器人激活)', () => {

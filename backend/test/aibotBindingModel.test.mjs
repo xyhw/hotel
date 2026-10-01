@@ -7,7 +7,7 @@ import { generateBindingCode, normalizeBindingCode, hashBindingCode, isBindingCo
 describe('AibotBinding 模型(群绑定:一店一群)', () => {
   it('schema 含核心字段:userId/hotelId/botRef/chatid/status/webhookKey', () => {
     const paths = Object.keys(AibotBinding.schema.paths);
-    for (const f of ['userId', 'hotelId', 'hotelName', 'botRef', 'chatid', 'status', 'webhookKey', 'bindingCodeHash', 'bindingCodeExpireAt', 'activatedAt', 'lastMsgAt', 'lastError']) {
+    for (const f of ['userId', 'hotelId', 'hotelName', 'botRef', 'chatid', 'status', 'chatSelectedAt', 'webhookKey', 'bindingCodeHash', 'bindingCodeExpireAt', 'activatedAt', 'lastMsgAt', 'lastError']) {
       assert.ok(paths.includes(f), `缺少字段 ${f}`);
     }
   });
@@ -23,13 +23,20 @@ describe('AibotBinding 模型(群绑定:一店一群)', () => {
     assert.deepEqual(enumVals.sort(), ['active', 'invalid', 'pending']);
   });
 
-  it('唯一索引:userId+hotelId 组合唯一(一店一绑定);chatid 仅 active 唯一(一群一店)', () => {
+  it('索引设计:一店一群(组合唯一) + 一群多店(chatid 非唯一)', () => {
     const idx = AibotBinding.schema.indexes();
     const combo = idx.find((i) => JSON.stringify(i[0]) === '{"userId":1,"hotelId":1}' && i[1]?.unique === true);
-    assert.ok(combo, 'userId+hotelId 组合唯一索引缺失');
-    const chatidIdx = idx.find((i) => JSON.stringify(i[0]) === '{"chatid":1}' && i[1]?.unique === true);
-    assert.ok(chatidIdx, 'chatid 唯一索引缺失');
-    assert.equal(chatidIdx[1]?.partialFilterExpression?.status, 'active', 'chatid 唯一性应只约束 active');
+    assert.ok(combo, 'userId+hotelId 组合唯一索引缺失(一店一群的反向约束)');
+    // chatid 必须存在索引(群内一次取全部 active 绑定),且绝不能再是唯一
+    const chatidIdx = idx.find((i) => i[0]?.chatid === 1);
+    assert.ok(chatidIdx, 'chatid 索引缺失');
+    assert.notEqual(chatidIdx[1]?.unique, true, 'chatid 不能唯一:一个群要允许绑定多家门店');
+    assert.equal(chatidIdx[0]?.status, 1, 'chatid 索引应带 status 以便只取 active');
+  });
+
+  it('chatSelectedAt 字段存在(一群多店的「当前门店」判定依据)', () => {
+    assert.ok(AibotBinding.schema.path('chatSelectedAt'), '缺少 chatSelectedAt');
+    assert.equal(AibotBinding.schema.path('chatSelectedAt').instance, 'Date');
   });
 
   it('webhookKey 默认查询不吐密文(select:false 行为)', async () => {

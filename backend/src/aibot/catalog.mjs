@@ -21,8 +21,9 @@ export const INTENTS = [
     label: '概览',
     usage: '概览',
     aliases: ['概览', '日报', '今日概况', '什么情况', '整体情况'],
-    desc: '价格、库存、告警一段话总结',
+    desc: '今日整体情况',
     implemented: true,
+    primary: true,
   },
   {
     key: 'price',
@@ -30,8 +31,9 @@ export const INTENTS = [
     label: '价格',
     usage: '价格',
     aliases: ['价格', '房价', '今日价格', '最低价', '多少钱', '价格?'],
-    desc: '今日各房型最低价',
+    desc: '今日房型最低价',
     implemented: true,
+    primary: true,
   },
   {
     key: 'future',
@@ -39,7 +41,7 @@ export const INTENTS = [
     label: '未来',
     usage: '未来7天',
     aliases: ['未来', '未来7天', '未来价格', '明天', '趋势', '走势'],
-    desc: '未来 7 天价格走势',
+    desc: '未来 7 天走势',
     implemented: true,
   },
   {
@@ -48,7 +50,7 @@ export const INTENTS = [
     label: '库存',
     usage: '库存',
     aliases: ['库存', '房态', '剩余', '还有房吗', '售罄'],
-    desc: '各房型库存与紧张情况',
+    desc: '房型库存房态',
     implemented: true,
   },
   {
@@ -57,8 +59,9 @@ export const INTENTS = [
     label: '竞对',
     usage: '竞对',
     aliases: ['竞对', '竞对价格', '竞争对手', '比价', '周边'],
-    desc: '周边竞对最新比价',
+    desc: '周边竞对比价',
     implemented: true,
+    primary: true,
   },
   {
     key: 'alerts',
@@ -68,6 +71,7 @@ export const INTENTS = [
     aliases: ['告警', '预警', '报警', '最新告警'],
     desc: '最近 5 条预警',
     implemented: true,
+    primary: true,
   },
   {
     key: 'advice',
@@ -75,8 +79,9 @@ export const INTENTS = [
     label: 'AI建议',
     usage: '建议',
     aliases: ['建议', 'AI建议', '怎么调价', '要不要涨'],
-    desc: 'AI 调价与运营建议',
+    desc: 'AI 调价建议',
     implemented: true,
+    primary: true,
   },
   {
     key: 'myhotels',
@@ -84,7 +89,7 @@ export const INTENTS = [
     label: '我的酒店',
     usage: '我的酒店',
     aliases: ['我的酒店', '酒店列表', '我的店', '我的门店'],
-    desc: '我监控的全部酒店与最新价',
+    desc: '我的监控酒店',
     implemented: true,
   },
 
@@ -95,8 +100,9 @@ export const INTENTS = [
     label: '绑定',
     usage: '绑定 <口令>',
     aliases: ['绑定', '关联'],
-    desc: '把本群接入某门店',
+    desc: '接入本群',
     implemented: true,
+    primary: true,
   },
   {
     key: 'unbind',
@@ -104,8 +110,9 @@ export const INTENTS = [
     label: '解绑',
     usage: '解绑',
     aliases: ['解绑', '解除绑定'],
-    desc: '解除本群与门店的绑定',
+    desc: '解除本群绑定',
     implemented: true,
+    primary: true,
   },
   {
     key: 'chat_hotels',
@@ -113,8 +120,9 @@ export const INTENTS = [
     label: '本群酒店',
     usage: '本群酒店',
     aliases: ['本群酒店', '本群门店', '群内酒店', '群内门店'],
-    desc: '查看本群已绑定的门店',
-    implemented: false,
+    desc: '本群门店列表',
+    implemented: true,
+    primary: true,
   },
   {
     key: 'switch',
@@ -122,8 +130,9 @@ export const INTENTS = [
     label: '切换门店',
     usage: '切换 <序号>',
     aliases: ['切换', '切换门店', '换成', '选门店', '看门店'],
-    desc: '把某门店设为本群当前查询对象',
-    implemented: false,
+    desc: '切换查询门店',
+    implemented: true,
+    primary: true,
   },
   {
     key: 'help',
@@ -152,6 +161,18 @@ export function listHelpIntents() {
   return listImplementedIntents().filter((it) => !it.hiddenInHelp);
 }
 
+// 主指令:帮助里逐条带说明展开
+// secondary 的指令不展开 —— 13 条全展开会超过 15 行,手机端需滚动没人看。
+// 能力不做限制:折叠的指令照样能用,只是不占菜单位置。
+export function listPrimaryIntents() {
+  return listHelpIntents().filter((it) => it.primary);
+}
+
+// 次指令:仅在页脚汇总一行,让用户知道它们存在
+export function listSecondaryIntents() {
+  return listHelpIntents().filter((it) => !it.primary);
+}
+
 // 别名 → 意图 key 映射。只收已实现的意图,未实现的别名不参与解析。
 export function buildAliasMap() {
   const map = new Map();
@@ -163,22 +184,27 @@ export function buildAliasMap() {
 }
 
 const HELP_TITLE = '🤖 HotelRadar 机器人';
-const HELP_FOOTER = '💡 回复「指令」随时查看本菜单';
+const HELP_FOOTER = '💡 完整说明见 App「我的 → 智能机器人与群通知」';
 
-// 群内帮助文案:按分组渲染 + 等宽缩进,只用纯文本手段保证企微渲染稳定
+// 群内帮助文案:主指令带说明展开 + 次指令页脚汇总
+// 行数必须可控(手机端免滚动):当前约 15 行
 export function renderHelpText() {
   const lines = [HELP_TITLE, '─'.repeat(20)];
-  const groups = INTENT_GROUPS.filter((g) => listHelpIntents().some((it) => it.group === g.key));
+  const groups = INTENT_GROUPS.filter((g) => listPrimaryIntents().some((it) => it.group === g.key));
 
   groups.forEach((group, gi) => {
     if (gi > 0) lines.push('');
-    lines.push(`${group.icon} ${group.title}${group.hint ? `（${group.hint}）` : ''}`);
-    for (const it of listHelpIntents().filter((x) => x.group === group.key)) {
+    lines.push(`${group.icon} ${group.title}`);
+    for (const it of listPrimaryIntents().filter((x) => x.group === group.key)) {
       lines.push(`  • ${it.usage} — ${it.desc}`);
     }
   });
 
-  lines.push('');
+  const folded = listSecondaryIntents();
+  if (folded.length) {
+    lines.push('');
+    lines.push(`💡 还有：${folded.map((it) => it.label).join(' · ')}`);
+  }
   lines.push(HELP_FOOTER);
   return lines.join('\n');
 }
@@ -195,6 +221,7 @@ export function serializeCatalog() {
       aliases: [...it.aliases],
       desc: it.desc,
       implemented: it.implemented,
+      primary: it.primary === true,
     })),
   };
 }

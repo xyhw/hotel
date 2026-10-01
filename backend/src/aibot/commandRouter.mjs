@@ -21,6 +21,8 @@ export const HANDLED_INTENT_KEYS = new Set([
   'alerts',
   'advice',
   'myhotels',
+  'chat_hotels',
+  'switch',
   'bind',
   'unbind',
   'help',
@@ -384,6 +386,77 @@ function fmtAdviceBlock(a, binding) {
   ].join('\n'));
 }
 
+// ---- 一群多店:当前门店解析 ----
+
+// 列出本群全部 active 绑定。
+// 优先用 listActiveByChatid(多店);旧契约 findActiveByChatid 降级为单店。
+async function listChatBindings(chatid, deps) {
+  if (typeof deps.listActiveByChatid === 'function') {
+    const list = await deps.listActiveByChatid(chatid);
+    return Array.isArray(list) ? list.filter(Boolean) : [];
+  }
+  if (typeof deps.findActiveByChatid === 'function') {
+    const one = await deps.findActiveByChatid(chatid);
+    return one ? [one] : [];
+  }
+  return [];
+}
+
+// 当前门店:chatSelectedAt 最大者 → 回退 activatedAt → 回退列表末位。
+// 回退链保证任何脏数据下都能确定一家,不会因缺时间字段而查不出东西。
+function currentOf(list) {
+  if (!list.length) return null;
+  const ts = (b) => {
+    const t = b.chatSelectedAt || b.activatedAt;
+    const n = t ? new Date(t).getTime() : NaN;
+    return Number.isFinite(n) ? n : -Infinity;
+  };
+  return list.slice().sort((a, b) => ts(b) - ts(a))[0];
+}
+
+// 序号 → 门店(1-based)。越界返回 null,由调用方给出范围提示
+function pickByIndex(list, index) {
+  const ordered = orderForDisplay(list);
+  if (!Number.isInteger(index) || index < 1 || index > ordered.length) return null;
+  return ordered[index - 1];
+}
+
+// 展示顺序:当前门店置顶,其余按激活时间升序。
+// 让「1」始终是当前门店,降低多店群的误操作概率。
+function orderForDisplay(list) {
+  const cur = currentOf(list);
+  const rest = list.filter((b) => b !== cur).slice().sort((a, b) => {
+    const ta = a.activatedAt ? new Date(a.activatedAt).getTime() : 0;
+    const tb = b.activatedAt ? new Date(b.activatedAt).getTime() : 0;
+    return ta - tb;
+  });
+  return [cur, ...rest].filter(Boolean);
+}
+
+// 序号越界时的统一提示
+function outOfRangeHint(list) {
+  const n = list.length;
+  return `序号超出范围：本群只有 ${n} 家门店（1-${n}）。`;
+}
+
+function fmtChatHotelsBlock(list) {
+  const ordered = orderForDisplay(list);
+  const head = '🏨 本群已绑定门店';
+  if (!ordered.length) {
+    return ['ℹ️ 本群尚未绑定酒店', '─'.repeat(20), '在 App「我的 → 智能机器人与群通知」生成口令后，发送：绑定 <口令>'].join('\n');
+  }
+  const current = currentOf(list);
+  const lines = ordered.map((b, i) => {
+    const name = b.hotelName || b.hotelId || '未命名门店';
+    const isCurrent = b === current;
+    return `  ${i + 1}. ${name}${isCurrent ? '  ← 当前' : ''}`;
+  });
+  const footer = ordered.length > 1
+    ? '💡 切换：@机器人 切换 <序号>'
+    : '💡 一个群可绑定多家门店，在 App 为本店生成口令后发送「绑定 <口令>」';
+  return truncateLines([head, '─'.repeat(20), ...lines, '', footer].join('\n'));
+}
+
 // ---- 主路由 ----
 export async function handleAibotCommand(frameInfo, deps) {
   try {
@@ -427,21 +500,31 @@ export async function handleAibotCommand(frameInfo, deps) {
       // 同一机器人可能有多条 pending 绑定(理论上),按口令找到的就是目标
       await deps.activateBinding(pending, chatid, body.from?.userid);
       const hotelLabel = pending.hotelName || pending.hotelId;
+      // 激活后回查本群门店数:多店群要告知用户如何切换
+      let siblingCount = 0;
+      try {
+        if (typeof deps.listActiveByChatid === 'function') {
+          const after = await deps.listActiveByChatid(chatid);
+          siblingCount = Array.isArray(after) ? after.length : 0;
+        }
+      } catch { /* 统计失败不影响绑定结果 */ }
+      const tail = siblingCount > 1
+        ? [
+          `本群现有 ${siblingCount} 家门店，当前查询「${hotelLabel}」。`,
+          '• 查看列表：回复「本群酒店」',
+          '• 切换门店：回复「切换 <序号>」',
+        ]
+        : ['本群将接收该酒店的告警与查询服务。', '• 回复「概览」一屏看今日情况', '• 回复「指令」查看全部用法'];
       return {
         kind: 'reply',
-        content: [
-          `✅ 已绑定「${hotelLabel}」`,
-          '',
-          '本群将接收该酒店的告警与查询服务。',
-          '• 回复「价格」看今日房价',
-          '• 回复「指令」查看全部用法',
-        ].join('\n'),
+        content: [`✅ 已绑定「${hotelLabel}」`, '', ...tail].join('\n'),
       };
     }
 
-    // 其余指令要求群已激活
-    const binding = await deps.findActiveByChatid(chatid);
-    if (!binding) {
+    // 其余指令要求群已激活。
+    // 一群多店:取出本群全部 active 绑定,再按 chatSelectedAt 定出当前门店。
+    const chatBindings = await listChatBindings(chatid, deps);
+    if (!chatBindings.length) {
       return {
         kind: 'reply',
         content: [
@@ -452,6 +535,14 @@ export async function handleAibotCommand(frameInfo, deps) {
           '3. 在本群发送：绑定 <口令>',
         ].join('\n'),
       };
+    }
+
+    // 带序号时一次性指定门店(不改变当前门店);序号越界则提示范围
+    let binding = currentOf(chatBindings);
+    if (slots.index != null && ['chat_hotels', 'switch'].indexOf(cmd) === -1) {
+      const picked = pickByIndex(chatBindings, slots.index);
+      if (!picked) return { kind: 'reply', content: outOfRangeHint(chatBindings) };
+      binding = picked;
     }
 
     switch (cmd) {
@@ -491,6 +582,31 @@ export async function handleAibotCommand(frameInfo, deps) {
         const hotels = await deps.listUserHotels(binding.userId);
         return { kind: 'reply', content: fmtMyHotels(hotels) };
       }
+      case 'chat_hotels': {
+        return { kind: 'reply', content: fmtChatHotelsBlock(chatBindings) };
+      }
+      case 'switch': {
+        const n = chatBindings.length;
+        if (n <= 1) {
+          return { kind: 'reply', content: `本群只绑定了 1 家门店，无需切换。\n如需接入更多门店，请在 App 生成口令后发送：绑定 <口令>` };
+        }
+        if (slots.index == null) {
+          return { kind: 'reply', content: `用法：@机器人 切换 <序号>\n回复「本群酒店」查看可用序号（1-${n}）。` };
+        }
+        const target = pickByIndex(chatBindings, slots.index);
+        if (!target) return { kind: 'reply', content: outOfRangeHint(chatBindings) };
+        if (typeof deps.switchChatHotel === 'function') {
+          await deps.switchChatHotel(chatid, target);
+        }
+        return {
+          kind: 'reply',
+          content: [
+            `✅ 已切换到「${target.hotelName || target.hotelId}」`,
+            '',
+            '后续不带序号的查询都会针对这家门店。',
+          ].join('\n'),
+        };
+      }
       case 'unbind': {
         await deps.deactivateBinding(binding);
         return {
@@ -506,6 +622,20 @@ export async function handleAibotCommand(frameInfo, deps) {
         return { kind: 'reply', content: helpText() };
     }  } catch (err) {
     console.error('[aibot] 指令处理异常:', err.message);
+    // 唯一索引冲突单独给可读文案:用户看到「执行出现错误」完全无法自救。
+    // (一群多店上线后,同群绑第二家店已不再冲突;此处主要覆盖
+    //  「一店一群」被并发双击等情况)
+    if (err?.code === 11000) {
+      return {
+        kind: 'reply',
+        content: [
+          '⚠️ 操作未完成：该门店或该群已存在绑定',
+          '─'.repeat(20),
+          '• 若门店已在其他群绑定：请先在原群发送「解绑」',
+          '• 若本群已绑定该店：回复「本群酒店」查看',
+        ].join('\n'),
+      };
+    }
     return { kind: 'reply', content: '😥 指令执行出现错误，请稍后再试。' };
   }
 }

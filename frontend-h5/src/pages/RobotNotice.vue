@@ -106,7 +106,9 @@
 
         <div v-if="bots.length" class="section-hint small">
           配置通知：群设置 → 消息推送 → 添加 → 复制 Webhook 地址贴进来即可（无需拉机器人进群）。<br />
-          启用交互：把机器人拉进本店群 → 群里发送「@机器人 绑定 口令」→ 机器人回复确认即完成。
+          <span class="hint-multi">多家门店可共用同一个群：把同一个 Webhook 地址分别粘贴到各家店的「配置通知」里即可，告警会带上门店名。</span><br />
+          启用交互：把机器人拉进本店群 → 群里发送「@机器人 绑定 口令」→ 机器人回复确认即完成。<br />
+          <span class="hint-multi">一个群也可绑定多家门店：在群里发送「@机器人 本群酒店」查看，用「@机器人 切换 2」切换当前查询的门店。</span>
         </div>
         <div v-else-if="hasSharedBot" class="section-hint small">
           组织已提供共享机器人，可直接为酒店配置通知群或启用群内交互。
@@ -583,6 +585,11 @@ onMounted(load)
 
 .section-hint b {
   color: #333;
+}
+
+/* 多店共用群提示:弱强调色,避免与主引导抢视线 */
+.hint-multi {
+  color: #4a7fd6;
 }
 
 .bot-row {

@@ -9,6 +9,8 @@ import {
   getIntent,
   listImplementedIntents,
   listHelpIntents,
+  listPrimaryIntents,
+  listSecondaryIntents,
   renderHelpText,
   serializeCatalog,
 } from '../src/aibot/catalog.mjs';
@@ -63,13 +65,27 @@ describe('catalog 与实际路由一致(防漂移)', () => {
 describe('renderHelpText 群内帮助文案', () => {
   const text = renderHelpText();
 
-  it('按分组渲染,已实现意图（除自引用项）均可见', () => {
+  it('主指令逐条展开(含用法),分组渲染', () => {
     assert.match(text, /📊/);
     assert.match(text, /⚙️/);
-    for (const it of listHelpIntents()) {
-      assert.ok(text.includes(it.usage), `帮助文案缺少指令用法: ${it.usage}`);
+    for (const it of listPrimaryIntents()) {
+      assert.ok(text.includes(it.usage), `帮助文案缺少主指令用法: ${it.usage}`);
     }
-    assert.ok(listHelpIntents().length < listImplementedIntents().length, '帮助应剔除自引用项');
+  });
+
+  it('次指令折叠到页脚一行,但仍让用户知道存在', () => {
+    const folded = listSecondaryIntents();
+    assert.ok(folded.length > 0, '应有次指令被折叠');
+    for (const it of folded) {
+      assert.ok(text.includes(it.label), `页脚缺少折叠指令名: ${it.label}`);
+      // 折叠项不应逐条带说明展开
+      assert.ok(!text.includes(`${it.usage} —`), `折叠指令 ${it.key} 不应展开说明`);
+    }
+  });
+
+  it('帮助自身不自我引用,改为页脚提示', () => {
+    assert.doesNotMatch(text, /^\s*•\s*帮助\s/m);
+    assert.match(text, /完整说明|App/);
   });
 
   it('未实现的意图不出现在帮助里(避免引导到空功能)', () => {
@@ -78,13 +94,25 @@ describe('renderHelpText 群内帮助文案', () => {
     }
   });
 
-  it('帮助自身不自我引用,改为页脚提示', () => {
-    assert.doesNotMatch(text, /^\s*•\s*帮助\s/m);
-    assert.match(text, /菜单/);
-  });
-
   it('行数受控(手机端可读)', () => {
     assert.ok(text.split('\n').length <= 18, `帮助文案过长: ${text.split('\n').length} 行`);
+  });
+});
+
+describe('catalog 主/次指令分级', () => {
+  it('主次集合无重叠且覆盖全部可见意图', () => {
+    const primary = new Set(listPrimaryIntents().map((x) => x.key));
+    const secondary = listSecondaryIntents().map((x) => x.key);
+    for (const key of secondary) assert.ok(!primary.has(key), `${key} 同时是主指令与次指令`);
+    assert.equal(
+      primary.size + secondary.length,
+      listHelpIntents().length,
+      '主+次应等于全部可见意图',
+    );
+  });
+
+  it('主指令数量受控(菜单不能无限膨胀)', () => {
+    assert.ok(listPrimaryIntents().length <= 10, `主指令过多: ${listPrimaryIntents().length}`);
   });
 });
 

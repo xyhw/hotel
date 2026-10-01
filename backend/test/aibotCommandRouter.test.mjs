@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // 命令路由:纯函数核心,依赖注入(db 查询/时间),不依赖真连接。
 // 守护进程把 frame 交给 handleAibotCommand,拿到回复指令(回复 or 主动推送 or 无操作)。
 import {
-  parseCommand,
+  parseIntent,
   handleAibotCommand,
   extractMentionText,
   HANDLER_NO_REPLY,
@@ -64,61 +64,28 @@ describe('extractMentionText', () => {
   });
 });
 
-describe('parseCommand', () => {
+// 注:意图解析的详尽矩阵已迁移到 aibotIntent.test.mjs,
+// 本文件只保留路由必需的连带验证,避免同一断言两处维护。
+describe('parseIntent 与路由的衔接', () => {
   it('识别主指令与参数', () => {
-    let c = parseCommand('价格');
-    assert.equal(c.cmd, 'price');
-    c = parseCommand('今日价格');
-    assert.equal(c.cmd, 'price');
-    c = parseCommand('绑定 HR-AB12CD');
-    assert.equal(c.cmd, 'bind');
-    assert.equal(c.code, 'HR-AB12CD');
-    c = parseCommand('解绑');
-    assert.equal(c.cmd, 'unbind');
-    c = parseCommand('竞对价格');
-    assert.equal(c.cmd, 'competitor');
-    c = parseCommand('最新告警');
-    assert.equal(c.cmd, 'alerts');
-    c = parseCommand('帮助');
-    assert.equal(c.cmd, 'help');
+    assert.equal(parseIntent('价格').intent, 'price');
+    assert.equal(parseIntent('今日价格').intent, 'price');
+    const bind = parseIntent('绑定 HR-AB12CD');
+    assert.equal(bind.intent, 'bind');
+    assert.equal(bind.code, 'HR-AB12CD');
+    assert.equal(parseIntent('解绑').intent, 'unbind');
+    assert.equal(parseIntent('竞对价格').intent, 'competitor');
+    assert.equal(parseIntent('最新告警').intent, 'alerts');
+    assert.equal(parseIntent('帮助').intent, 'help');
   });
 
-  it('未知指令 → help 引导', () => {
-    const c = parseCommand('今天天气怎么样');
-    assert.equal(c.cmd, 'help');
+  it('未知指令 → unknown(由路由层给引导文案)', () => {
+    assert.equal(parseIntent('今天天气怎么样').intent, 'unknown');
   });
 
   it('绑定指令:口令缺失/非法 → bind_usage', () => {
-    const c = parseCommand('绑定');
-    assert.equal(c.cmd, 'bind_usage');
-    const bad = parseCommand('绑定 ABC123XYZ');
-    assert.equal(bad.cmd, 'bind_usage');
-  });
-
-  it('绑定指令容错:无空格/中英文冒号/小写/夹带说明都能抽出同一口令', () => {
-    const expectCode = 'HR-ABC123';
-    const cases = [
-      '绑定 HR-ABC123',
-      '绑定HR-ABC123',
-      '绑定：HR-ABC123',
-      '绑定:hr-abc123',
-      '绑定：HR abc123',
-      '关联 HR-ABC123',
-      '请帮我绑定本店口令 HR-ABC123 谢谢',
-    ];
-    for (const raw of cases) {
-      const c = parseCommand(raw);
-      assert.equal(c.cmd, 'bind', `应识别为绑定: ${raw}`);
-      assert.equal(c.code, expectCode, `口令应归一化: ${raw}`);
-    }
-  });
-
-  it('用户直接甩口令(漏打「绑定」二字)也能绑定', () => {
-    for (const raw of ['HR-ABC123', 'hr-abc123', 'ABC123']) {
-      const c = parseCommand(raw);
-      assert.equal(c.cmd, 'bind', `裸口令应可绑定: ${raw}`);
-      assert.equal(c.code, 'HR-ABC123');
-    }
+    assert.equal(parseIntent('绑定').intent, 'bind_usage');
+    assert.equal(parseIntent('绑定 ABC123XYZ').intent, 'bind_usage');
   });
 
   it('@前缀容错:冒号分隔也可解析(企微客户端可能不带空格)', () => {

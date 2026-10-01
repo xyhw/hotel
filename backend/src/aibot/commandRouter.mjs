@@ -37,7 +37,7 @@ export function extractMentionText(raw) {
   return rest || null;
 }
 
-// 指令识别:别名表由 catalog 派生(单一事实来源),只收已实现意图
+// 指令识别(首词匹配,带同义词)
 export const COMMAND_ALIASES = buildAliasMap();
 
 // 从任意文本中抽取绑定口令(容忍用户在群里随手写法)
@@ -54,33 +54,88 @@ function extractCodeLoose(text) {
   return null;
 }
 
-export function parseCommand(input) {
-  const text = String(input || '').trim();
-  if (!text) return { cmd: 'help' };
+// 槽位:未来天数("未来7天"/"未来 5 天");上限 7 天,与前端展示范围一致
+function extractDays(text) {
+  const m = String(text || '').match(/未来\s*(\d{1,2})\s*天/);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(n, 7);
+}
 
-  // 绑定指令容错解析:
+// 槽位:门店序号。只收 1-9:
+//  1) 显式序数「第 3 家 / 第2个」
+//  2) 独立数字 token(前后必须是分隔符或边界)
+// 严格限制范围是为了不把价格数字(如 388)误读成门店序号。
+function extractIndex(text) {
+  const s = String(text || '');
+  const ordinal = s.match(/第\s*([1-9])\s*(?:家|个|店|间)?/);
+  if (ordinal) return Number(ordinal[1]);
+  const bare = s.match(/(?:^|[\s:：,，])([1-9])(?!\d)/);
+  if (bare) return Number(bare[1]);
+  return undefined;
+}
+
+// 意图识别:精确首词优先 → 长别名包含匹配 → 未命中给 null
+// 设计取舍:
+//  • 只要精确命中就立刻返回,避免口语句式干扰既有严格语义
+//  • 包含匹配取「最长别名」,否则「竞对价格」会被更短的「价格」抢走
+//  • 长度 <2 的别名不参与包含匹配(单字「选」「看」藏在句子里极易误判)
+function matchIntent(text) {
+  const head = String(text || '').split(/[\s:：,，]+/)[0];
+  const exact = COMMAND_ALIASES.get(head);
+  if (exact) return exact;
+
+  let best = null;
+  let bestLen = 0;
+  for (const [alias, key] of COMMAND_ALIASES) {
+    if (alias.length < 2) continue;
+    if (/[?？!！。.]$/.test(alias)) continue; // 带标点的别名只用于精确匹配
+    if (!text.includes(alias)) continue;
+    if (alias.length > bestLen) {
+      best = key;
+      bestLen = alias.length;
+    }
+  }
+  return best;
+}
+
+// 语义意图解析:把「用户怎么说」翻译成「系统怎么做」
+// 返回 { intent, code?, slots } —— slots 内含 index(门店序号)/days(未来天数)
+export function parseIntent(input) {
+  const text = String(input || '').trim();
+  const slots = {};
+  if (!text) return { intent: 'unknown', slots };
+
+  // ---- 绑定指令容错解析(优先级最高:口令可能包含任意字符) ----
   // 含「绑定/关联」→ 从整句中抽取口令(容忍冒号/无空格/中文说明混杂)
   // 只有口令没有关键词(用户直接甩一个口令)→ 也按绑定处理,别让用户卡住
-  const hasBindKeyword = /(?:绑定|关联)/.test(text);
+  // 注:「解除绑定」字面上含「绑定」二字,必须先排除,否则会被误判为绑定指令
+  const isUnbindPhrase = /解绑|解除绑定/.test(text);
+  const hasBindKeyword = !isUnbindPhrase && /(?:绑定|关联)/.test(text);
   if (hasBindKeyword) {
     const code = extractCodeLoose(text);
-    if (!code) return { cmd: 'bind_usage' };
-    return { cmd: 'bind', code };
+    if (!code) return { intent: 'bind_usage', slots };
+    return { intent: 'bind', code, slots };
   }
   const bareCode = extractCodeLoose(text);
   if (bareCode && /^\s*(?:HR[-_\s]?)?[A-Za-z0-9]{6}\s*$/i.test(text)) {
-    return { cmd: 'bind', code: bareCode };
+    return { intent: 'bind', code: bareCode, slots };
   }
 
-  const head = text.split(/[\s:：,，]+/)[0];
-  const cmd = COMMAND_ALIASES.get(head);
-  if (cmd) {
-    if (cmd === 'bind') { // 别名命中但无参数(上面已处理带参形态)
-      return { cmd: 'bind_usage' };
-    }
-    return { cmd };
-  }
-  return { cmd: 'help' };
+  // ---- 槽位抽取 ----
+  // 必须先抽 days 并剔除,否则「未来7天」的 7 会被当成门店序号
+  const days = extractDays(text);
+  if (days != null) slots.days = days;
+  const indexSource = days != null ? text.replace(/未来\s*\d{1,2}\s*天/g, '') : text;
+  const index = extractIndex(indexSource);
+  if (index != null) slots.index = index;
+
+  // ---- 意图识别 ----
+  const intent = matchIntent(text);
+  if (!intent) return { intent: 'unknown', slots };
+  if (intent === 'bind') return { intent: 'bind_usage', slots }; // 别名命中但无参数(上面已处理带参形态)
+  return { intent, slots };
 }
 
 // ---- 依赖契约(由守护进程注入;此处定义默认形态供 IDE 感知) ----
@@ -99,6 +154,20 @@ export function parseCommand(input) {
 // 帮助文案由 catalog 派生(单一事实来源)
 function helpText() {
   return renderHelpText();
+}
+
+// 没听懂时的引导:不直接把整份菜单贴上去(太长),只给最高频几个 + 菜单入口
+function unknownHint() {
+  return [
+    '🤔 没太听懂你的意思',
+    '─'.repeat(20),
+    '你可以试试这样说：',
+    '  • 价格 — 今日各房型最低价',
+    '  • 竞对 — 周边竞对最新比价',
+    '  • 告警 — 最近 5 条预警',
+    '',
+    '💡 回复「指令」查看完整菜单',
+  ].join('\n');
 }
 
 // 房型状态图标:库里是中文枚举,直接沿用,并给紧张类加警示
@@ -208,11 +277,19 @@ export async function handleAibotCommand(frameInfo, deps) {
     const text = extractMentionText(body.text?.content);
     if (!text) return HANDLER_NO_REPLY;
 
-    const { cmd, code } = parseCommand(text);
+    // 注:slots(门店序号/未来天数)要到批次 3/4 才有消费方,此处暂不声明,
+    // 避免出现「声明了但没用」的死变量。
+    const { intent: cmd, code } = parseIntent(text);
     const chatid = body.chatid;
 
     // 帮助与绑定指令:任何群可用
     if (cmd === 'help') return { kind: 'reply', content: helpText() };
+
+    // 未识别的表达:先给「没听懂 + 常见用法」引导。
+    // (批次 5 会在这里接 LLM 意图兜底,失败仍回落本文案)
+    if (cmd === 'unknown') {
+      return { kind: 'reply', content: unknownHint() };
+    }
 
     if (cmd === 'bind' || cmd === 'bind_usage') {
       if (cmd === 'bind_usage') {
@@ -293,8 +370,7 @@ export async function handleAibotCommand(frameInfo, deps) {
       }
       default:
         return { kind: 'reply', content: helpText() };
-    }
-  } catch (err) {
+    }  } catch (err) {
     console.error('[aibot] 指令处理异常:', err.message);
     return { kind: 'reply', content: '😥 指令执行出现错误，请稍后再试。' };
   }

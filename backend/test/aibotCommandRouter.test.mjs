@@ -219,6 +219,28 @@ describe('handleAibotCommand 群消息路由', () => {
     assert.match(out.content, /稍后再试|出现错误/);
   });
 
+  it('听不懂时列出完整可用指令,而不是只给三条示例', async () => {
+    const out = await handleAibotCommand(FRAME('@HotelRadar 今天天气怎么样'), makeDeps());
+    assert.equal(out.kind, 'reply');
+    assert.match(out.content, /没太听懂/);
+    assert.match(out.content, /价格/);
+    assert.match(out.content, /竞对/);
+    assert.match(out.content, /本群酒店/);
+  });
+
+  it('只 @ 机器人、后面没跟指令 → 列出可用指令', async () => {
+    const out = await handleAibotCommand(FRAME('@酒店助手'), makeDeps());
+    assert.equal(out.kind, 'reply');
+    assert.match(out.content, /可用指令/);
+    assert.match(out.content, /概览/);
+    assert.match(out.content, /绑定/);
+  });
+
+  it('群里没 @ 的普通聊天仍不回复', async () => {
+    const out = await handleAibotCommand(FRAME('今天价格怎么样'), makeDeps());
+    assert.equal(out, HANDLER_NO_REPLY);
+  });
+
   it('非群聊消息(单聊) → 返回 NO_REPLY 不处理', async () => {
     const out = await handleAibotCommand(FRAME('@HotelRadar 价格', {
       frame: { body: { chattype: 'single', msgtype: 'text', text: { content: '@HotelRadar 价格' }, from: { userid: 'u1' } } },

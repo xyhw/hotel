@@ -4,8 +4,8 @@
 // 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
 
 import { isBindingCodeValid } from './bindingCode.mjs';
-import { buildAliasMap, renderHelpText } from './catalog.mjs';
-import { relTime, truncateLines } from './replyFormat.mjs';
+import { buildAliasMap, renderHelpText, renderUnknownText } from './catalog.mjs';
+import { displayWidth, padEnd, relTime, truncateLines } from './replyFormat.mjs';
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 
@@ -162,36 +162,40 @@ function helpText() {
   return renderHelpText();
 }
 
-// 没听懂时的引导:不直接把整份菜单贴上去(太长),只给最高频几个 + 菜单入口
+// 没听懂:列出完整可用指令(与「帮助」同一份菜单),避免用户不知道还能说什么
 function unknownHint() {
-  return [
-    '🤔 没太听懂你的意思',
-    '─'.repeat(20),
-    '你可以试试这样说：',
-    '  • 价格 — 今日各房型最低价',
-    '  • 竞对 — 周边竞对最新比价',
-    '  • 告警 — 最近 5 条预警',
-    '',
-    '💡 回复「指令」查看完整菜单',
-  ].join('\n');
+  return renderUnknownText('🤔 没太听懂你的意思，可用指令如下：');
 }
 
 // 房型状态图标:库里是中文枚举,直接沿用,并给紧张类加警示
 const STOCK_ICON = { 充足: '', 偏少: '⚠️', 紧张: '⚠️', 售罄: '🔴' };
 
-// 房型明细行
-// 手机窄屏下「大片补空格」比不对齐更难读,故不做列对齐,
-// 改成紧凑三段的固定 2 空格分隔:名称 / 库存状态 / 价格。
+// 两列对齐:名称补齐到同宽,价格/状态从同一列开始。
+// 名称超过 16 显示宽时不再补空格,避免把价格推到屏幕外。
+function alignNameValue(pairs, { maxName = 16 } = {}) {
+  const rows = pairs.filter(([, value]) => value !== '' && value != null);
+  if (!rows.length) return [];
+  const width = Math.min(maxName, Math.max(...rows.map(([name]) => displayWidth(name))));
+  return rows.map(([name, value]) => `  ${padEnd(name, width)}  ${value}`);
+}
+
+// 房型明细:名称 / 库存状态 / 价格,三列按显示宽度对齐
 function roomLines(rooms, limit = 8) {
   const list = (rooms || []).slice(0, limit);
   if (!list.length) return [];
-  return list.map((r) => {
+  const cells = list.map((r) => {
     const name = String(r.name || '未命名');
     const icon = STOCK_ICON[r.status] || '';
     const stock = [r.status || '', r.stock != null ? `剩 ${r.stock}` : ''].filter(Boolean).join(' ');
     const stockCell = stock ? `${icon} ${stock}`.trim() : '';
     const price = `¥${r.minPrice ?? '-'}`;
-    return `  ${[name, stockCell, price].filter(Boolean).join('  ')}`;
+    return { name, stockCell, price };
+  });
+  const nameWidth = Math.min(16, Math.max(...cells.map((c) => displayWidth(c.name))));
+  const stockWidth = Math.max(...cells.map((c) => displayWidth(c.stockCell)));
+  return cells.map((c) => {
+    const stock = c.stockCell ? `${padEnd(c.stockCell, stockWidth)}  ` : '';
+    return `  ${padEnd(c.name, nameWidth)}  ${stock}${c.price}`;
   });
 }
 
@@ -215,19 +219,19 @@ function fmtPriceBlock(p, binding) {
   ].join('\n'));
 }
 
-// 竞对行:名称 + 价格 + 相对我方差价(同样不做列对齐)
+// 竞对行:店名对齐,价格与差价跟在同一列
 function competitorLines(rows) {
   const mine = rows[0]?.mine;
-  return rows.map((r) => {
+  return alignNameValue(rows.map((r) => {
     const name = String(r.name || '未命名');
     const price = r.minPrice != null ? `¥${r.minPrice}` : '—';
     let diff = '';
     if (mine != null && r.minPrice != null) {
       const d = Math.round(r.minPrice - mine);
-      diff = d > 0 ? `比我们高 ¥${d}` : d < 0 ? `比我们低 ¥${Math.abs(d)}` : '与我们持平';
+      diff = d > 0 ? `高 ¥${d}` : d < 0 ? `低 ¥${Math.abs(d)}` : '持平';
     }
-    return `  ${[name, price, diff].filter(Boolean).join('  ')}`;
-  });
+    return [name, [price, diff].filter(Boolean).join('  ')];
+  }), { maxName: 18 });
 }
 
 function fmtCompetitorBlock(c, binding) {
@@ -260,11 +264,10 @@ function fmtAlertsBlock(alerts, binding) {
 function fmtMyHotels(hotels) {
   const head = '🏨 我的酒店';
   if (!hotels?.length) return [head, '─'.repeat(20), '暂无监控中的酒店。'].join('\n');
-  // 酒店名长短差异大,不做列对齐(中文名一超宽就会错位),价格直接跟名后
-  const lines = hotels.map((h, i) => {
-    const name = String(h.hotelName || h.hotelId || '');
-    return `  ${i + 1}. ${name}   ${h.minPrice ? `¥${h.minPrice}` : '—'}`;
-  });
+  const lines = alignNameValue(hotels.map((h, i) => {
+    const name = `${i + 1}. ${h.hotelName || h.hotelId || ''}`;
+    return [name, h.minPrice ? `¥${h.minPrice}` : '—'];
+  }), { maxName: 20 });
   return truncateLines([
     head,
     '─'.repeat(20),
@@ -464,7 +467,15 @@ export async function handleAibotCommand(frameInfo, deps) {
     if (!body || body.chattype !== 'group') return HANDLER_NO_REPLY;
 
     const text = extractMentionText(body.text?.content);
-    if (!text) return HANDLER_NO_REPLY;
+    // 只 @ 了机器人、后面没跟指令:当作第一次打招呼,列出可用指令。
+    // 企微没有「被拉进群」回调,这是群里能可靠发出菜单的时机。
+    if (!text) {
+      const raw = String(body.text?.content || '').trim();
+      if (raw.startsWith('@')) {
+        return { kind: 'reply', content: renderUnknownText('👋 我是 HotelRadar 助手，可用指令如下：') };
+      }
+      return HANDLER_NO_REPLY;
+    }
 
     // 注:slots(门店序号/未来天数)要到批次 3/4 才有消费方,此处暂不声明,
     // 避免出现「声明了但没用」的死变量。

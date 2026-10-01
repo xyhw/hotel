@@ -209,6 +209,15 @@ export function renderHelpText() {
   return lines.join('\n');
 }
 
+// 听不懂 / 只 @ 了一下:同一份指令清单,前面加一句原因。
+// 不再重复「🤖 HotelRadar 机器人」标题,避免和原因句叠两行。
+// 企微没有「被拉进群」事件,群里第一次被 @ 是能可靠发出菜单的时机。
+export function renderUnknownText(reason) {
+  const menu = renderHelpText().replace(/^[^\n]*\n/, '');
+  if (!reason) return menu;
+  return `${reason}\n${menu}`;
+}
+
 // 供 H5 说明书 / 管理后台指令目录消费的可序列化结构
 export function serializeCatalog() {
   return {

@@ -161,11 +161,15 @@
       <div class="code-exp">有效期至 {{ codeExpiryText }}（过期后重新生成即可）</div>
       <div class="guide-box">
         1. 把机器人拉进「{{ codeState.hotelName }}」的企微群<br />
-        2. 在群里发送：<b>@机器人 绑定 {{ codeState.code }}</b><br />
+        2. 在群里发送指令：
+        <div class="cmd-copy-card" @click="copyCode">
+          <span class="cmd-text">@机器人 绑定 {{ codeState.code }}</span>
+          <span class="cmd-btn">复制指令</span>
+        </div>
         3. 机器人回复「已绑定」即完成
       </div>
       <div class="popup-actions">
-        <van-button block @click="copyCode">复制口令</van-button>
+        <van-button block type="primary" plain @click="copyCode">复制指令</van-button>
         <van-button block type="primary" @click="codeVisible = false">知道了</van-button>
       </div>
     </van-popup>
@@ -189,6 +193,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { showConfirmDialog, showToast } from 'vant'
 import QRCode from 'qrcode'
+import { copyToClipboard } from '../utils/clipboard'
 import {
   addBot,
   createBinding,
@@ -462,11 +467,12 @@ async function unbind(row: HotelBindingRow) {
 
 async function copyCode() {
   const text = `@机器人 绑定 ${codeState.code}`
-  try {
-    await navigator.clipboard.writeText(text)
-    showToast('已复制，粘贴到群里发送即可')
-  } catch {
-    showToast(text)
+  const success = await copyToClipboard(text)
+  if (success) {
+    showToast({ message: '已复制完整指令，粘贴到群里发送即可', duration: 2500 })
+  } else {
+    // 降级给出明确提示
+    showToast({ message: `请手动长按复制：\n${text}`, duration: 4000 })
   }
 }
 
@@ -684,6 +690,39 @@ onMounted(load)
   font-size: 12px;
   color: #d46b08;
   text-align: center;
+}
+
+.cmd-copy-card {
+  margin: 6px 0;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #cce4ff;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cmd-text {
+  font-family: 'SF Mono', Menlo, monospace;
+  font-weight: 700;
+  font-size: 13px;
+  color: #1989fa;
+  user-select: all;
+  -webkit-user-select: all;
+  word-break: break-all;
+}
+
+.cmd-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #1989fa;
+  background: #f0f7ff;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid #a3c9f7;
 }
 
 .guide-box {

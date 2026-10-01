@@ -54,7 +54,7 @@ test('通知行展示双维度状态:通知(webhook)/交互(机器人激活)', (
 test('口令引导话术正确:群里 @机器人 绑定 HR-XXXXXX', () => {
   const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('@机器人 绑定'), '必须给出群里绑定话术')
-  assert.ok(src.includes('复制口令'), '必须提供一键复制口令')
+  assert.ok(src.includes('复制指令') || src.includes('复制口令'), '必须提供一键复制命令/口令')
 })
 
 test('二维码能力:用机器人分享链接渲染二维码(扫码添加)', () => {

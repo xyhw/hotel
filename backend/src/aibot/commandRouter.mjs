@@ -546,32 +546,32 @@ export async function handleAibotCommand(frameInfo, deps) {
 
     switch (cmd) {
       case 'overview': {
-        const o = typeof deps.getOverview === 'function' ? await deps.getOverview(binding.hotelId) : null;
+        const o = typeof deps.getOverview === 'function' ? await deps.getOverview(binding.userId, binding.hotelId) : null;
         return { kind: 'reply', content: fmtOverviewBlock(o, binding) };
       }
       case 'price': {
-        const p = await deps.getTodayPrice(binding.hotelId);
+        const p = await deps.getTodayPrice(binding.userId, binding.hotelId);
         return { kind: 'reply', content: fmtPriceBlock(p, binding) };
       }
       case 'future': {
         const days = slots.days || 7;
-        const f = typeof deps.getFuturePrices === 'function' ? await deps.getFuturePrices(binding.hotelId, days) : null;
+        const f = typeof deps.getFuturePrices === 'function' ? await deps.getFuturePrices(binding.userId, binding.hotelId, days) : null;
         return { kind: 'reply', content: fmtFutureBlock(f, binding, days) };
       }
       case 'stock': {
-        const p = await deps.getTodayPrice(binding.hotelId);
+        const p = await deps.getTodayPrice(binding.userId, binding.hotelId);
         return { kind: 'reply', content: fmtStockBlock(p, binding) };
       }
       case 'advice': {
-        const a = typeof deps.getAdvice === 'function' ? await deps.getAdvice(binding.hotelId) : null;
+        const a = typeof deps.getAdvice === 'function' ? await deps.getAdvice(binding.userId, binding.hotelId) : null;
         return { kind: 'reply', content: fmtAdviceBlock(a, binding) };
       }
       case 'competitor': {
-        const c = await deps.getCompetitorCompare(binding.hotelId);
+        const c = await deps.getCompetitorCompare(binding.userId, binding.hotelId);
         return { kind: 'reply', content: fmtCompetitorBlock(c, binding) };
       }
       case 'alerts': {
-        const alerts = await deps.getRecentAlerts(binding.hotelId, 5);
+        const alerts = await deps.getRecentAlerts(binding.userId, binding.hotelId, 5);
         return { kind: 'reply', content: fmtAlertsBlock(alerts, binding) };
       }
       case 'myhotels': {

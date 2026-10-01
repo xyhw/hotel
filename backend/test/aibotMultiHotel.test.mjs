@@ -163,7 +163,7 @@ describe('一群多店:向后兼容与降级', () => {
   it('数据层只提供 findActiveByChatid(旧契约)时仍可用', async () => {
     const deps = {
       findActiveByChatid: async () => HOTEL_A,
-      getTodayPrice: async (hid) => { assert.equal(hid, 'HA'); return { hotelName: '汉庭·甲店', minPrice: 300, rooms: [] }; },
+      getTodayPrice: async (_userId, hid) => { assert.equal(hid, 'HA'); return { hotelName: '汉庭·甲店', minPrice: 300, rooms: [] }; },
     };
     const text = await reply('价格', deps);
     assert.match(text, /汉庭·甲店/);

@@ -58,7 +58,7 @@ describe('意图登记(批次 3 新指令)', () => {
 describe('概览指令', () => {
   it('汇总价格/房型/今日告警', async () => {
     const text = await reply('概览', makeDeps({
-      getOverview: async (hotelId) => {
+      getOverview: async (userId, hotelId) => {
         assert.equal(hotelId, 'WYN1');
         return {
           hotelName: BINDING.hotelName,
@@ -101,7 +101,7 @@ describe('概览指令', () => {
 describe('未来走势指令', () => {
   it('按天列出未来价格并标注涨跌', async () => {
     const text = await reply('未来', makeDeps({
-      getFuturePrices: async (hotelId, days) => {
+      getFuturePrices: async (userId, hotelId, days) => {
         assert.equal(hotelId, 'WYN1');
         assert.equal(days, 7);
         return {
@@ -125,7 +125,7 @@ describe('未来走势指令', () => {
   it('slots.days 会传给数据层(用户可说「未来3天」)', async () => {
     let askedDays = null;
     await reply('未来3天', makeDeps({
-      getFuturePrices: async (hotelId, days) => {
+      getFuturePrices: async (userId, hotelId, days) => {
         askedDays = days;
         return { hotelName: BINDING.hotelName, days: [] };
       },
@@ -173,7 +173,7 @@ describe('库存房态指令', () => {
 describe('AI建议指令', () => {
   it('输出定价/趋势/库存/行动四段', async () => {
     const text = await reply('建议', makeDeps({
-      getAdvice: async (hotelId) => {
+      getAdvice: async (_userId, hotelId) => {
         assert.equal(hotelId, 'WYN1');
         return {
           hotelName: BINDING.hotelName,

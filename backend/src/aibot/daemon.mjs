@@ -8,6 +8,22 @@ import mongoose from 'mongoose';
 import { handleAibotCommand, HANDLER_NO_REPLY } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
 
+// 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
+//   主采形态(nearby/futurePrices/raw 存在)与竞对补采形态(仅 rooms 价格)。
+// 旧实现取最新一条后用 isMainFormRecord 一刀切,补采形态在最新位时价格/库存
+// 指令误答「暂无数据」(后台明明有价格)。正确姿势:每类指令按自己需要的
+// 字段取「最新一条有该字段的记录」,同时严格限定 userId(数据隔离)。
+// 字段判据与 isMainFormRecord 一致:空数组不算有(首采部分失败会留空)。
+function recordHasRooms(rec) {
+  return Array.isArray(rec?.rooms) && rec.rooms.length > 0;
+}
+function recordHasFuture(rec) {
+  return Array.isArray(rec?.futurePrices) && rec.futurePrices.length > 0;
+}
+function recordHasNearby(rec) {
+  return Array.isArray(rec?.nearby) && rec.nearby.length > 0;
+}
+
 // 机器人连接同步周期:创建/删除机器人后最迟一个周期生效(口令 15 分钟 TTL,延迟无感)
 export const BOT_SYNC_INTERVAL_MS = 15 * 1000;
 
@@ -28,7 +44,10 @@ async function buildDbDeps() {
 }
 
 // 由模型集合构建 commandRouter 依赖契约(生产与测试共用同一实现,测试注入已连接模型)
-function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding }) {
+// 数据作用域铁律:所有查询必须带 userId —— 群内查询的数据归属 = 绑定归属账号。
+// 生产上同一 hotelId 常被多账号同时监控(各账号独立采集),不带 userId 会随机
+// 拿到别人的采集/告警/建议(数据串号)。
+export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding }) {
   return {
     // 按口令找 pending 绑定:口令哈希是查询键
     findPendingByCode: async (code) => {
@@ -85,29 +104,30 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
       const bot = await AibotBot.findById(binding.botRef).select('botId').lean();
       return bot?.botId || null;
     },
-    // 今日价格:主形态最新一条
-    // 注:rooms 必须带上 stock/status —— 「库存」指令依赖这两个字段,
-    // 早期只透传 name/minPrice 会让房态指令拿不到库存信息。
-    getTodayPrice: async (hotelId) => {
-      const { isMainFormRecord } = await import('../services/compareService.mjs');
-      const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
-      if (!rec || !isMainFormRecord(rec)) return null;
+    // 今日价格/房态:取最新一条带 rooms 的记录。
+    // 不用 isMainFormRecord 一刀切 —— 竞对补采形态同样带完整 rooms 价格,
+    // 后台能看到价格,机器人就必须能答(修复「说今天没有价格」)。
+    // 注:rooms 必须带上 stock/status —— 「库存」指令依赖这两个字段。
+    getTodayPrice: async (userId, hotelId) => {
+      const rec = await ScrapeRecord.findOne({ userId, hotelId, rooms: { $exists: true, $ne: [] } })
+        .sort({ scrapedAt: -1 }).lean();
+      if (!rec || !recordHasRooms(rec)) return null;
       return {
         hotelName: rec.hotelName || hotelId,
         minPrice: rec.minPrice,
         rooms: (rec.rooms || []).map((r) => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status })),
       };
     },
-    // 今日概览:把价格/房型结构与今日告警一次聚合(群内一屏看完)
-    getOverview: async (hotelId) => {
-      const { isMainFormRecord } = await import('../services/compareService.mjs');
-      const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
-      if (!rec || !isMainFormRecord(rec)) return null;
+    // 今日概览:价格/房型 + 今日告警一次聚合(群内一屏看完)
+    getOverview: async (userId, hotelId) => {
+      const rec = await ScrapeRecord.findOne({ userId, hotelId, rooms: { $exists: true, $ne: [] } })
+        .sort({ scrapedAt: -1 }).lean();
+      if (!rec || !recordHasRooms(rec)) return null;
       const rooms = rec.rooms || [];
-      // 今日告警:以自然日为界(与 P0 同日去重的口径一致)
+      // 今日告警:以自然日为界(与 P0 同日去重的口径一致);只算本人账号的
       const dayStart = new Date();
       dayStart.setHours(0, 0, 0, 0);
-      const alerts = await Alert.find({ hotelId, sentAt: { $gte: dayStart } })
+      const alerts = await Alert.find({ userId, hotelId, sentAt: { $gte: dayStart } })
         .sort({ sentAt: -1 }).limit(20).lean();
       // 严重度排序:库里的字母序不等于业务优先级,必须在内存里按权重挑
       const rank = { high: 3, medium: 2, low: 1 };
@@ -122,11 +142,11 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
         topAlert: top ? { title: top.title, severity: top.severity } : null,
       };
     },
-    // 未来走势:最新记录里的 futurePrices(采集时已含未来多天)
-    getFuturePrices: async (hotelId, days = 7) => {
-      const { isMainFormRecord } = await import('../services/compareService.mjs');
-      const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
-      if (!rec || !isMainFormRecord(rec)) return null;
+    // 未来走势:最新一条带 futurePrices 的记录(补采形态天然没有,自然跳过)
+    getFuturePrices: async (userId, hotelId, days = 7) => {
+      const rec = await ScrapeRecord.findOne({ userId, hotelId, futurePrices: { $exists: true, $ne: [] } })
+        .sort({ scrapedAt: -1 }).lean();
+      if (!rec || !recordHasFuture(rec)) return null;
       const list = (rec.futurePrices || []).filter((d) => d && d.date).slice(0, days);
       return {
         hotelName: rec.hotelName || hotelId,
@@ -135,8 +155,8 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
     },
     // AI 建议:取最近一条「已生成建议」的记录。
     // 不直接用最新记录 —— 最新一条可能尚未生成建议,那样会误报「暂无建议」。
-    getAdvice: async (hotelId) => {
-      const rec = await ScrapeRecord.findOne({ hotelId, 'pointAdvice.summary': { $nin: ['', null] } })
+    getAdvice: async (userId, hotelId) => {
+      const rec = await ScrapeRecord.findOne({ userId, hotelId, 'pointAdvice.summary': { $nin: ['', null] } })
         .sort({ scrapedAt: -1 }).lean();
       if (!rec) return null;
       const pa = rec.pointAdvice || {};
@@ -149,15 +169,15 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
         generatedAt: pa.generatedAt || null,
       };
     },
-    // 竞对比价:最新记录的 nearby 列表
-    getCompetitorCompare: async (hotelId) => {
-      const { isMainFormRecord } = await import('../services/compareService.mjs');
-      const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
-      if (!rec || !isMainFormRecord(rec)) return null;
+    // 竞对比价:最新一条带 nearby 的记录(补采形态天然没有,自然跳过)
+    getCompetitorCompare: async (userId, hotelId) => {
+      const rec = await ScrapeRecord.findOne({ userId, hotelId, nearby: { $exists: true, $ne: [] } })
+        .sort({ scrapedAt: -1 }).lean();
+      if (!rec || !recordHasNearby(rec)) return null;
       const nearby = (rec.nearby || []).filter((n) => n.minPrice > 0).slice(0, 6);
       return { rows: nearby.map((n) => ({ name: n.name, minPrice: n.minPrice, mine: rec.minPrice })) };
     },
-    getRecentAlerts: async (hotelId, limit) => Alert.find({ hotelId })
+    getRecentAlerts: async (userId, hotelId, limit) => Alert.find({ userId, hotelId })
       .sort({ sentAt: -1 }).limit(limit).lean(),
     // 「我的酒店」指令:该账号监控中的全部酒店 + 最新价
     listUserHotels: async (userId) => {
@@ -252,10 +272,15 @@ export function createDaemon({ pool, models } = {}) {
     const out = await handleAibotCommand(frameInfo, deps);
     if (out === HANDLER_NO_REPLY) return;
     const frame = frameInfo.frame;
-    // 单帧完成式回复(finish=true):命令查询是短事务,不开长流
-    const streamId = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     try {
-      await client.replyStream(frame, streamId, out.content, true);
+      // 进入会话只能用欢迎语接口(replyWelcome),普通流式回复会被企微丢弃
+      if (frameInfo.event === 'enter_chat' && typeof client.replyWelcome === 'function') {
+        await client.replyWelcome(frame, { msgtype: 'text', text: { content: out.content } });
+      } else {
+        // 单帧完成式回复(finish=true):命令查询是短事务,不开长流
+        const streamId = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        await client.replyStream(frame, streamId, out.content, true);
+      }
     } catch (err) {
       console.error('[aibot] 回复失败:', err.message);
     }

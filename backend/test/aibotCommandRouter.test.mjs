@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 // 命令路由:纯函数核心,依赖注入(db 查询/时间),不依赖真连接。
@@ -103,6 +103,8 @@ describe('handleAibotCommand 群消息路由', () => {
     hotelName: '汉庭·郑州测试店',
     chatid: 'CHAT-1',
     status: 'active',
+    // 数据隔离:群内查询按绑定归属账号取数,桩也必须带 userId
+    userId: 'u1',
   };
 
   it('帮助指令:返回指令列表(未激活也可用)', async () => {
@@ -153,7 +155,8 @@ describe('handleAibotCommand 群消息路由', () => {
   it('价格指令:群已激活 → 回复酒店今日价格', async () => {
     const deps = makeDeps({
       findActiveByChatid: async () => BINDING,
-      getTodayPrice: async (hotelId) => {
+      getTodayPrice: async (userId, hotelId) => {
+        assert.equal(userId, 'u1');
         assert.equal(hotelId, 'WYN123');
         return { hotelName: '汉庭·郑州测试店', minPrice: 388, rooms: [{ name: '大床房', minPrice: 388 }, { name: '标间', minPrice: 420 }] };
       },

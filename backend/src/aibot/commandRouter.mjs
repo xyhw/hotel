@@ -5,7 +5,7 @@
 
 import { isBindingCodeValid } from './bindingCode.mjs';
 import { buildAliasMap, renderHelpText, renderUnknownText } from './catalog.mjs';
-import { displayWidth, padEnd, relTime, truncateLines } from './replyFormat.mjs';
+import { relTime, truncateLines } from './replyFormat.mjs';
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 
@@ -170,32 +170,19 @@ function unknownHint() {
 // 房型状态图标:库里是中文枚举,直接沿用,并给紧张类加警示
 const STOCK_ICON = { 充足: '', 偏少: '⚠️', 紧张: '⚠️', 售罄: '🔴' };
 
-// 两列对齐:名称补齐到同宽,价格/状态从同一列开始。
-// 名称超过 16 显示宽时不再补空格,避免把价格推到屏幕外。
-function alignNameValue(pairs, { maxName = 16 } = {}) {
-  const rows = pairs.filter(([, value]) => value !== '' && value != null);
-  if (!rows.length) return [];
-  const width = Math.min(maxName, Math.max(...rows.map(([name]) => displayWidth(name))));
-  return rows.map(([name, value]) => `  ${padEnd(name, width)}  ${value}`);
-}
-
-// 房型明细:名称 / 库存状态 / 价格,三列按显示宽度对齐
-function roomLines(rooms, limit = 8) {
+// 企微手机端不是等宽字体,用空格补齐会散开。
+// 一条两行:名称独占一行,价格和房态在下一行,不靠空格对齐。
+function roomLines(rooms, limit = 4) {
   const list = (rooms || []).slice(0, limit);
   if (!list.length) return [];
-  const cells = list.map((r) => {
+  return list.flatMap((r) => {
     const name = String(r.name || '未命名');
     const icon = STOCK_ICON[r.status] || '';
     const stock = [r.status || '', r.stock != null ? `剩 ${r.stock}` : ''].filter(Boolean).join(' ');
     const stockCell = stock ? `${icon} ${stock}`.trim() : '';
     const price = `¥${r.minPrice ?? '-'}`;
-    return { name, stockCell, price };
-  });
-  const nameWidth = Math.min(16, Math.max(...cells.map((c) => displayWidth(c.name))));
-  const stockWidth = Math.max(...cells.map((c) => displayWidth(c.stockCell)));
-  return cells.map((c) => {
-    const stock = c.stockCell ? `${padEnd(c.stockCell, stockWidth)}  ` : '';
-    return `  ${padEnd(c.name, nameWidth)}  ${stock}${c.price}`;
+    const meta = [stockCell, price].filter(Boolean).join(' · ');
+    return [`• ${name}`, `  ${meta}`];
   });
 }
 
@@ -207,7 +194,7 @@ function fmtPriceBlock(p, binding) {
   const rooms = p.rooms || [];
   const tightCount = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
   const summary = [
-    `最低价   ¥${p.minPrice ?? '-'}`,
+    `最低价 ¥${p.minPrice ?? '-'}`,
     `房型 ${rooms.length} 个${tightCount ? ` · 紧张 ${tightCount}` : ''}`,
   ];
   const detail = roomLines(rooms);
@@ -219,10 +206,10 @@ function fmtPriceBlock(p, binding) {
   ].join('\n'));
 }
 
-// 竞对行:店名对齐,价格与差价跟在同一列
+// 竞对:店名一行,价格和差价下一行。不靠空格对齐。
 function competitorLines(rows) {
   const mine = rows[0]?.mine;
-  return alignNameValue(rows.map((r) => {
+  return rows.flatMap((r) => {
     const name = String(r.name || '未命名');
     const price = r.minPrice != null ? `¥${r.minPrice}` : '—';
     let diff = '';
@@ -230,20 +217,20 @@ function competitorLines(rows) {
       const d = Math.round(r.minPrice - mine);
       diff = d > 0 ? `高 ¥${d}` : d < 0 ? `低 ¥${Math.abs(d)}` : '持平';
     }
-    return [name, [price, diff].filter(Boolean).join('  ')];
-  }), { maxName: 18 });
+    return [`• ${name}`, `  ${[price, diff].filter(Boolean).join(' · ')}`];
+  });
 }
 
 function fmtCompetitorBlock(c, binding) {
   const hotel = binding?.hotelName || '';
-  const rows = (c?.rows || []).slice(0, 6);
+  const rows = (c?.rows || []).slice(0, 4);
   const head = `📊 竞对比价${hotel ? ` · ${hotel}` : ''}`;
   if (!rows.length) return [head, '─'.repeat(20), '暂无竞对比价数据。'].join('\n');
   const mine = rows[0]?.mine;
   return truncateLines([
     head,
     '─'.repeat(20),
-    ...(mine != null ? [`我方最低   ¥${mine}`, ''] : []),
+    ...(mine != null ? [`我方最低 ¥${mine}`, ''] : []),
     '🏨 周边竞对',
     ...competitorLines(rows),
   ].join('\n'));
@@ -264,10 +251,11 @@ function fmtAlertsBlock(alerts, binding) {
 function fmtMyHotels(hotels) {
   const head = '🏨 我的酒店';
   if (!hotels?.length) return [head, '─'.repeat(20), '暂无监控中的酒店。'].join('\n');
-  const lines = alignNameValue(hotels.map((h, i) => {
-    const name = `${i + 1}. ${h.hotelName || h.hotelId || ''}`;
-    return [name, h.minPrice ? `¥${h.minPrice}` : '—'];
-  }), { maxName: 20 });
+  const lines = hotels.flatMap((h, i) => {
+    const name = String(h.hotelName || h.hotelId || '');
+    const price = h.minPrice ? `¥${h.minPrice}` : '—';
+    return [`${i + 1}. ${name}`, `   ${price}`];
+  });
   return truncateLines([
     head,
     '─'.repeat(20),
@@ -308,7 +296,7 @@ function fmtOverviewBlock(o, binding) {
   return truncateLines([
     `📊 今日概览 · ${hotel || '本店'}`,
     '─'.repeat(20),
-    `最低价   ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}`,
+    `最低价 ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}`,
     roomLine,
     alertLine,
     ...(topLine ? ['', topLine] : []),
@@ -326,7 +314,7 @@ function fmtFutureBlock(f, binding, days) {
     const prev = i > 0 ? list[i - 1].minPrice : null;
     const price = d.minPrice ? `¥${Math.round(d.minPrice)}` : '—';
     const arrow = trendArrow(d.minPrice, prev);
-    return `  ${shortDate(d.date)}   ${price}${arrow ? `   ${arrow}` : ''}`;
+    return `• ${shortDate(d.date)} · ${price}${arrow ? ` · ${arrow}` : ''}`;
   });
   return truncateLines([
     `📈 ${title} · ${hotel || '本店'}`,

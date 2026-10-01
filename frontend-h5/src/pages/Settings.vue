@@ -64,7 +64,7 @@
         />
       </van-cell-group>
       <div class="helper-text" style="padding: 0 4px 0 16px">
-        企微群机器人：企业微信群里「添加群机器人」并复制 Webhook 地址粘贴到此处。
+        企微群机器人：企业微信群右上角「···」→「消息推送」→「添加」，复制 Webhook 地址粘贴到此处。
         企微群通知：在「我的 → 智能机器人与群通知」为每家酒店配置通知群，告警按店推送到各自群，支持群里 @ 机器人查询与处理。
       </div>
     </div>
@@ -94,7 +94,7 @@
         clearable
       />
       <div class="helper-text">
-        企业微信群里点「···」→「群机器人」→「新创建一个机器人」，复制 Webhook 地址粘贴到此处。
+        企业微信群右上角点「···」→「消息推送」→「添加」，复制 Webhook 地址粘贴到此处。
       </div>
       <div class="popup-actions">
         <van-button type="primary" block @click="saveWecomKey" :loading="wecomSaving">保存并验证</van-button>

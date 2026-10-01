@@ -105,7 +105,7 @@
         </div>
 
         <div v-if="bots.length" class="section-hint small">
-          配置通知：群设置 → 群机器人 → 添加 → 复制 webhook 地址贴进来即可（无需拉机器人进群）。<br />
+          配置通知：群设置 → 消息推送 → 添加 → 复制 Webhook 地址贴进来即可（无需拉机器人进群）。<br />
           启用交互：把机器人拉进本店群 → 群里发送「@机器人 绑定 口令」→ 机器人回复确认即完成。
         </div>
         <div v-else-if="hasSharedBot" class="section-hint small">
@@ -138,11 +138,11 @@
         placeholder="粘贴群机器人的 webhook 地址或 36 位 Key"
       />
       <div class="guide-box">
-        打开本店企微群 → 右上角群设置 → 群机器人 → 添加机器人 → 复制其 Webhook 地址，
-        粘贴到上面输入框即可（地址或仅 Key 都支持）。
+        打开本店企微群 → 右上角群设置（「···」）→ 消息推送 → 添加 → 复制 Webhook 地址，
+        粘贴到上面输入框即可（完整地址或仅 36 位 Key 都支持）。
       </div>
       <div class="helper-text" v-if="webhookState.bound">
-        当前已配置：{{ webhookState.masked || '已配置' }}（来自群机器人，与智能机器人互相独立）
+        当前已配置：{{ webhookState.masked || '已配置' }}（来自群「消息推送」Webhook，与智能机器人互相独立）
       </div>
       <div class="popup-actions" :class="{ single: !webhookState.bound }">
         <van-button v-if="webhookState.bound" block type="danger" plain @click="clearWebhook" :loading="webhookSaving">

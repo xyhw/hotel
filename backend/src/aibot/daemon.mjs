@@ -57,6 +57,8 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
       return bot?.botId || null;
     },
     // 今日价格:主形态最新一条
+    // 注:rooms 必须带上 stock/status —— 「库存」指令依赖这两个字段,
+    // 早期只透传 name/minPrice 会让房态指令拿不到库存信息。
     getTodayPrice: async (hotelId) => {
       const { isMainFormRecord } = await import('../services/compareService.mjs');
       const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
@@ -64,7 +66,58 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
       return {
         hotelName: rec.hotelName || hotelId,
         minPrice: rec.minPrice,
-        rooms: (rec.rooms || []).map((r) => ({ name: r.name, minPrice: r.minPrice })),
+        rooms: (rec.rooms || []).map((r) => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status })),
+      };
+    },
+    // 今日概览:把价格/房型结构与今日告警一次聚合(群内一屏看完)
+    getOverview: async (hotelId) => {
+      const { isMainFormRecord } = await import('../services/compareService.mjs');
+      const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
+      if (!rec || !isMainFormRecord(rec)) return null;
+      const rooms = rec.rooms || [];
+      // 今日告警:以自然日为界(与 P0 同日去重的口径一致)
+      const dayStart = new Date();
+      dayStart.setHours(0, 0, 0, 0);
+      const alerts = await Alert.find({ hotelId, sentAt: { $gte: dayStart } })
+        .sort({ sentAt: -1 }).limit(20).lean();
+      // 严重度排序:库里的字母序不等于业务优先级,必须在内存里按权重挑
+      const rank = { high: 3, medium: 2, low: 1 };
+      const top = alerts.slice().sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0))[0] || null;
+      return {
+        hotelName: rec.hotelName || hotelId,
+        minPrice: rec.minPrice,
+        roomCount: rooms.length,
+        tightCount: rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length,
+        soldOutCount: rooms.filter((r) => r.status === '售罄').length,
+        alertCount: alerts.length,
+        topAlert: top ? { title: top.title, severity: top.severity } : null,
+      };
+    },
+    // 未来走势:最新记录里的 futurePrices(采集时已含未来多天)
+    getFuturePrices: async (hotelId, days = 7) => {
+      const { isMainFormRecord } = await import('../services/compareService.mjs');
+      const rec = await ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean();
+      if (!rec || !isMainFormRecord(rec)) return null;
+      const list = (rec.futurePrices || []).filter((d) => d && d.date).slice(0, days);
+      return {
+        hotelName: rec.hotelName || hotelId,
+        days: list.map((d) => ({ date: d.date, minPrice: d.minPrice })),
+      };
+    },
+    // AI 建议:取最近一条「已生成建议」的记录。
+    // 不直接用最新记录 —— 最新一条可能尚未生成建议,那样会误报「暂无建议」。
+    getAdvice: async (hotelId) => {
+      const rec = await ScrapeRecord.findOne({ hotelId, 'pointAdvice.summary': { $nin: ['', null] } })
+        .sort({ scrapedAt: -1 }).lean();
+      if (!rec) return null;
+      const pa = rec.pointAdvice || {};
+      return {
+        hotelName: rec.hotelName || hotelId,
+        summary: pa.summary || '',
+        trend: pa.trend || '',
+        inventory: pa.inventory || '',
+        action: pa.action || '',
+        generatedAt: pa.generatedAt || null,
       };
     },
     // 竞对比价:最新记录的 nearby 列表

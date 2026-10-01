@@ -22,7 +22,7 @@ export const INTENTS = [
     usage: '概览',
     aliases: ['概览', '日报', '今日概况', '什么情况', '整体情况'],
     desc: '价格、库存、告警一段话总结',
-    implemented: false,
+    implemented: true,
   },
   {
     key: 'price',
@@ -40,7 +40,7 @@ export const INTENTS = [
     usage: '未来7天',
     aliases: ['未来', '未来7天', '未来价格', '明天', '趋势', '走势'],
     desc: '未来 7 天价格走势',
-    implemented: false,
+    implemented: true,
   },
   {
     key: 'stock',
@@ -49,7 +49,7 @@ export const INTENTS = [
     usage: '库存',
     aliases: ['库存', '房态', '剩余', '还有房吗', '售罄'],
     desc: '各房型库存与紧张情况',
-    implemented: false,
+    implemented: true,
   },
   {
     key: 'competitor',
@@ -76,7 +76,7 @@ export const INTENTS = [
     usage: '建议',
     aliases: ['建议', 'AI建议', '怎么调价', '要不要涨'],
     desc: 'AI 调价与运营建议',
-    implemented: false,
+    implemented: true,
   },
   {
     key: 'myhotels',

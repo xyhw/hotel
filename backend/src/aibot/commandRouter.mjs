@@ -13,9 +13,13 @@ export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 // aibotCatalog.test.mjs 才能真正检出「文案声明了但路由没实现」的漂移)。
 // 新增指令时必须同步:本集合 + 下方 switch + catalog.INTENTS。
 export const HANDLED_INTENT_KEYS = new Set([
+  'overview',
   'price',
+  'future',
+  'stock',
   'competitor',
   'alerts',
+  'advice',
   'myhotels',
   'bind',
   'unbind',
@@ -268,6 +272,118 @@ function fmtMyHotels(hotels) {
   ].join('\n'));
 }
 
+// 数据缺失时的统一话术:不让用户面对空白
+function noData(icon, title, hotel, reason = '可能尚未采集数据') {
+  return [`${icon} ${title}${hotel ? ` · ${hotel}` : ''}`, '─'.repeat(20), `暂无数据（${reason}）。`].join('\n');
+}
+
+// MM-DD:未来走势用短日期,群里不需看年份
+function shortDate(dateStr) {
+  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[2]}-${m[3]}` : String(dateStr || '—');
+}
+
+// 涨跌箭头:相对前一天
+function trendArrow(current, prev) {
+  if (prev == null || current == null) return '';
+  const d = Math.round(current - prev);
+  if (d > 0) return `↑¥${d}`;
+  if (d < 0) return `↓¥${Math.abs(d)}`;
+  return '持平';
+}
+
+function fmtOverviewBlock(o, binding) {
+  const hotel = binding?.hotelName || o?.hotelName || '';
+  if (!o) return noData('📊', '今日概览', hotel);
+  const roomLine = `房型 ${o.roomCount ?? 0} 个${o.soldOutCount ? ` · 售罄 ${o.soldOutCount}` : ''}${o.tightCount ? ` · 紧张 ${o.tightCount}` : ''}`;
+  const alertLine = o.alertCount > 0 ? `今日告警 ${o.alertCount} 条` : '今日无告警 ✅';
+  const topLine = o.alertCount > 0 && o.topAlert
+    ? `${o.topAlert.severity === 'high' ? '🔴' : o.topAlert.severity === 'low' ? '🟢' : '🟡'} ${o.topAlert.title}`
+    : '';
+  return truncateLines([
+    `📊 今日概览 · ${hotel || '本店'}`,
+    '─'.repeat(20),
+    `最低价   ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}`,
+    roomLine,
+    alertLine,
+    ...(topLine ? ['', topLine] : []),
+    '',
+    '💡 回复「价格」看房型明细，回复「建议」看调价建议',
+  ].join('\n'));
+}
+
+function fmtFutureBlock(f, binding, days) {
+  const hotel = binding?.hotelName || f?.hotelName || '';
+  const title = `未来 ${days || 7} 天走势`;
+  const list = (f?.days || []).filter((d) => d && d.date);
+  if (!list.length) return noData('📈', title, hotel);
+  const lines = list.map((d, i) => {
+    const prev = i > 0 ? list[i - 1].minPrice : null;
+    const price = d.minPrice ? `¥${Math.round(d.minPrice)}` : '—';
+    const arrow = trendArrow(d.minPrice, prev);
+    return `  ${shortDate(d.date)}   ${price}${arrow ? `   ${arrow}` : ''}`;
+  });
+  return truncateLines([
+    `📈 ${title} · ${hotel || '本店'}`,
+    '─'.repeat(20),
+    ...lines,
+    '',
+    '💡 ↑↓ 为相对前一天的变化',
+  ].join('\n'));
+}
+
+function fmtStockBlock(p, binding) {
+  const hotel = binding?.hotelName || p?.hotelName || '';
+  const rooms = p?.rooms || [];
+  if (!rooms.length) return noData('🏷️', '今日房态', hotel);
+  const soldOut = rooms.filter((r) => r.status === '售罄').length;
+  const tight = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
+  const summary = [
+    soldOut ? `🔴 售罄 ${soldOut} 个` : '',
+    tight ? `⚠️ 紧张 ${tight} 个` : '',
+    !soldOut && !tight ? '✅ 全部房型库存充足' : '',
+  ].filter(Boolean);
+  return truncateLines([
+    `🏷️ 今日房态 · ${hotel || '本店'}`,
+    '─'.repeat(20),
+    ...summary,
+    '',
+    '房型明细',
+    ...roomLines(rooms),
+  ].join('\n'));
+}
+
+// 剥掉文案里自带的「建议：/建议: 」前缀:库里 action 字段常已带前缀,
+// 渲染时原本会变成「建议动作：建议：…」的重复
+function stripAdvicePrefix(text) {
+  return String(text ?? '').trim().replace(/^建议\s*[：:]\s*/, '');
+}
+
+function fmtAdviceBlock(a, binding) {
+  const hotel = binding?.hotelName || a?.hotelName || '';
+  if (!a) return noData('🤖', 'AI 建议', hotel, '尚未生成建议');
+  // 只输出有内容的段落,避免空标题堆砌
+  const sections = [
+    ['定价参考', a.summary],
+    ['趋势', a.trend],
+    ['库存', a.inventory],
+    ['建议动作', stripAdvicePrefix(a.action)],
+  ].filter(([, v]) => v != null && String(v).trim() !== '');
+  if (!sections.length) return noData('🤖', 'AI 建议', hotel, '尚未生成建议');
+  const body = [];
+  sections.forEach(([label, value], i) => {
+    if (i > 0) body.push('');
+    body.push(`${label}：${String(value).trim()}`);
+  });
+  return truncateLines([
+    `🤖 AI 建议 · ${hotel || '本店'}`,
+    '─'.repeat(20),
+    ...body,
+    '',
+    a.generatedAt ? `💡 基于${relTime(a.generatedAt)}的采集数据` : '💡 建议仅供参考',
+  ].join('\n'));
+}
+
 // ---- 主路由 ----
 export async function handleAibotCommand(frameInfo, deps) {
   try {
@@ -279,7 +395,8 @@ export async function handleAibotCommand(frameInfo, deps) {
 
     // 注:slots(门店序号/未来天数)要到批次 3/4 才有消费方,此处暂不声明,
     // 避免出现「声明了但没用」的死变量。
-    const { intent: cmd, code } = parseIntent(text);
+    // slots 消费方:future 用 days 控制跨度;index 留给批次 4 的多店指令
+    const { intent: cmd, code, slots } = parseIntent(text);
     const chatid = body.chatid;
 
     // 帮助与绑定指令:任何群可用
@@ -338,9 +455,26 @@ export async function handleAibotCommand(frameInfo, deps) {
     }
 
     switch (cmd) {
+      case 'overview': {
+        const o = typeof deps.getOverview === 'function' ? await deps.getOverview(binding.hotelId) : null;
+        return { kind: 'reply', content: fmtOverviewBlock(o, binding) };
+      }
       case 'price': {
         const p = await deps.getTodayPrice(binding.hotelId);
         return { kind: 'reply', content: fmtPriceBlock(p, binding) };
+      }
+      case 'future': {
+        const days = slots.days || 7;
+        const f = typeof deps.getFuturePrices === 'function' ? await deps.getFuturePrices(binding.hotelId, days) : null;
+        return { kind: 'reply', content: fmtFutureBlock(f, binding, days) };
+      }
+      case 'stock': {
+        const p = await deps.getTodayPrice(binding.hotelId);
+        return { kind: 'reply', content: fmtStockBlock(p, binding) };
+      }
+      case 'advice': {
+        const a = typeof deps.getAdvice === 'function' ? await deps.getAdvice(binding.hotelId) : null;
+        return { kind: 'reply', content: fmtAdviceBlock(a, binding) };
       }
       case 'competitor': {
         const c = await deps.getCompetitorCompare(binding.hotelId);

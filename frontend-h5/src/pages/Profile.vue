@@ -62,7 +62,7 @@
         <div class="section-title">功能与服务</div>
         <van-cell-group inset>
           <van-cell title="竞争圈酒店管理" is-link to="/circle/manage" />
-          <van-cell title="告警通知" is-link to="/settings">
+          <van-cell title="告警通知" is-link to="/notify-settings">
             <template #value><span class="menu-hint">企微群推送</span></template>
           </van-cell>
           <van-cell title="智能机器人与群通知" is-link to="/robot-notice">

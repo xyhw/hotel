@@ -4,11 +4,11 @@
     <div class="card">
       <div class="section-group">
         <div class="page-head">
-          <div class="page-title">智能机器人与群通知</div>
+          <div class="page-title">群通知与机器人</div>
           <div class="page-sub">告警推送走群通知(webhook) · 群内互动走智能机器人</div>
         </div>
 
-        <div class="section-title">我的机器人</div>
+        <div class="section-title">{{ isAdmin ? '我的机器人' : '群内交互机器人' }}</div>
         <div class="section-hint">群内指令交互入口 · 也可作为告警兜底推送通道</div>
 
         <template v-if="ownBots.length">
@@ -28,11 +28,12 @@
             </div>
           </div>
         </template>
-        <van-button block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
+        <!-- BotID/Secret 是 daemon 建长连接的组织级凭证:仅管理员可增删改 -->
+        <van-button v-if="isAdmin" block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
           ＋ 添加机器人
         </van-button>
 
-        <div class="section-hint small">
+        <div v-if="isAdmin" class="section-hint small">
           在企业微信管理后台「安全与管理 → 管理工具 → 智能机器人」创建（选 API 模式 + 使用长连接），
           复制 BotID 与 Secret 粘贴到这里；详情页「去使用」菜单里可获取机器人二维码/链接（永久有效）。
         </div>
@@ -61,7 +62,6 @@
         </template>
       </div>
     </div>
-
     <!-- 卡片2: 消息通知(一店一群,双维度:通知 webhook + 交互机器人) -->
     <div class="card">
       <div class="section-group">
@@ -114,7 +114,8 @@
         <div v-else-if="hasSharedBot" class="section-hint small">
           组织已提供共享机器人，可直接为酒店配置通知群或启用群内交互。
         </div>
-        <div v-else class="section-hint small">先添加机器人（或等待管理员配置组织共享机器人），再为酒店配置通知。</div>
+        <div v-else-if="isAdmin" class="section-hint small">先添加机器人（或等待管理员配置组织共享机器人），再为酒店配置通知。</div>
+        <div v-else class="section-hint small">暂无可用的组织机器人，请联系管理员配置共享机器人后再启用群内交互。</div>
       </div>
     </div>
 
@@ -202,6 +203,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { showConfirmDialog, showToast } from 'vant'
 import QRCode from 'qrcode'
 import { copyToClipboard } from '../utils/clipboard'
+import { getProfile } from '../services/profile'
 import {
   addBot,
   createBinding,
@@ -215,6 +217,10 @@ import {
   type AibotBotInfo,
   type HotelBindingRow,
 } from '../services/aibot'
+
+// 角色分流:BotID/Secret 是组织级凭证(daemon 建长连接),仅管理员可管理;
+// 普通用户只需配置群通知 + 用二维码把共享机器人拉进群。
+const isAdmin = ref(false)
 
 // ---- 智能机器人与消息通知 ----
 const bots = ref<AibotBotInfo[]>([])
@@ -294,6 +300,8 @@ function fromNow(iso: string) {
 async function load() {
   loading.value = true
   try {
+    const [profileRes] = await Promise.all([getProfile().catch(() => null)])
+    isAdmin.value = ['admin', 'super_admin'].includes(String(profileRes?.role || ''))
     const { hotels, bots: botList, hasSharedBot: shared } = await listHotelBindings()
     bots.value = botList
     hotelRows.value = hotels

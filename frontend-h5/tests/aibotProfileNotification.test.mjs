@@ -15,10 +15,12 @@ test('「我的」页提供独立菜单入口,不再内嵌机器人卡片', () =
   assert.ok(!src.includes('listHotelBindings'), '「我的」页不再直接拉取绑定数据,保持轻量')
 })
 
-test('独立页注册了 /robot-notice 路由', () => {
+test('独立页注册了 /robot-notice 与 /notify-settings 路由', () => {
   const src = read('../src/router/index.ts')
   assert.ok(src.includes("/robot-notice"), '路由应注册 /robot-notice')
   assert.ok(src.includes('RobotNotice'), '应懒加载 RobotNotice 页面')
+  assert.ok(src.includes('/notify-settings'), '路由应注册告警通知独立页 /notify-settings')
+  assert.ok(src.includes('NotifySettings'), '应懒加载 NotifySettings 页面')
 })
 
 test('RobotNotice 页面提供智能机器人卡片与消息通知卡片(双线:交互+通知)', () => {
@@ -92,33 +94,40 @@ test('RobotNotice 所有弹窗 teleport 到 body(防被 tabbar 遮挡)', () => {
   assert.equal(popupCount, teleportCount, '每个 van-popup 都必须带 teleport="body"')
 })
 
-test('关闭群推送但仍配着 webhook 时给出恢复入口', () => {
-  const src = read('../src/pages/Settings.vue')
-  assert.ok(src.includes('pushNotEnabled'), '应计算「已关闭但仍配 key」状态')
-  assert.ok(src.includes('告警不会进群'), '必须明示后果,避免用户以为已生效')
-  assert.ok(src.includes('恢复群推送'), '必须提供一键恢复')
+test('告警通知独立页:通知配置从账户安全页拆出', () => {
+  const notify = read('../src/pages/NotifySettings.vue')
+  assert.ok(notify.includes('pushNotEnabled'), '应计算「已关闭但仍配 key」状态')
+  assert.ok(notify.includes('告警不会进群'), '必须明示后果,避免用户以为已生效')
+  assert.ok(notify.includes('恢复群推送'), '必须提供一键恢复')
+  assert.ok(notify.includes("saveChannel(null)"), '企微群通知应为默认选项')
+  assert.ok(notify.includes('企微群通知(默认)'), '默认选项应标注「默认」')
+  assert.ok(notify.includes('aibotActiveCount'), '应展示就绪通知群数量')
+  assert.ok(notify.includes('to="/robot-notice"'), '群通知详情应跳转机器人页')
+  // 职责单一:账户安全页不再持有通知逻辑
+  const settings = read('../src/pages/Settings.vue')
+  assert.ok(!settings.includes('updateNotificationConfig'), '账户安全页不应再含通知配置逻辑')
+  assert.ok(!settings.includes('saveChannel'), '账户安全页不应再有通知方式切换')
+  assert.ok(settings.includes('账户安全'), '账户安全页应保留账户安全卡片')
 })
 
-test('我的页有告警通知入口,不再藏在账户安全里', () => {
+test('机器人凭证管理按角色分流:普通用户只看通知与共享机器人', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  assert.ok(src.includes('isAdmin'), '页面应判定管理员角色')
+  assert.ok(src.includes('getProfile'), '应从 profile 取角色')
+  assert.ok(src.includes('v-if="isAdmin"'), '添加机器人按钮与创建说明应仅管理员可见')
+  assert.ok(src.includes('群内交互机器人'), '普通用户视角的卡片标题应中性')
+})
+
+test('我的页有告警通知入口,直达独立页', () => {
   const src = read('../src/pages/Profile.vue')
   assert.ok(src.includes('title="告警通知"'), '我的页应直接出现告警通知')
-  assert.ok(src.includes('to="/settings"'), '告警通知进入设置页')
+  assert.ok(src.includes('to="/notify-settings"'), '告警通知直达独立页,不再进账户安全页')
 })
 
 test('群通知页展示 webhook 推送失败红字', () => {
   const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('row.binding?.lastError'), '酒店行应展示绑定级 lastError')
   assert.ok(src.includes('通道异常'), '红字应标明是通道异常而非机器人连接失败')
-})
-
-test('settings 通知方式支持企微群通知(aibot)选项', () => {
-  const src = read('../src/pages/Settings.vue')
-  assert.ok(src.includes("saveChannel(null)"), '企微群通知应为默认选项(不再要求先显式选 aibot)')
-  assert.ok(src.includes('企微群通知(默认)'), '默认选项应标注「默认」')
-  assert.ok(src.includes('aibotActiveCount'), '应展示就绪通知群数量')
-  assert.ok(src.includes('企微群通知'), '选项名应为「企微群通知」')
-  assert.ok(!src.includes('智能机器人(群通知)'), '旧选项名「智能机器人(群通知)」应已移除')
-  assert.ok(src.includes('to="/robot-notice"'), '群通知详情应跳转独立页')
 })
 
 test('aibot 服务层覆盖机器人CRUD与绑定CRUD与webhook配置', () => {

@@ -43,7 +43,7 @@
           @click="channelVisible = true"
         />
         <van-cell
-          v-if="notif.pushChannel === 'aibot'"
+          v-if="notif.pushChannel !== 'wecom_bot' && notif.pushChannel !== 'app'"
           title="企微群通知"
           :value="aibotChannelLabel"
           is-link
@@ -64,8 +64,8 @@
         />
       </van-cell-group>
       <div v-if="pushNotEnabled" class="push-warn">
-        ⚠️ 已配置企微群机器人，但通知方式仍是「应用内」，告警不会推送到群。
-        <button type="button" class="push-warn-btn" @click="channelVisible = true">去开启</button>
+        ⚠️ 你已关闭群推送，但还配着企微群机器人，告警不会进群。
+        <button type="button" class="push-warn-btn" @click="saveChannel(null)">恢复群推送</button>
       </div>
       <div class="helper-text" style="padding: 0 4px 0 16px">
         企微群机器人：企业微信群右上角「···」→「消息推送」→「添加」，复制 Webhook 地址粘贴到此处。
@@ -77,11 +77,12 @@
     <van-popup teleport="body" v-model:show="channelVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">通知方式</div>
       <van-cell-group inset>
-        <van-cell title="应用内(默认)" :value="notif.pushChannel === null ? '当前' : ''" clickable @click="saveChannel(null)" />
-        <van-cell title="企微群通知" :value="notif.pushChannel === 'aibot' ? '当前' : ''" clickable @click="saveChannel('aibot')" />
+        <van-cell title="应用内(关闭群推送)" :value="notif.pushChannel === 'app' ? '当前' : ''" clickable @click="saveChannel('app')" />
+        <van-cell title="企微群通知(默认)" :value="notif.pushChannel === 'aibot' || notif.pushChannel == null ? '当前' : ''" clickable @click="saveChannel(null)" />
         <van-cell title="企业微信群机器人" :value="notif.pushChannel === 'wecom_bot' ? '当前' : ''" clickable @click="saveChannel('wecom_bot')" />
       </van-cell-group>
-      <div v-if="notif.pushChannel === null" class="helper-text">应用内仅在打开应用时看到告警列表。</div>
+      <div v-if="notif.pushChannel === 'app'" class="helper-text">已关闭群推送，告警只在打开应用时看到。</div>
+      <div v-else-if="notif.pushChannel == null" class="helper-text">默认走企微群通知：酒店群已配置就会推送，未配置则不打扰。</div>
       <div v-else-if="notif.pushChannel === 'aibot'" class="helper-text">
         告警按酒店推送到各自的通知群；需先在「我的 → 智能机器人与群通知」配置至少一个通知群（当前就绪 {{ notif.aibotActiveCount || 0 }} 个）。
       </div>
@@ -182,12 +183,13 @@ const mentionSaving = ref(false)
 
 const notifChannelLabel = computed(() => {
   if (notif.pushChannel === 'wecom_bot') return notif.wecomBotKeyBound ? '企微群机器人' : '待绑定'
-  if (notif.pushChannel === 'aibot') return '企微群通知'
-  return '应用内'
+  if (notif.pushChannel === 'app') return '应用内'
+  if (notif.pushChannel === 'aibot' || notif.pushChannel == null) return '企微群通知'
+  return '企微群通知'
 })
 
-// 配了用户级 webhook 却从没选通道:告警会全部跳过,必须给醒目引导
-const pushNotEnabled = computed(() => notif.pushChannel == null && notif.wecomBotKeyBound)
+// 用户明确关掉群推送、但还留着 webhook:提醒他们可以一键恢复
+const pushNotEnabled = computed(() => notif.pushChannel === 'app' && notif.wecomBotKeyBound)
 
 const aibotChannelLabel = computed(() => {
   const ready = Number(notif.aibotActiveCount || 0)
@@ -202,7 +204,7 @@ async function saveChannel(channel: string | null) {
     const cfg = await updateNotificationConfig({ pushChannel: channel })
     Object.assign(notif, cfg)
     channelVisible.value = false
-    const label = channel === 'wecom_bot' ? '已切换到企微群机器人' : channel === 'aibot' ? '已切换到企微群通知' : '已切换到应用内'
+    const label = channel === 'wecom_bot' ? '已切换到企微群机器人' : channel === 'app' ? '已关闭群推送' : '已切换到企微群通知'
     showToast(label)
   } catch (e: any) {
     showToast(e.message || '切换失败')

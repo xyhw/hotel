@@ -92,11 +92,17 @@ test('RobotNotice 所有弹窗 teleport 到 body(防被 tabbar 遮挡)', () => {
   assert.equal(popupCount, teleportCount, '每个 van-popup 都必须带 teleport="body"')
 })
 
-test('配了 webhook 但未开推送时给出醒目引导', () => {
+test('关闭群推送但仍配着 webhook 时给出恢复入口', () => {
   const src = read('../src/pages/Settings.vue')
-  assert.ok(src.includes('pushNotEnabled'), '应计算「已配 key 但未开推送」状态')
-  assert.ok(src.includes('告警不会推送到群'), '必须明示后果,避免用户以为已生效')
-  assert.ok(src.includes('去开启'), '必须提供一键进入通知方式选择')
+  assert.ok(src.includes('pushNotEnabled'), '应计算「已关闭但仍配 key」状态')
+  assert.ok(src.includes('告警不会进群'), '必须明示后果,避免用户以为已生效')
+  assert.ok(src.includes('恢复群推送'), '必须提供一键恢复')
+})
+
+test('我的页有告警通知入口,不再藏在账户安全里', () => {
+  const src = read('../src/pages/Profile.vue')
+  assert.ok(src.includes('title="告警通知"'), '我的页应直接出现告警通知')
+  assert.ok(src.includes('to="/settings"'), '告警通知进入设置页')
 })
 
 test('群通知页展示 webhook 推送失败红字', () => {
@@ -107,7 +113,8 @@ test('群通知页展示 webhook 推送失败红字', () => {
 
 test('settings 通知方式支持企微群通知(aibot)选项', () => {
   const src = read('../src/pages/Settings.vue')
-  assert.ok(src.includes("saveChannel('aibot')"), '通知方式弹窗应有企微群通知选项')
+  assert.ok(src.includes("saveChannel(null)"), '企微群通知应为默认选项(不再要求先显式选 aibot)')
+  assert.ok(src.includes('企微群通知(默认)'), '默认选项应标注「默认」')
   assert.ok(src.includes('aibotActiveCount'), '应展示就绪通知群数量')
   assert.ok(src.includes('企微群通知'), '选项名应为「企微群通知」')
   assert.ok(!src.includes('智能机器人(群通知)'), '旧选项名「智能机器人(群通知)」应已移除')

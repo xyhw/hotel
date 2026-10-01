@@ -279,7 +279,8 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
     }
 
     if (pushChannel !== undefined) {
-      if (pushChannel === null) update.pushChannel = null;
+      // null 与 app 都表示「不推群」:null 是历史默认,app 是用户显式关闭。
+      if (pushChannel === null || pushChannel === 'app') update.pushChannel = pushChannel;
       else if (pushChannel === 'wecom_bot') {
         const currentKey = update.wecomBotKey !== undefined ? update.wecomBotKey : u.wecomBotKey;
         if (!currentKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定企微群机器人' });
@@ -296,7 +297,7 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
         }
         update.pushChannel = 'aibot';
       } else {
-        return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot / aibot 或 null' });
+        return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot / aibot / app 或 null' });
       }
     }
 

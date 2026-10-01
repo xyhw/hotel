@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { pushAlertNotification } from '../src/services/alertService.mjs';
 import { setWecomBotFetchForTest, resetWecomBotRateStateForTest } from '../src/services/wecomBotService.mjs';
+import * as wecomBot from '../src/services/wecomBotService.mjs';
 
 // ---- fetch 打桩:记录企微 webhook 调用,不真发网络 ----
 let wecomCalls = [];
@@ -65,20 +66,34 @@ describe('pushAlertNotification 通道分流', () => {
     assert.equal(wecomCalls.length, 0);
   });
 
-  it('pushChannel 为空:保持旧行为,走微信模板分支(no_openid 则 skip)', async () => {
-    const user = { pushChannel: null, wechatOpenId: '', openid: '' };
+  it('pushChannel 为空且无任何企微通道:不打扰,回落旧微信模板(no_openid 则 skip)', async () => {
+    const user = { _id: 'u-none', pushChannel: null, wechatOpenId: '', openid: '', wecomBotKey: '' };
+    const deps = { findActiveBindingByHotel: async () => null };
+    const res = await pushAlertNotification(user, PRICE_RULE, 8.5, LATEST, null, deps);
+    assert.equal(res.success, false);
+    assert.equal(res.skipped, 'no_aibot_binding');
+    assert.equal(wecomCalls.length, 0);
+  });
+
+  it('pushChannel 为空但酒店群已就绪:默认走企微群通知', async () => {
+    const user = { _id: 'u-ready', pushChannel: null, wechatOpenId: 'openid-real' };
+    const deps = {
+      findActiveBindingByHotel: async () => ({
+        _id: 'b1', hotelId: 'WYN123', status: 'pending', webhookKey: '693a91f6-1111-2222-3333-444455556666', bot: null,
+      }),
+      sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
+    };
+    const res = await pushAlertNotification(user, PRICE_RULE, 8.5, LATEST, null, deps);
+    assert.equal(res.success, true, '默认必须推群,不再被微信模板腿静默吃掉');
+    assert.equal(wecomCalls.length, 1);
+  });
+
+  it('pushChannel=app:用户显式关闭群推送,只走应用内旧通道', async () => {
+    const user = { pushChannel: 'app', wechatOpenId: '', openid: '', wecomBotKey: '693a91f6-1111-2222-3333-444455556666' };
     const res = await pushAlertNotification(user, PRICE_RULE, 8.5, LATEST, null);
     assert.equal(res.success, false);
     assert.equal(res.skipped, 'no_openid');
     assert.equal(wecomCalls.length, 0);
-  });
-
-  it('pushChannel 为空但用户绑定微信模板:不触企微通道(回归保护)', async () => {
-    const user = { pushChannel: null, wechatOpenId: 'openid-real' };
-    const res = await pushAlertNotification(user, PRICE_RULE, 8.5, LATEST, null);
-    // 旧行为:走 wechatMp.sendPriceAlertMessage,模板未配置时 skipped template_not_configured
-    assert.equal(wecomCalls.length, 0);
-    assert.equal(res.success, false);
   });
 
   it('wecom_bot 发送失败(key 失效):透传 errorType=invalid_key', async () => {

@@ -26,16 +26,17 @@ function roundAlertValue(n) {
 }
 
 // 按用户配置分流推送通道。推送是异步增强，失败仅记日志，不影响告警落库。
-// wecom_bot:企微群机器人(text 消息,支持手机号 @);aibot:智能机器人交互通道(告警卡片,双腿推送);
-// 否则保持旧行为(微信模板/应用内)。
+// wecom_bot:用户级企微群机器人;aibot:按酒店群通知(webhook 主腿,卡片兑底);
+// pushChannel 为空视为默认企微群通知:有群绑定走群,没有则回落用户级 webhook。
+// 只有用户显式选「应用内」(pushChannel=app)才不推群。
 export async function pushAlertNotification(user, rule, value, latest, prev, deps = defaultPushDeps()) {
   if (user?.pushChannel === 'wecom_bot') {
     return pushViaWecomBot(user, rule, value, latest, prev);
   }
-  if (user?.pushChannel === 'aibot') {
-    return pushViaAibot(user, rule, value, latest, prev, deps);
+  if (user?.pushChannel === 'app') {
+    return pushViaWechatMp(user, rule, value, latest, prev);
   }
-  return pushViaWechatMp(user, rule, value, latest, prev);
+  return pushViaAibot(user, rule, value, latest, prev, deps);
 }
 
 // aibot 通道依赖注入(守护进程外生产默认实现;测试注入桩)

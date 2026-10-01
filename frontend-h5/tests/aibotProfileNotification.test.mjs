@@ -92,6 +92,19 @@ test('RobotNotice 所有弹窗 teleport 到 body(防被 tabbar 遮挡)', () => {
   assert.equal(popupCount, teleportCount, '每个 van-popup 都必须带 teleport="body"')
 })
 
+test('配了 webhook 但未开推送时给出醒目引导', () => {
+  const src = read('../src/pages/Settings.vue')
+  assert.ok(src.includes('pushNotEnabled'), '应计算「已配 key 但未开推送」状态')
+  assert.ok(src.includes('告警不会推送到群'), '必须明示后果,避免用户以为已生效')
+  assert.ok(src.includes('去开启'), '必须提供一键进入通知方式选择')
+})
+
+test('群通知页展示 webhook 推送失败红字', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  assert.ok(src.includes('row.binding?.lastError'), '酒店行应展示绑定级 lastError')
+  assert.ok(src.includes('通道异常'), '红字应标明是通道异常而非机器人连接失败')
+})
+
 test('settings 通知方式支持企微群通知(aibot)选项', () => {
   const src = read('../src/pages/Settings.vue')
   assert.ok(src.includes("saveChannel('aibot')"), '通知方式弹窗应有企微群通知选项')

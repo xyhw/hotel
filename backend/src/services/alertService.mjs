@@ -60,6 +60,15 @@ function defaultPushDeps() {
       return sendAibotAlertCard(bindingCtx, payload);
     },
     sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
+    // 群 webhook 主通道成败回写绑定,H5 才能看见通道失效红字。失败不抛,不影响推送主流程。
+    recordBindingPushError: async (bindingId, message) => {
+      if (!bindingId) return;
+      const AibotBinding = (await import('../models/AibotBinding.mjs')).default;
+      await AibotBinding.updateOne(
+        { _id: bindingId },
+        { $set: { lastError: String(message || '').slice(0, 200) } },
+      ).catch(() => {});
+    },
   };
 }
 
@@ -93,15 +102,20 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     webhookKey: binding.webhookKey,
   };
 
-  // 腿1(主):群 webhook 消息推送(text + @手机号)——已配 key 即走此腿,成功即完成
+  // 腿1(主):群 webhook 消息推送(text + @手机号)——已配 key 即走此腿,成功即完成。
+  // 文案本身已带严重度 emoji,不再外加 🔔,避免「🔔 🔴【价格告警】」双图标。
   let wecomOk = false;
   if (pushCtx.webhookKey) {
     const r = await deps.sendWecomBotText(pushCtx.webhookKey, {
-      content: `🔔 ${content.split('\n')[0]}\n${content.split('\n').slice(1).join('\n')}`,
+      content,
       mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
     });
     wecomOk = r?.success === true;
     if (!wecomOk) errors.push(`webhook: ${r?.error || '发送失败'}`);
+    // 成败都回写绑定:失败留红字,成功清掉历史红字。无桩时静默跳过(单测不强制)。
+    if (typeof deps.recordBindingPushError === 'function') {
+      await deps.recordBindingPushError(binding._id, wecomOk ? '' : (r?.error || 'webhook 发送失败'));
+    }
     if (wecomOk) return { success: true };
   }
 

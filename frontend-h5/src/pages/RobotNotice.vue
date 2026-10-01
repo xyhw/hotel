@@ -87,6 +87,7 @@
           <div v-if="row.binding && row.binding.status === 'active' && row.binding.lastMsgAt" class="notify-meta">
             群内最近活跃：{{ fromNow(row.binding.lastMsgAt) }}
           </div>
+          <div v-if="row.binding?.lastError" class="bot-err">⚠️ 通道异常：{{ row.binding.lastError }}</div>
           <div class="notify-ops">
             <template v-if="!row.binding">
               <van-button size="mini" type="primary" @click="openWebhook(row)">配置通知</van-button>

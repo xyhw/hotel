@@ -63,6 +63,10 @@
           @click="mentionVisible = true"
         />
       </van-cell-group>
+      <div v-if="pushNotEnabled" class="push-warn">
+        ⚠️ 已配置企微群机器人，但通知方式仍是「应用内」，告警不会推送到群。
+        <button type="button" class="push-warn-btn" @click="channelVisible = true">去开启</button>
+      </div>
       <div class="helper-text" style="padding: 0 4px 0 16px">
         企微群机器人：企业微信群右上角「···」→「消息推送」→「添加」，复制 Webhook 地址粘贴到此处。
         企微群通知：在「我的 → 智能机器人与群通知」为每家酒店配置通知群，告警按店推送到各自群，支持群里 @ 机器人查询与处理。
@@ -181,6 +185,9 @@ const notifChannelLabel = computed(() => {
   if (notif.pushChannel === 'aibot') return '企微群通知'
   return '应用内'
 })
+
+// 配了用户级 webhook 却从没选通道:告警会全部跳过,必须给醒目引导
+const pushNotEnabled = computed(() => notif.pushChannel == null && notif.wecomBotKeyBound)
 
 const aibotChannelLabel = computed(() => {
   const ready = Number(notif.aibotActiveCount || 0)
@@ -374,5 +381,25 @@ onMounted(() => {
   font-size: 12px;
   color: #888;
   line-height: 1.6;
+}
+
+.push-warn {
+  margin: 8px 16px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff1f0;
+  color: #cf1322;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.push-warn-btn {
+  margin-left: 6px;
+  border: none;
+  background: transparent;
+  color: #1677ff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0;
 }
 </style>

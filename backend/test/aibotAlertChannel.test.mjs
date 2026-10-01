@@ -32,6 +32,7 @@ const USER_ID = 'u-1';
 // 绑定视图:机器人凭证在 bot 上,绑定只带 botRef
 function makeBinding(over = {}) {
   return {
+    _id: 'binding-1',
     userId: USER_ID,
     hotelId: 'WYN123',
     chatid: 'CHAT-1',
@@ -39,6 +40,18 @@ function makeBinding(over = {}) {
     webhookKey: '',
     bot: { botId: 'bot-x', status: 'active' },
     ...over,
+  };
+}
+
+// 记录通道成败回写,供断言 lastError 红字
+function withErrorRecorder(deps) {
+  const writes = [];
+  return {
+    deps: {
+      ...deps,
+      recordBindingPushError: async (bindingId, message) => { writes.push({ bindingId, message }); },
+    },
+    writes,
   };
 }
 
@@ -58,7 +71,7 @@ describe('pushAlertNotification aibot 通道分流', () => {
       wecomMentionMobile: '13800001111',
     };
     const binding = makeBinding({ webhookKey: '693a91f6-1111-2222-3333-444455556666' });
-    const deps = {
+    const wired = withErrorRecorder({
       findActiveBindingByHotel: async (userId, hotelId) => {
         assert.equal(String(userId), USER_ID, '必须按 userId 限定,防多用户同店互串');
         assert.equal(hotelId, 'WYN123');
@@ -66,10 +79,12 @@ describe('pushAlertNotification aibot 通道分流', () => {
       },
       sendAibotAlertCard: async () => { throw new Error('webhook 成功后不得再发卡片'); },
       sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
-    };
-    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, { minPrice: 388 }, deps);
+    });
+    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, { minPrice: 388 }, wired.deps);
     assert.equal(res.success, true);
     assert.equal(res.partial, undefined, '主通道成功应为完整成功,非 partial');
+    assert.equal(wired.writes.length, 1);
+    assert.equal(wired.writes[0].message, '', '主通道成功必须清掉历史红字');
     // webhook 腿:1 条告警(text + @手机号)即完成
     assert.equal(wecomCalls.length, 1);
     assert.deepEqual(wecomCalls[0].body.text.mentioned_mobile_list, ['13800001111']);
@@ -121,15 +136,18 @@ describe('pushAlertNotification aibot 通道分流', () => {
       wecomCalls.push({ url, body: JSON.parse(init.body) });
       return { ok: false, status: 500, json: async () => ({ errcode: 500, errmsg: 'server error' }) };
     });
-    const deps = {
+    const wired = withErrorRecorder({
       findActiveBindingByHotel: async () => binding,
       sendAibotAlertCard: async (b, payload) => stubAibotPush({ binding: b, payload }),
       sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
-    };
-    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, null, deps);
+    });
+    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, null, wired.deps);
     assert.equal(res.success, true, '卡片兑底成功即算触达');
     assert.equal(res.partial, true, '主通道失败但兑底成功应标记 partial');
     assert.match(res.error, /webhook/);
+    assert.equal(wired.writes.length, 1);
+    assert.equal(wired.writes[0].bindingId, 'binding-1');
+    assert.match(wired.writes[0].message, /errcode=500/, 'webhook 失败必须回写绑定红字');
     assert.equal(wecomCalls.length, 1);
     assert.equal(aibotPushes.length, 1, 'webhook 失败后必须补发卡片');
     assert.equal(aibotPushes[0].binding.chatid, 'CHAT-1');

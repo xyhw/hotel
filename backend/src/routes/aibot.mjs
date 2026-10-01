@@ -8,6 +8,7 @@ import { authenticate } from '../middleware/auth.mjs';
 import AibotBot from '../models/AibotBot.mjs';
 import AibotBinding from '../models/AibotBinding.mjs';
 import MonitorList from '../models/MonitorList.mjs';
+import User from '../models/User.mjs';
 import { generateBindingCode, hashBindingCode, BINDING_CODE_TTL_MS } from '../aibot/bindingCode.mjs';
 import { normalizeWecomBotKey, maskWecomBotKey, sendGroupBindingTestMessage } from '../services/wecomBotService.mjs';
 
@@ -305,7 +306,13 @@ router.patch('/bindings/:id/webhook', authenticate, async (req, res, next) => {
     } else {
       const { error, key } = normalizeWecomBotKey(raw);
       if (error) return res.status(400).json({ error });
-      await AibotBinding.updateOne({ _id: binding._id }, { $set: { webhookKey: key } });
+      // 换 key 视为通道修复,清掉上次推送失败留下的红字
+      await AibotBinding.updateOne({ _id: binding._id }, { $set: { webhookKey: key, lastError: '' } });
+      // 从未选过通道时自动切到企微群通知。已显式选择不覆盖。
+      const owner = await User.findById(req.user._id).select('pushChannel');
+      if (owner && owner.pushChannel == null) {
+        await User.updateOne({ _id: owner._id }, { $set: { pushChannel: 'aibot' } });
+      }
     }
     const fresh = await AibotBinding.findById(binding._id).select('+webhookKey');
     res.json({ binding: formatBinding(fresh) });

@@ -106,6 +106,18 @@ describe('通知配置 API /api/auth/me/notification-config', () => {
     const dbu = await User.findById(u._id);
     assert.equal(dbu.wecomBotKey, '693a91f6-1111-2222-3333-444455556666');
     assert.ok(dbu.wecomBotKeyUpdatedAt instanceof Date);
+    assert.equal(dbu.pushChannel, 'wecom_bot', '从未选通道时保存 key 必须自动开启推送');
+    assert.equal(res.body.pushChannel, 'wecom_bot');
+  });
+
+  it('PATCH 保存 key 不覆盖已显式选择的通道', async () => {
+    const u = await createTestUser({ pushChannel: 'aibot' });
+    const res = await api('PATCH', '/api/auth/me/notification-config', {
+      token: tokenFor(u),
+      body: { wecomBotKey: '693a91f6-1111-2222-3333-444455556666' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.pushChannel, 'aibot', '已选 aibot 不得被用户级 key 改成 wecom_bot');
   });
 
   it('PATCH key 非法格式返回 400', async () => {

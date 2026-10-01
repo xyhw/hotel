@@ -268,8 +268,14 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       const { error, key } = normalizeWecomBotKey(wecomBotKey);
       if (error) return res.status(400).json({ error });
       update.wecomBotKey = key;
-      if (key) update.wecomBotKeyUpdatedAt = new Date();
-      else update.pushChannel = null; // 解绑即回落,避免悬浮在已失效的 wecom_bot 通道上
+      if (key) {
+        update.wecomBotKeyUpdatedAt = new Date();
+        // 从未选过通道时自动开启,避免「配了 key 从不推」的静默失效。
+        // 已显式选择(aibot / wecom_bot)不覆盖,用户意愿优先。
+        if (u.pushChannel == null) update.pushChannel = 'wecom_bot';
+      } else {
+        update.pushChannel = null; // 解绑即回落,避免悬浮在已失效的 wecom_bot 通道上
+      }
     }
 
     if (pushChannel !== undefined) {

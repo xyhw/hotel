@@ -348,6 +348,23 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     assert.equal(bad.status, 400);
     const dbAfterBad = await AibotBinding.findById(id).select('+webhookKey');
     assert.equal(dbAfterBad.webhookKey, '693a91f6-9999-8888-7777-666655554444', '非法输入不得破坏原值');
+
+    // 从未选过通道:保存群 webhook 自动切到企微群通知
+    const owner = await User.findById(u._id);
+    assert.equal(owner.pushChannel, 'aibot', '配了群 webhook 必须自动开启推送,避免静默失效');
+  });
+
+  it('保存群 webhook 不覆盖用户已显式选择的通道', async () => {
+    const u = await createTestUser({ pushChannel: 'wecom_bot', wecomBotKey: '693a91f6-1111-2222-3333-444455556666' });
+    await addHotel(u, 'HOTEL-KEEP', '汉庭·保持通道店');
+    await api('POST', '/api/aibot/bots', { token: tokenFor(u), body: { botId: 'bot-keep', botSecret: SECRET } });
+    const created = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-KEEP' } });
+    const res = await api('PATCH', `/api/aibot/bindings/${created.body.binding.id}/webhook`, {
+      token: tokenFor(u), body: { webhookKey: '693a91f6-1111-2222-3333-444455556666' },
+    });
+    assert.equal(res.status, 200);
+    const owner = await User.findById(u._id);
+    assert.equal(owner.pushChannel, 'wecom_bot', '已显式选择的通道不得被自动覆盖');
   });
 
   it('webhook 连通性测试:已配置发给该群;未配置 400;失效 502', async () => {

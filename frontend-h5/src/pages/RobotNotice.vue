@@ -152,6 +152,11 @@
           保存
         </van-button>
       </div>
+      <div v-if="webhookState.bound" class="popup-actions single">
+        <van-button block type="primary" plain @click="testWebhook" :loading="webhookTesting" :disabled="webhookTesting">
+          发送测试消息
+        </van-button>
+      </div>
     </van-popup>
 
     <!-- 弹窗: 绑定口令 -->
@@ -201,6 +206,7 @@ import {
   deleteBot,
   listHotelBindings,
   regenerateBindingCode,
+  testBindingWebhook,
   updateBindingWebhook,
   updateBot,
   type AibotBotInfo,
@@ -223,6 +229,7 @@ const qrDataUrl = ref('')
 // 群通知 webhook 弹窗
 const webhookVisible = ref(false)
 const webhookSaving = ref(false)
+const webhookTesting = ref(false)
 const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', webhookKey: '', bound: false, masked: '' })
 
 const ownBots = computed(() => bots.value.filter((b) => !b.shared))
@@ -397,14 +404,36 @@ async function saveWebhook() {
   if (!key) return showToast('请粘贴 webhook 地址或 Key')
   webhookSaving.value = true
   try {
-    await updateBindingWebhook(webhookState.bindingId, key)
-    showToast('通知已配置，告警将推送到该群')
+    const saved = await updateBindingWebhook(webhookState.bindingId, key)
+    webhookState.webhookKey = ''
+    webhookState.bound = true
+    webhookState.masked = saved.webhookKeyMasked || ''
     webhookVisible.value = false
+    showToast('通知已配置，告警将推送到该群')
     await load()
+    // 保存成功立即发一条测试消息,用户群里亲见才算打通(失败不阻断保存结果)
+    await testWebhook(true)
   } catch (e: any) {
     showToast(e.message || '保存失败')
   } finally {
     webhookSaving.value = false
+  }
+}
+
+// 发送测试消息:silent=true 时不弹「未配置」类提示(用于保存后自动验证)
+async function testWebhook(silent = false) {
+  if (!webhookState.bindingId) {
+    if (!silent) showToast('尚未建立绑定,请先保存 Webhook')
+    return
+  }
+  webhookTesting.value = true
+  try {
+    const res = await testBindingWebhook(webhookState.bindingId)
+    showToast({ message: res.message || '测试消息已发送，请到群里查看', duration: 2500 })
+  } catch (e: any) {
+    showToast({ message: e.message || '测试消息发送失败', duration: 3000 })
+  } finally {
+    webhookTesting.value = false
   }
 }
 

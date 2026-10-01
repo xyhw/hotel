@@ -95,6 +95,12 @@ export async function updateBindingWebhook(id: string, webhookKey: string): Prom
   return res.data.binding as AibotBindingInfo
 }
 
+/** 连通性自验证:向该绑定群发一条测试消息,群内亲见即说明打通 */
+export async function testBindingWebhook(id: string): Promise<{ ok: boolean; message?: string }> {
+  const res = await http.post(`/api/aibot/bindings/${id}/webhook/test`)
+  return res.data
+}
+
 export async function deleteBinding(id: string): Promise<void> {
   await http.delete(`/api/aibot/bindings/${id}`)
 }

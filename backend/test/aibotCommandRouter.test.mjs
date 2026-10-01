@@ -94,6 +94,40 @@ describe('parseCommand', () => {
     const bad = parseCommand('绑定 ABC123XYZ');
     assert.equal(bad.cmd, 'bind_usage');
   });
+
+  it('绑定指令容错:无空格/中英文冒号/小写/夹带说明都能抽出同一口令', () => {
+    const expectCode = 'HR-ABC123';
+    const cases = [
+      '绑定 HR-ABC123',
+      '绑定HR-ABC123',
+      '绑定：HR-ABC123',
+      '绑定:hr-abc123',
+      '绑定：HR abc123',
+      '关联 HR-ABC123',
+      '请帮我绑定本店口令 HR-ABC123 谢谢',
+    ];
+    for (const raw of cases) {
+      const c = parseCommand(raw);
+      assert.equal(c.cmd, 'bind', `应识别为绑定: ${raw}`);
+      assert.equal(c.code, expectCode, `口令应归一化: ${raw}`);
+    }
+  });
+
+  it('用户直接甩口令(漏打「绑定」二字)也能绑定', () => {
+    for (const raw of ['HR-ABC123', 'hr-abc123', 'ABC123']) {
+      const c = parseCommand(raw);
+      assert.equal(c.cmd, 'bind', `裸口令应可绑定: ${raw}`);
+      assert.equal(c.code, 'HR-ABC123');
+    }
+  });
+
+  it('@前缀容错:冒号分隔也可解析(企微客户端可能不带空格)', () => {
+    assert.equal(extractMentionText('@酒店助手：价格'), '价格');
+    assert.equal(extractMentionText('@酒店助手 价格'), '价格');
+    assert.equal(extractMentionText('@酒店助手:绑定HR-ABC123'), '绑定HR-ABC123');
+    assert.equal(extractMentionText('@酒店助手'), null, '只有 @ 无指令不回复');
+    assert.equal(extractMentionText('没 @ 的普通聊天'), null, '无 @ 不处理');
+  });
 });
 
 describe('handleAibotCommand 群消息路由', () => {

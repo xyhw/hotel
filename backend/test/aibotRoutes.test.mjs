@@ -17,6 +17,7 @@ import AibotBot from '../src/models/AibotBot.mjs';
 import AibotBinding from '../src/models/AibotBinding.mjs';
 import MonitorList from '../src/models/MonitorList.mjs';
 import { hashBindingCode } from '../src/aibot/bindingCode.mjs';
+import { setWecomBotFetchForTest, resetWecomBotRateStateForTest } from '../src/services/wecomBotService.mjs';
 
 let server;
 let baseUrl;
@@ -347,6 +348,52 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     assert.equal(bad.status, 400);
     const dbAfterBad = await AibotBinding.findById(id).select('+webhookKey');
     assert.equal(dbAfterBad.webhookKey, '693a91f6-9999-8888-7777-666655554444', '非法输入不得破坏原值');
+  });
+
+  it('webhook 连通性测试:已配置发给该群;未配置 400;失效 502', async () => {
+    const u = await createTestUser();
+    await addHotel(u, 'HOTEL-WHT', '汉庭·测试发送店');
+    await api('POST', '/api/aibot/bots', { token: tokenFor(u), body: { botId: 'bot-wht', botSecret: SECRET } });
+    const created = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-WHT' } });
+    const id = created.body.binding.id;
+
+    // 未配置 webhook → 400
+    const none = await api('POST', `/api/aibot/bindings/${id}/webhook/test`, { token: tokenFor(u) });
+    assert.equal(none.status, 400);
+    assert.match(none.body.error, /尚未配置群 Webhook/);
+
+    // 配好后点测试:验证真的向该群发了一条带门店名的测试消息
+    resetWecomBotRateStateForTest();
+    const sent = [];
+    setWecomBotFetchForTest(async (url, init) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ errcode: 0, errmsg: 'ok' }) };
+    });
+    try {
+      await api('PATCH', `/api/aibot/bindings/${id}/webhook`, {
+        token: tokenFor(u), body: { webhookKey: '693a91f6-1111-2222-3333-444455556666' },
+      });
+      const ok = await api('POST', `/api/aibot/bindings/${id}/webhook/test`, { token: tokenFor(u) });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body.ok, true);
+      assert.equal(sent.length, 1, '应真的发出一条测试消息');
+      assert.ok(String(sent[0].url).includes('693a91f6-1111'), '必须发给该绑定群的 key');
+      assert.match(sent[0].body.text.content, /汉庭·测试发送店/, '测试消息应带门店名,便于群里辨识');
+
+      // key 失效(errcode 9499) → 502 + 针对性文案
+      setWecomBotFetchForTest(async () => ({
+        ok: true, status: 200, json: async () => ({ errcode: 9499, errmsg: 'invalid webhook url' }),
+      }));
+      const invalid = await api('POST', `/api/aibot/bindings/${id}/webhook/test`, { token: tokenFor(u) });
+      assert.equal(invalid.status, 502);
+      assert.match(invalid.body.error, /失效/);
+    } finally {
+      setWecomBotFetchForTest(null);
+    }
+
+    // 别人的绑定不能测(防串扰)
+    const other = await createTestUser();
+    assert.equal((await api('POST', `/api/aibot/bindings/${id}/webhook/test`, { token: tokenFor(other) })).status, 404);
   });
 
   it('跨账号重复添加同一 botId → 409(全局唯一,防双连接互踢)', async () => {

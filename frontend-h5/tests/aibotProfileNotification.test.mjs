@@ -51,6 +51,15 @@ test('通知行展示双维度状态:通知(webhook)/交互(机器人激活)', (
   assert.ok(src.includes('清除群通知'), '应支持清除 webhook(仅清通知不动交互)')
 })
 
+test('Webhook 连通性自验证:保存后自动发测试消息 + 手动测试按钮', () => {
+  const page = read('../src/pages/RobotNotice.vue')
+  assert.ok(page.includes('testBindingWebhook'), '应调用 webhook 测试发送接口')
+  assert.ok(page.includes('发送测试消息'), '弹窗应提供手动「发送测试消息」按钮')
+  assert.ok(page.includes('await testWebhook(true)'), '保存成功后应自动发一条测试消息(群里亲见才算打通)')
+  const svc = read('../src/services/aibot.ts')
+  assert.ok(svc.includes('webhook/test'), '服务层应覆盖 webhook 测试接口')
+})
+
 test('口令引导话术正确:群里 @机器人 绑定 HR-XXXXXX', () => {
   const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('@机器人 绑定'), '必须给出群里绑定话术')

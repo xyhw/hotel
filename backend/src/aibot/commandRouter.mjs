@@ -3,19 +3,23 @@
 // 纯函数核心(handleAibotCommand + 注入 deps),守护进程负责接线与发送,
 // 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
 
-import { normalizeBindingCode, isBindingCodeValid } from './bindingCode.mjs';
+import { isBindingCodeValid } from './bindingCode.mjs';
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 
 // ---- 文本解析 ----
 
 // 剥离 @机器人 前缀;非 @ 开头返回 null(单聊/闲聊不处理)
+// 容忍:空格分隔、无空格、中英文冒号/逗号分隔
+// 注:@ 后逐个 token 无法区分“机器人名”与“指令”(企微只给 aibotid 不给名字),
+// 故遇到无边界的粘连写法(@助手价格)仍按无法解析处理,避免误拆。
 export function extractMentionText(raw) {
   const s = String(raw || '').trim();
   if (!s) return null;
-  const m = s.match(/^@\S+\s+(.+)$/s);
+  const m = s.match(/^@[^\s:：,，]+[\s:：,，]+(.*)$/s);
   if (!m) return null;
-  return m[1].trim();
+  const rest = m[1].trim();
+  return rest || null;
 }
 
 // 指令识别(首词匹配,带同义词)
@@ -29,20 +33,39 @@ const COMMAND_ALIASES = [
   ['help', ['帮助', '指令', '怎么用', '你能干什么']],
 ];
 
+// 从任意文本中抽取绑定口令(容忍用户在群里随手写法)
+// 支持: HR-ABC123 / hr-abc123 / HR ABC123 / 前带冒号或无关说明 / 裸 6 位口令
+// 约束: 口令必须独立成词(前后不是字母数字),因此 “ABC123XYZ” 仍视为非法
+function extractCodeLoose(text) {
+  const s = String(text || '');
+  // 1. 显式 HR 前缀(允许 - _ 空格 分隔),后接 6 位字母数字且必须独立成词
+  const prefixed = s.match(/HR[-_\s]?([A-Za-z0-9]{6})(?![A-Za-z0-9])/i);
+  if (prefixed) return `HR-${prefixed[1].toUpperCase()}`;
+  // 2. 独立成词的 6 位字母数字(用户漏打或漏抄 HR- 前缀)
+  const bare = s.match(/(?:^|[^A-Za-z0-9])([A-Za-z0-9]{6})(?![A-Za-z0-9])/);
+  if (bare) return `HR-${bare[1].toUpperCase()}`;
+  return null;
+}
+
 export function parseCommand(input) {
   const text = String(input || '').trim();
   if (!text) return { cmd: 'help' };
 
-  // 绑定指令带参数,单独解析
-  const bindMatch = text.match(/^(?:绑定|关联)\s*(.*)$/);
-  if (bindMatch) {
-    const codeStr = bindMatch[1]?.trim() || '';
-    const code = codeStr ? normalizeBindingCode(codeStr) : null;
+  // 绑定指令容错解析:
+  // 含「绑定/关联」→ 从整句中抽取口令(容忍冒号/无空格/中文说明混杂)
+  // 只有口令没有关键词(用户直接甩一个口令)→ 也按绑定处理,别让用户卡住
+  const hasBindKeyword = /(?:绑定|关联)/.test(text);
+  if (hasBindKeyword) {
+    const code = extractCodeLoose(text);
     if (!code) return { cmd: 'bind_usage' };
     return { cmd: 'bind', code };
   }
+  const bareCode = extractCodeLoose(text);
+  if (bareCode && /^\s*(?:HR[-_\s]?)?[A-Za-z0-9]{6}\s*$/i.test(text)) {
+    return { cmd: 'bind', code: bareCode };
+  }
 
-  const head = text.split(/\s+/)[0];
+  const head = text.split(/[\s:：,，]+/)[0];
   for (const [cmd, aliases] of COMMAND_ALIASES) {
     if (aliases.includes(head)) {
       if (cmd === 'bind') { // 别名命中但无参数(上面已处理带参形态)

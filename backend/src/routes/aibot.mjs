@@ -9,7 +9,7 @@ import AibotBot from '../models/AibotBot.mjs';
 import AibotBinding from '../models/AibotBinding.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { generateBindingCode, hashBindingCode, BINDING_CODE_TTL_MS } from '../aibot/bindingCode.mjs';
-import { normalizeWecomBotKey, maskWecomBotKey } from '../services/wecomBotService.mjs';
+import { normalizeWecomBotKey, maskWecomBotKey, sendGroupBindingTestMessage } from '../services/wecomBotService.mjs';
 
 const router = Router();
 
@@ -309,6 +309,24 @@ router.patch('/bindings/:id/webhook', authenticate, async (req, res, next) => {
     }
     const fresh = await AibotBinding.findById(binding._id).select('+webhookKey');
     res.json({ binding: formatBinding(fresh) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 连通性自验证:立刻向该绑定群发一条测试消息,群内亲见即说明通道打通。
+// 与用户级 /me/wecom-bot/test 同思路,但带门店名方便群里辨识。
+router.post('/bindings/:id/webhook/test', authenticate, async (req, res, next) => {
+  try {
+    const binding = await AibotBinding.findOne({ _id: req.params.id, userId: req.user._id }).select('+webhookKey');
+    if (!binding) return res.status(404).json({ error: '绑定不存在' });
+    if (!binding.webhookKey) return res.status(400).json({ error: '尚未配置群 Webhook,请先粘贴地址或 Key 并保存' });
+    const result = await sendGroupBindingTestMessage(binding.webhookKey, { hotelName: binding.hotelName || '' });
+    if (result.success) return res.json({ ok: true, message: '测试消息已发送,请到群里查看' });
+    res.status(502).json({
+      error: result.errorType === 'invalid_key' ? 'Webhook 已失效,请在群里重新复制「消息推送」地址' : result.error || '发送失败',
+      errorType: result.errorType,
+    });
   } catch (err) {
     next(err);
   }

@@ -184,19 +184,21 @@ export function buildAliasMap() {
 }
 
 const HELP_TITLE = '🤖 HotelRadar 机器人';
+// 现在帮助菜单是 Markdown 版式,标题行自带加粗,HELP_TITLE 仅作内部标识
 const HELP_FOOTER = '💡 完整说明见 App「我的 → 智能机器人与群通知」';
 
-// 群内帮助文案:主指令带说明展开 + 次指令页脚汇总
+// 群内帮助文案:主指令带说明展开 + 次指令页脚汇总。
+// Markdown 版式:分组标题加粗、指令用原生无序列表(企微渲染最稳)。
 // 行数必须可控(手机端免滚动):当前约 15 行
 export function renderHelpText() {
-  const lines = [HELP_TITLE, '─'.repeat(20)];
+  const lines = ['**🤖 HotelRadar 机器人**'];
   const groups = INTENT_GROUPS.filter((g) => listPrimaryIntents().some((it) => it.group === g.key));
 
-  groups.forEach((group, gi) => {
-    if (gi > 0) lines.push('');
-    lines.push(`${group.icon} ${group.title}`);
+  groups.forEach((group) => {
+    lines.push('');
+    lines.push(`${group.icon} **${group.title}**`);
     for (const it of listPrimaryIntents().filter((x) => x.group === group.key)) {
-      lines.push(`  • ${it.usage} — ${it.desc}`);
+      lines.push(`- ${it.usage} — ${it.desc}`);
     }
   });
 
@@ -210,10 +212,10 @@ export function renderHelpText() {
 }
 
 // 听不懂 / 只 @ 了一下:同一份指令清单,前面加一句原因。
-// 不再重复「🤖 HotelRadar 机器人」标题,避免和原因句叠两行。
+// Markdown 版式不再重复标题,原因句后接菜单。
 // 企微没有「被拉进群」事件,群里第一次被 @ 是能可靠发出菜单的时机。
 export function renderUnknownText(reason) {
-  const menu = renderHelpText().replace(/^[^\n]*\n/, '');
+  const menu = renderHelpText();
   if (!reason) return menu;
   return `${reason}\n${menu}`;
 }

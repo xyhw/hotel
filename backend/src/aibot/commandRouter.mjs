@@ -5,7 +5,7 @@
 
 import { isBindingCodeValid } from './bindingCode.mjs';
 import { buildAliasMap, renderHelpText, renderUnknownText } from './catalog.mjs';
-import { relTime, truncateLines } from './replyFormat.mjs';
+import { relTime, table, truncateLines } from './replyFormat.mjs';
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 
@@ -170,104 +170,102 @@ function unknownHint() {
 // 房型状态图标:库里是中文枚举,直接沿用,并给紧张类加警示
 const STOCK_ICON = { 充足: '', 偏少: '⚠️', 紧张: '⚠️', 售罄: '🔴' };
 
-// 企微手机端不是等宽字体,用空格补齐会散开。
-// 一条两行:名称独占一行,价格和房态在下一行,不靠空格对齐。
-function roomLines(rooms, limit = 4) {
+// 企微按 markdown_v2 渲染流式回复:表格/列表/加粗是原生语法,显示最稳。
+// 房型明细改三列表格(房型/房态/价格),不再手写空格对齐。
+function roomTable(rooms, limit = 8) {
   const list = (rooms || []).slice(0, limit);
-  if (!list.length) return [];
-  return list.flatMap((r) => {
-    const name = String(r.name || '未命名');
-    const icon = STOCK_ICON[r.status] || '';
-    const stock = [r.status || '', r.stock != null ? `剩 ${r.stock}` : ''].filter(Boolean).join(' ');
-    const stockCell = stock ? `${icon} ${stock}`.trim() : '';
-    const price = `¥${r.minPrice ?? '-'}`;
-    const meta = [stockCell, price].filter(Boolean).join(' · ');
-    return [`• ${name}`, `  ${meta}`];
-  });
+  if (!list.length) return '';
+  return table(
+    ['房型', '房态', '价格'],
+    list.map((r) => {
+      const icon = STOCK_ICON[r.status] || '';
+      const stock = [r.status || '', r.stock != null ? `剩 ${r.stock}` : ''].filter(Boolean).join(' ');
+      const stockCell = stock ? `${icon} ${stock}`.trim() : '—';
+      return [String(r.name || '未命名'), stockCell, `¥${r.minPrice ?? '-'}`];
+    }),
+  );
 }
 
 function fmtPriceBlock(p, binding) {
   const hotel = binding?.hotelName || p?.hotelName || '';
   if (!p) {
-    return [`📊 今日价格${hotel ? ` · ${hotel}` : ''}`, '─'.repeat(20), '暂无今日价格数据（可能尚未采集）。'].join('\n');
+    return [`📊 今日价格${hotel ? ` · ${hotel}` : ''}`, '暂无今日价格数据（可能尚未采集）。'].join('\n');
   }
   const rooms = p.rooms || [];
   const tightCount = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
   const summary = [
-    `最低价 ¥${p.minPrice ?? '-'}`,
+    `**最低价 ¥${p.minPrice ?? '-'}**`,
     `房型 ${rooms.length} 个${tightCount ? ` · 紧张 ${tightCount}` : ''}`,
   ];
-  const detail = roomLines(rooms);
+  const detail = roomTable(rooms);
   return truncateLines([
-    `📊 今日价格 · ${hotel || '本店'}`,
-    '─'.repeat(20),
+    `**📊 今日价格** · ${hotel || '本店'}`,
     ...summary,
-    ...(detail.length ? ['', '🏷️ 房型明细', ...detail] : []),
+    ...(detail ? ['', detail] : []),
   ].join('\n'));
 }
 
-// 竞对:店名一行,价格和差价下一行。不靠空格对齐。
-function competitorLines(rows) {
+// 竞对价差文案:独立函数,避免嵌套三元难读
+function diffText(d) {
+  if (d > 0) return `高 ¥${d}`;
+  if (d < 0) return `低 ¥${Math.abs(d)}`;
+  return '持平';
+}
+
+// 竞对:三列表格(店名/价格/差价),Markdown 原生渲染
+function competitorTable(rows) {
   const mine = rows[0]?.mine;
-  return rows.flatMap((r) => {
-    const name = String(r.name || '未命名');
-    const price = r.minPrice != null ? `¥${r.minPrice}` : '—';
-    let diff = '';
-    if (mine != null && r.minPrice != null) {
-      const d = Math.round(r.minPrice - mine);
-      diff = d > 0 ? `高 ¥${d}` : d < 0 ? `低 ¥${Math.abs(d)}` : '持平';
-    }
-    return [`• ${name}`, `  ${[price, diff].filter(Boolean).join(' · ')}`];
-  });
+  return table(
+    ['竞对', '价格', '与我价差'],
+    rows.map((r) => {
+      const price = r.minPrice != null ? `¥${r.minPrice}` : '—';
+      let diff = '—';
+      if (mine != null && r.minPrice != null) {
+        diff = diffText(Math.round(r.minPrice - mine));
+      }
+      return [String(r.name || '未命名'), price, diff];
+    }),
+  );
 }
 
 function fmtCompetitorBlock(c, binding) {
   const hotel = binding?.hotelName || '';
-  const rows = (c?.rows || []).slice(0, 4);
-  const head = `📊 竞对比价${hotel ? ` · ${hotel}` : ''}`;
-  if (!rows.length) return [head, '─'.repeat(20), '暂无竞对比价数据。'].join('\n');
+  const rows = (c?.rows || []).slice(0, 6);
+  const head = `**📊 竞对比价** · ${hotel || ''}`;
+  if (!rows.length) return `${head}\n暂无竞对比价数据。`;
   const mine = rows[0]?.mine;
   return truncateLines([
     head,
-    '─'.repeat(20),
-    ...(mine != null ? [`我方最低 ¥${mine}`, ''] : []),
-    '🏨 周边竞对',
-    ...competitorLines(rows),
+    ...(mine != null ? [`**我方最低 ¥${mine}**`, ''] : []),
+    competitorTable(rows),
   ].join('\n'));
 }
 
 function fmtAlertsBlock(alerts, binding) {
   const hotel = binding?.hotelName || '';
-  const head = `🔔 最近告警${hotel ? ` · ${hotel}` : ''}`;
-  if (!alerts?.length) return [head, '─'.repeat(20), '✅ 最近无告警。'].join('\n');
+  const head = `**🔔 最近告警** · ${hotel || ''}`;
+  if (!alerts?.length) return `${head}\n✅ 最近无告警。`;
   const icon = { high: '🔴', medium: '🟡', low: '🟢' };
   const lines = alerts.slice(0, 5).map((a) => {
-    const when = a.sentAt ? `   ${relTime(a.sentAt)}` : '';
-    return `  ${icon[a.severity] || '⚪'} ${a.title || '告警'}${when}`;
+    const when = a.sentAt ? `（${relTime(a.sentAt)}）` : '';
+    return `${icon[a.severity] || '⚪'} ${a.title || '告警'}${when}`;
   });
-  return truncateLines([head, '─'.repeat(20), ...lines].join('\n'));
+  return truncateLines([head, ...lines.map((l) => `- ${l}`)].join('\n'));
 }
 
 function fmtMyHotels(hotels) {
-  const head = '🏨 我的酒店';
-  if (!hotels?.length) return [head, '─'.repeat(20), '暂无监控中的酒店。'].join('\n');
-  const lines = hotels.flatMap((h, i) => {
-    const name = String(h.hotelName || h.hotelId || '');
-    const price = h.minPrice ? `¥${h.minPrice}` : '—';
-    return [`${i + 1}. ${name}`, `   ${price}`];
-  });
-  return truncateLines([
-    head,
-    '─'.repeat(20),
-    ...lines,
-    '',
-    '💡 在对应店的群里提问，查的就是那家店',
-  ].join('\n'));
+  const head = '**🏨 我的酒店**';
+  if (!hotels?.length) return `${head}\n暂无监控中的酒店。`;
+  const t = table(
+    ['#', '酒店', '最低价'],
+    hotels.map((h, i) => [String(i + 1), String(h.hotelName || h.hotelId || ''), h.minPrice ? `¥${h.minPrice}` : '—']),
+  );
+  return truncateLines([head, t, '💡 在对应店的群里提问，查的就是那家店'].join('\n'));
 }
 
 // 数据缺失时的统一话术:不让用户面对空白
 function noData(icon, title, hotel, reason = '可能尚未采集数据') {
-  return [`${icon} ${title}${hotel ? ` · ${hotel}` : ''}`, '─'.repeat(20), `暂无数据（${reason}）。`].join('\n');
+  return `${icon} ${title}${hotel ? ` · ${hotel}` : ''}\n暂无数据（${reason}）。`;
 }
 
 // MM-DD:未来走势用短日期,群里不需看年份
@@ -294,12 +292,11 @@ function fmtOverviewBlock(o, binding) {
     ? `${o.topAlert.severity === 'high' ? '🔴' : o.topAlert.severity === 'low' ? '🟢' : '🟡'} ${o.topAlert.title}`
     : '';
   return truncateLines([
-    `📊 今日概览 · ${hotel || '本店'}`,
-    '─'.repeat(20),
-    `最低价 ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}`,
+    `**📊 今日概览** · ${hotel || '本店'}`,
+    `**最低价 ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}**`,
     roomLine,
     alertLine,
-    ...(topLine ? ['', topLine] : []),
+    ...(topLine ? [topLine] : []),
     '',
     '💡 回复「价格」看房型明细，回复「建议」看调价建议',
   ].join('\n'));
@@ -310,16 +307,18 @@ function fmtFutureBlock(f, binding, days) {
   const title = `未来 ${days || 7} 天走势`;
   const list = (f?.days || []).filter((d) => d && d.date);
   if (!list.length) return noData('📈', title, hotel);
-  const lines = list.map((d, i) => {
-    const prev = i > 0 ? list[i - 1].minPrice : null;
-    const price = d.minPrice ? `¥${Math.round(d.minPrice)}` : '—';
-    const arrow = trendArrow(d.minPrice, prev);
-    return `• ${shortDate(d.date)} · ${price}${arrow ? ` · ${arrow}` : ''}`;
-  });
+  const t = table(
+    ['日期', '价格', '涨跌'],
+    list.map((d, i) => {
+      const prev = i > 0 ? list[i - 1].minPrice : null;
+      const price = d.minPrice ? `¥${Math.round(d.minPrice)}` : '—';
+      const arrow = trendArrow(d.minPrice, prev) || '—';
+      return [shortDate(d.date), price, arrow];
+    }),
+  );
   return truncateLines([
-    `📈 ${title} · ${hotel || '本店'}`,
-    '─'.repeat(20),
-    ...lines,
+    `**📈 ${title}** · ${hotel || '本店'}`,
+    t,
     '',
     '💡 ↑↓ 为相对前一天的变化',
   ].join('\n'));
@@ -337,12 +336,10 @@ function fmtStockBlock(p, binding) {
     !soldOut && !tight ? '✅ 全部房型库存充足' : '',
   ].filter(Boolean);
   return truncateLines([
-    `🏷️ 今日房态 · ${hotel || '本店'}`,
-    '─'.repeat(20),
+    `**🏷️ 今日房态** · ${hotel || '本店'}`,
     ...summary,
     '',
-    '房型明细',
-    ...roomLines(rooms),
+    roomTable(rooms),
   ].join('\n'));
 }
 
@@ -363,14 +360,9 @@ function fmtAdviceBlock(a, binding) {
     ['建议动作', stripAdvicePrefix(a.action)],
   ].filter(([, v]) => v != null && String(v).trim() !== '');
   if (!sections.length) return noData('🤖', 'AI 建议', hotel, '尚未生成建议');
-  const body = [];
-  sections.forEach(([label, value], i) => {
-    if (i > 0) body.push('');
-    body.push(`${label}：${String(value).trim()}`);
-  });
+  const body = sections.map(([label, value]) => `- **${label}**：${String(value).trim()}`);
   return truncateLines([
-    `🤖 AI 建议 · ${hotel || '本店'}`,
-    '─'.repeat(20),
+    `**🤖 AI 建议** · ${hotel || '本店'}`,
     ...body,
     '',
     a.generatedAt ? `💡 基于${relTime(a.generatedAt)}的采集数据` : '💡 建议仅供参考',
@@ -432,20 +424,22 @@ function outOfRangeHint(list) {
 
 function fmtChatHotelsBlock(list) {
   const ordered = orderForDisplay(list);
-  const head = '🏨 本群已绑定门店';
+  const head = '**🏨 本群已绑定门店**';
   if (!ordered.length) {
-    return ['ℹ️ 本群尚未绑定酒店', '─'.repeat(20), '在 App「我的 → 智能机器人与群通知」生成口令后，发送：绑定 <口令>'].join('\n');
+    return 'ℹ️ 本群尚未绑定酒店\n在 App「我的 → 智能机器人与群通知」生成口令后，发送：绑定 <口令>';
   }
   const current = currentOf(list);
-  const lines = ordered.map((b, i) => {
-    const name = b.hotelName || b.hotelId || '未命名门店';
-    const isCurrent = b === current;
-    return `  ${i + 1}. ${name}${isCurrent ? '  ← 当前' : ''}`;
-  });
+  const t = table(
+    ['#', '门店', '状态'],
+    ordered.map((b, i) => {
+      const name = b.hotelName || b.hotelId || '未命名门店';
+      return [String(i + 1), String(name), b === current ? '✅ 当前' : ''];
+    }),
+  );
   const footer = ordered.length > 1
     ? '💡 切换：@机器人 切换 <序号>'
     : '💡 一个群可绑定多家门店，在 App 为本店生成口令后发送「绑定 <口令>」';
-  return truncateLines([head, '─'.repeat(20), ...lines, '', footer].join('\n'));
+  return truncateLines([head, t, '', footer].join('\n'));
 }
 
 // ---- 主路由 ----
@@ -482,7 +476,7 @@ export async function handleAibotCommand(frameInfo, deps) {
 
     if (cmd === 'bind' || cmd === 'bind_usage') {
       if (cmd === 'bind_usage') {
-        return { kind: 'reply', content: ['📌 绑定本群', '─'.repeat(20), '用法：绑定 <口令>', '口令在 App「我的 → 智能机器人与群通知」生成'].join('\n') };
+        return { kind: 'reply', content: ['**📌 绑定本群**', '- 用法：绑定 <口令>', '- 口令在 App「我的 → 智能机器人与群通知」生成'].join('\n') };
       }
       const pending = await deps.findPendingByCode(code);
       if (!pending || !isBindingCodeValid(pending, code)) {
@@ -527,11 +521,10 @@ export async function handleAibotCommand(frameInfo, deps) {
       return {
         kind: 'reply',
         content: [
-          'ℹ️ 本群尚未绑定酒店',
-          '─'.repeat(20),
-          '1. 打开 App「我的 → 智能机器人与群通知」',
-          '2. 选择本店并生成口令',
-          '3. 在本群发送：绑定 <口令>',
+          '**ℹ️ 本群尚未绑定酒店**',
+          '- 打开 App「我的 → 智能机器人与群通知」',
+          '- 选择本店并生成口令',
+          '- 在本群发送：绑定 <口令>',
         ].join('\n'),
       };
     }
@@ -611,8 +604,8 @@ export async function handleAibotCommand(frameInfo, deps) {
         return {
           kind: 'reply',
           content: [
-            '✅ 已解绑本群',
-            '─'.repeat(20),
+            `✅ 已解绑「${binding.hotelName || binding.hotelId}」`,
+            chatBindings.length > 1 ? `本群还剩 ${chatBindings.length - 1} 家门店，回复「本群酒店」查看。` : '本群已无绑定门店。',
             '如需重新接入，请在 App 生成新口令后发送：绑定 <口令>',
           ].join('\n'),
         };
@@ -628,10 +621,9 @@ export async function handleAibotCommand(frameInfo, deps) {
       return {
         kind: 'reply',
         content: [
-          '⚠️ 操作未完成：该门店或该群已存在绑定',
-          '─'.repeat(20),
-          '• 若门店已在其他群绑定：请先在原群发送「解绑」',
-          '• 若本群已绑定该店：回复「本群酒店」查看',
+          '**⚠️ 操作未完成：该门店或该群已存在绑定**',
+          '- 若门店已在其他群绑定：请先在原群发送「解绑」',
+          '- 若本群已绑定该店：回复「本群酒店」查看',
         ].join('\n'),
       };
     }

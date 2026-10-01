@@ -110,13 +110,29 @@ export function kvRows(rows) {
   return items.map(([label, value]) => `${padEnd(label, labelWidth)}${KV_GAP}${value}`).join('\n');
 }
 
-// 列表块:统一 • 前缀,支持缩进(卡片内层用)
+// 列表块:Markdown 无序列表(- 前缀,企微原生渲染,缩进可部),支持缩进(卡片内层用)
 export function bullets(items, { indent = 0 } = {}) {
   const prefix = ' '.repeat(Math.max(0, Number(indent) || 0));
   return (Array.isArray(items) ? items : [])
     .filter((x) => x !== '' && x != null)
-    .map((x) => `${prefix}• ${String(x)}`)
+    .map((x) => `${prefix}- ${String(x)}`)
     .join('\n');
+}
+
+// ---- Markdown 表格基座 ----
+// 企微 markdown_v2 支持表格(客户端 4.1.38+):`| a | b |` 三行式。
+// 传空行自动省略;单元格内的 `|` 转义为 `\\|`,防店名带竖线破格。
+export function table(headers, rows) {
+  const heads = (Array.isArray(headers) ? headers : []).map((h) => String(h ?? ''));
+  const body = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r) && r.length);
+  if (!heads.length || !body.length) return '';
+  const esc = (v) => String(v ?? '').replace(/\|/g, '\\|');
+  const line = (cells) => `| ${cells.map(esc).join(' | ')} |`;
+  return [
+    line(heads),
+    `| ${heads.map(() => '---').join(' | ')} |`,
+    ...body.map(line),
+  ].join('\n');
 }
 
 // 卡片骨架:标题行(含门店名) + 分隔线 + 摘要 + 分段 + 页脚。

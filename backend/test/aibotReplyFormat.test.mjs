@@ -141,16 +141,16 @@ describe('kvRows 键值对齐', () => {
 });
 
 describe('bullets 列表', () => {
-  it('默认 • 前缀', () => {
-    assert.equal(bullets(['大床房 ¥352', '标间 ¥420']), '• 大床房 ¥352\n• 标间 ¥420');
+  it('默认 - 前缀(Markdown 无序列表)', () => {
+    assert.equal(bullets(['大床房 ¥352', '标间 ¥420']), '- 大床房 ¥352\n- 标间 ¥420');
   });
 
   it('支持缩进(用于卡片内层列表)', () => {
-    assert.equal(bullets(['a', 'b'], { indent: 2 }), '  • a\n  • b');
+    assert.equal(bullets(['a', 'b'], { indent: 2 }), '  - a\n  - b');
   });
 
   it('过滤空项', () => {
-    assert.equal(bullets(['a', '', null, 'b']), '• a\n• b');
+    assert.equal(bullets(['a', '', null, 'b']), '- a\n- b');
   });
 });
 

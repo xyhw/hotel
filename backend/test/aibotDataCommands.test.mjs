@@ -214,8 +214,8 @@ describe('AI建议指令', () => {
         action: '建议：维持当前价格带，按房型价差做微调',
       }),
     }));
-    assert.match(text, /建议动作：维持当前价格带/);
-    assert.doesNotMatch(text, /建议动作：建议/, '不应重复「建议：」前缀');
+    assert.match(text, /建议动作\*\*：维持当前价格带/);
+    assert.doesNotMatch(text, /建议动作\*\*：建议/, '不应重复「建议：」前缀');
   });
 
   it('相对时间拼接不产生多余空格', async () => {

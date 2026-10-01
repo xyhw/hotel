@@ -14,6 +14,7 @@ const componentLoaders = {
   'ai-settings': () => import('../views/AiSettings.vue'),
   'mail-settings': () => import('../views/MailSettings.vue'),
   'wechat-settings': () => import('../views/WechatSettings.vue'),
+  'robot-groups': () => import('../views/RobotGroups.vue'),
   settings: () => import('../views/Settings.vue'),
 }
 

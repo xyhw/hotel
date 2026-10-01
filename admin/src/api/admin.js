@@ -46,3 +46,9 @@ export const updateWechatConfig = (key, data) => request.put(`/admin/wechat-conf
 export const bulkSaveWechatConfig = (data) => request.post('/admin/wechat-config/bulk', data)
 export const testWechatConfig = () => request.post('/admin/wechat-config/test')
 export const getWechatConfigStatus = () => request.get('/admin/wechat-config/status')
+
+// 机器人分组（按企微组织映射用户与机器人）
+export const getRobotGroups = () => request.get('/admin/robot-groups')
+export const createRobotGroup = (data) => request.post('/admin/robot-groups', data)
+export const updateRobotGroup = (id, data) => request.patch(`/admin/robot-groups/${id}`, data)
+export const deleteRobotGroup = (id) => request.delete(`/admin/robot-groups/${id}`)

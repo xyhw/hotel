@@ -9,6 +9,7 @@ import AibotBot from '../models/AibotBot.mjs';
 import AibotBinding from '../models/AibotBinding.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import User from '../models/User.mjs';
+import UserGroup from '../models/UserGroup.mjs';
 import { generateBindingCode, hashBindingCode, BINDING_CODE_TTL_MS } from '../aibot/bindingCode.mjs';
 import { normalizeWecomBotKey, maskWecomBotKey, sendGroupBindingTestMessage } from '../services/wecomBotService.mjs';
 
@@ -21,8 +22,9 @@ export function maskBotId(botId) {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
 
-// 机器人对外的安全视图(绝不吐 secret);shared/canManage 供前端控制操作可见性
-function formatBot(bot, viewer) {
+// 机器人对外的安全视图(绝不吐 secret);shared/canManage 供前端控制操作可见性;
+// groupName 标明该机器人归属的机器人分组(若已分配)
+function formatBot(bot, viewer, groupName = '') {
   const shared = Boolean(bot.shared);
   const isOwner = viewer ? String(bot.userId) === String(viewer._id) : true;
   const isAdminUser = viewer ? ['admin', 'super_admin'].includes(String(viewer.role || '')) : false;
@@ -33,11 +35,33 @@ function formatBot(bot, viewer) {
     shareLink: bot.shareLink || '',
     status: bot.status,
     shared,
+    groupName: groupName || '',
     canManage: isOwner || isAdminUser,
     lastConnectedAt: bot.lastConnectedAt || null,
     lastError: bot.lastError || '',
     createdAt: bot.createdAt || null,
   };
+}
+
+// 可见机器人查询:自己的 + 全站共享(存量兼容) + 分配给所属组的
+async function visibleBotFilter(userId) {
+  const myGroups = await UserGroup.find({ userIds: userId }).select('botRef').lean();
+  const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
+  return {
+    $or: [
+      { userId },
+      { shared: true },
+      ...(groupBotIds.length ? [{ _id: { $in: groupBotIds } }] : []),
+    ],
+  };
+}
+
+// 批量为机器人列表附带 groupName
+async function attachGroupNames(bots) {
+  const botIds = bots.map((b) => b._id);
+  const groups = botIds.length ? await UserGroup.find({ botRef: { $in: botIds } }).select('botRef name').lean() : [];
+  const map = new Map(groups.map((g) => [String(g.botRef), g.name]));
+  return map;
 }
 
 // 绑定视图(口令只以哈希入库,这里只给「是否还有有效口令」)
@@ -71,10 +95,11 @@ async function assertOwnedHotel(userId, hotelId) {
 
 router.get('/bots', authenticate, async (req, res, next) => {
   try {
-    // 自己的 + 组织共享的(共享机器人只读可见,管理权归创建者/超管)
-    const bots = await AibotBot.find({ $or: [{ userId: req.user._id }, { shared: true }] })
-      .sort({ shared: 1, createdAt: 1 });
-    res.json({ bots: bots.map((b) => formatBot(b, req.user)) });
+    // 自己的 + 组织共享的 + 所属组分配的
+    const filter = await visibleBotFilter(req.user._id);
+    const bots = await AibotBot.find(filter).sort({ shared: 1, createdAt: 1 });
+    const groupMap = await attachGroupNames(bots);
+    res.json({ bots: bots.map((b) => formatBot(b, req.user, groupMap.get(String(b._id)))) });
   } catch (err) {
     next(err);
   }
@@ -194,12 +219,13 @@ router.get('/bindings', authenticate, async (req, res, next) => {
       isActive: h.isActive !== false,
       binding: formatBinding(byHotel.get(h.hotelId)),
     }));
-    const bots = await AibotBot.find({ $or: [{ userId: req.user._id }, { shared: true }] })
-      .sort({ shared: 1, createdAt: 1 });
+    const filter = await visibleBotFilter(req.user._id);
+    const bots = await AibotBot.find(filter).sort({ shared: 1, createdAt: 1 });
+    const groupMap = await attachGroupNames(bots);
     res.json({
       hotels: rows,
-      bots: bots.map((b) => formatBot(b, req.user)),
-      hasSharedBot: bots.some((b) => b.shared && b.status === 'active'),
+      bots: bots.map((b) => formatBot(b, req.user, groupMap.get(String(b._id)))),
+      hasSharedBot: bots.some((b) => (b.shared || groupMap.has(String(b._id))) && b.status === 'active'),
     });
   } catch (err) {
     next(err);
@@ -221,14 +247,25 @@ router.post('/bindings', authenticate, async (req, res, next) => {
       return res.status(409).json({ error: '该酒店已配置通知群,请先解绑后再绑定' });
     }
 
-    // 选定机器人:显式传入(自己的或共享的) > 自己第一台 active > 组织共享第一台 active
+    // 选定机器人:显式传入(必须可见) > 自己第一台 active > 本组第一台 active > 全站共享第一台 active
+    const filter = await visibleBotFilter(req.user._id);
     let bot = null;
     if (botId) {
-      bot = await AibotBot.findOne({ _id: botId, $or: [{ userId: req.user._id }, { shared: true }] });
-      if (!bot) return res.status(400).json({ error: '指定的机器人不存在' });
+      bot = await AibotBot.findOne({ _id: botId, ...filter });
+      if (!bot) return res.status(400).json({ error: '指定的机器人不存在或无权使用' });
     } else {
-      bot = (await AibotBot.findOne({ userId: req.user._id, status: 'active' }).sort({ createdAt: 1 }))
-        || (await AibotBot.findOne({ shared: true, status: 'active' }).sort({ createdAt: 1 }));
+      // 优先级:自己 > 本组 > 全站共享
+      const ownBot = await AibotBot.findOne({ userId: req.user._id, status: 'active' }).sort({ createdAt: 1 });
+      if (ownBot) {
+        bot = ownBot;
+      } else {
+        const myGroups = await UserGroup.find({ userIds: req.user._id }).select('botRef').lean();
+        const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
+        const groupBot = groupBotIds.length
+          ? await AibotBot.findOne({ _id: { $in: groupBotIds }, status: 'active' }).sort({ createdAt: 1 })
+          : null;
+        bot = groupBot || (await AibotBot.findOne({ shared: true, status: 'active' }).sort({ createdAt: 1 }));
+      }
     }
     if (!bot) {
       return res.status(400).json({ error: '暂无可用机器人:请先添加机器人,或联系管理员启用组织共享机器人' });

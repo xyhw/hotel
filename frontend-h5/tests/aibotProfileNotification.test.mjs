@@ -120,16 +120,13 @@ test('机器人凭证管理按角色分流:普通用户只看通知与共享机�
   assert.ok(src.includes('告警推送走群通知 · 群内互动走智能机器人'), '副标题应为用户语言,不含开发术语')
 })
 
-test('共享开关补齐:管理员在 H5 即可把机器人设为组织共享', () => {
+test('机器人分配收归后台:H5 展示组内共享与全站共享双形态', () => {
   const src = read('../src/pages/RobotNotice.vue')
-  const svc = read('../src/services/aibot.ts')
-  assert.ok(src.includes('shared: true'), 'botForm 应含 shared 字段且新添默认共享')
-  assert.ok(src.includes('shared: !!b.shared'), '编辑时应预填当前共享状态')
-  assert.ok(src.includes('shared: botForm.shared'), '保存时应提交共享状态')
-  assert.ok(src.includes('组织共享'), '弹窗应有组织共享开关')
-  assert.ok(svc.includes('shared?: boolean'), '服务层 addBot/updateBot 应透传 shared')
-  const main = read('../src/main.ts')
-  assert.ok(main.includes('Switch'), 'van-switch 需全局注册')
+  // H5 弹窗不再持有共享开关(多组织场景下统一由后台「机器人分组」分配,防误开全站共享)
+  assert.ok(!src.includes('v-model="botForm.shared"'), 'H5 弹窗不应再有组织共享开关')
+  assert.ok(src.includes('组内共享'), '共享标签应支持组内共享形态')
+  assert.ok(src.includes('全站共享'), '共享标签应支持全站共享(存量)形态')
+  assert.ok(src.includes('groupName'), '机器人信息应消费后端 groupName')
 })
 
 test('我的页有告警通知入口,直达独立页', () => {

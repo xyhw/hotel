@@ -49,7 +49,9 @@
             <div class="bot-main">
               <div class="bot-name">
                 {{ b.label || b.botIdMasked }}
-                <van-tag type="primary" plain size="mini">组织共享</van-tag>
+                <van-tag type="primary" plain size="mini">
+                  {{ (b as any).groupName ? `组内共享 · ${(b as any).groupName}` : '全站共享' }}
+                </van-tag>
               </div>
               <div class="bot-meta">
                 <span class="bot-dot" :class="{ on: b.status === 'active' }"></span>
@@ -137,13 +139,8 @@
       <van-field v-model="botForm.botSecret" label="Secret" type="password" placeholder="API 模式长连接 Secret" />
       <van-field v-model="botForm.shareLink" label="分享链接" placeholder="选填，用于生成加机器人二维码" />
       <van-field v-model="botForm.label" label="备注名" placeholder="选填，如：郑州区机器人" />
-      <van-field v-if="isAdmin" label="组织共享" center>
-        <template #input>
-          <van-switch v-model="botForm.shared" size="22px" />
-        </template>
-      </van-field>
       <div v-if="isAdmin" class="helper-text" style="margin-top: 4px">
-        开启后全组织账号都能在群通知页扫码把这台机器人拉进群使用；关闭则仅本账号可见。
+        添加后可在运营后台「机器人分组」分配给对应企微组织的用户组，按组隔离使用。
       </div>
       <div class="helper-text">Secret 仅用于与企微建立长连接，页面与接口均回显为掩码。</div>
       <div class="popup-actions">
@@ -248,7 +245,7 @@ const hasSharedBot = ref(false)
 const loading = ref(false)
 const botVisible = ref(false)
 const botSaving = ref(false)
-const botForm = reactive({ id: '', botId: '', botSecret: '', shareLink: '', label: '', shared: true })
+const botForm = reactive({ id: '', botId: '', botSecret: '', shareLink: '', label: '' })
 const codeVisible = ref(false)
 const codeState = reactive({ code: '', expireAt: '', hotelName: '' })
 const qrVisible = ref(false)
@@ -260,8 +257,10 @@ const webhookSaving = ref(false)
 const webhookTesting = ref(false)
 const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', webhookKey: '', bound: false, masked: '' })
 
-const ownBots = computed(() => bots.value.filter((b) => !b.shared))
-const sharedBots = computed(() => bots.value.filter((b) => b.shared))
+// 共享机器人:全站共享(存量) + 本组分配的(多企微隔离)
+const sharedBots = computed(() => bots.value.filter((b) => b.shared || (b as any).groupName))
+// 自己的机器人:自己创建且非全站共享的(未绑定组的个人测试机)
+const ownBots = computed(() => bots.value.filter((b) => !b.shared && !(b as any).groupName))
 
 const codeExpiryText = computed(() => {
   if (!codeState.expireAt) return '15 分钟'
@@ -336,12 +335,12 @@ async function load() {
 }
 
 function openBotAdd() {
-  Object.assign(botForm, { id: '', botId: '', botSecret: '', shareLink: '', label: '', shared: true })
+  Object.assign(botForm, { id: '', botId: '', botSecret: '', shareLink: '', label: '' })
   botVisible.value = true
 }
 
 function openBotEdit(b: AibotBotInfo) {
-  Object.assign(botForm, { id: b.id, botId: '', botSecret: '', shareLink: b.shareLink || '', label: b.label || '', shared: !!b.shared })
+  Object.assign(botForm, { id: b.id, botId: '', botSecret: '', shareLink: b.shareLink || '', label: b.label || '' })
   botVisible.value = true
 }
 
@@ -355,7 +354,6 @@ async function saveBot() {
         botSecret: botForm.botSecret.trim(),
         shareLink: botForm.shareLink.trim(),
         label: botForm.label.trim(),
-        shared: botForm.shared,
       })
       showToast('已更新，正在重连')
     } else {
@@ -364,7 +362,6 @@ async function saveBot() {
         botSecret: botForm.botSecret.trim(),
         shareLink: botForm.shareLink.trim(),
         label: botForm.label.trim(),
-        shared: botForm.shared,
       })
       showToast('机器人已添加，约 15 秒内建立连接')
     }

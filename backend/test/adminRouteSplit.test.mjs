@@ -6,6 +6,7 @@ import { createAdminMonitorsRouter } from '../src/routes/admin/monitors.mjs';
 import { createAdminOperationsRouter } from '../src/routes/admin/operations.mjs';
 import { createAdminAccessRouter } from '../src/routes/admin/access.mjs';
 import { createAdminAiRouter } from '../src/routes/admin/ai.mjs';
+import { createAdminRobotGroupsRouter } from '../src/routes/admin/robotGroups.mjs';
 
 function collectRoutePaths(router) {
   return (router?.stack || [])
@@ -50,5 +51,11 @@ describe('admin route split', () => {
     assert.ok(paths.includes('/ai-rule-config'));
     assert.ok(paths.includes('/mail-config'));
     assert.ok(paths.includes('/mail-config/test'));
+  });
+
+  it('exposes robot-groups admin routes from a dedicated subrouter', () => {
+    const paths = collectRoutePaths(createAdminRobotGroupsRouter());
+    assert.ok(paths.includes('/robot-groups'));
+    assert.ok(paths.includes('/robot-groups/:id'));
   });
 });

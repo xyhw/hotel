@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import User from '../models/User.mjs';
 import AibotBot from '../models/AibotBot.mjs';
 import AibotBinding from '../models/AibotBinding.mjs';
+import UserGroup from '../models/UserGroup.mjs';
 import { authLimiter } from '../middleware/rateLimiter.mjs';
 import { getCreditAccountSummary } from '../services/creditService.mjs';
 import { getUserEntitlements } from '../services/entitlements.mjs';
@@ -234,10 +235,15 @@ router.get('/me', authenticate, async (req, res) => {
 router.get('/me/notification-config', authenticate, async (req, res) => {
   const u = await User.findById(req.user._id);
   if (!u) return res.status(401).json({ error: '用户不存在' });
-  // 群通知(aibot)可用性:可用机器人(自己的 + 组织共享的) + 通知就绪群数
-  // (通知就绪 = 已配 webhookKey 或已激活交互群,任一即可接收告警)
+  // 群通知(aibot)可用性:可用机器人(自己的 + 组织共享的 + 所属组的) + 通知就绪群数
+  const myGroups = await UserGroup.find({ userIds: u._id }).select('botRef').lean();
+  const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
   const aibotBots = await AibotBot.countDocuments({
-    $or: [{ userId: u._id }, { shared: true }],
+    $or: [
+      { userId: u._id },
+      { shared: true },
+      ...(groupBotIds.length ? [{ _id: { $in: groupBotIds } }] : []),
+    ],
     status: 'active',
   });
   const aibotBindings = await AibotBinding.countDocuments({
@@ -310,8 +316,14 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       await User.findByIdAndUpdate(u._id, { $set: update });
     }
     const fresh = await User.findById(u._id);
+    const myGroups = await UserGroup.find({ userIds: u._id }).select('botRef').lean();
+    const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
     const aibotBots = await AibotBot.countDocuments({
-      $or: [{ userId: u._id }, { shared: true }],
+      $or: [
+        { userId: u._id },
+        { shared: true },
+        ...(groupBotIds.length ? [{ _id: { $in: groupBotIds } }] : []),
+      ],
       status: 'active',
     });
     const aibotBindings = await AibotBinding.countDocuments({

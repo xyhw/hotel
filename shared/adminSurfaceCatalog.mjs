@@ -126,6 +126,15 @@ export const adminCapabilityCatalog = [
     },
   },
   {
+    key: 'robotGroups',
+    title: '机器人分组',
+    description: '按企微组织划分用户组,每组分配对应机器人;与套餐、角色权限互不影响。',
+    surfaces: {
+      web: { enabled: true, id: 'robot-groups', path: '/robot-groups', name: 'RobotGroups', icon: 'User' },
+      h5: { enabled: false },
+    },
+  },
+  {
     key: 'settings',
     title: '系统设置',
     description: '维护基础配置、未来 7 天采集和系统摘要。',

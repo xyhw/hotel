@@ -7,6 +7,7 @@ import { createAdminUsersRouter } from './admin/users.mjs';
 import { createAdminMonitorsRouter } from './admin/monitors.mjs';
 import { createAdminOperationsRouter } from './admin/operations.mjs';
 import createAdminWechatRouter from './admin/wechat.mjs';
+import { createAdminRobotGroupsRouter } from './admin/robotGroups.mjs';
 import User from '../models/User.mjs';
 import Order from '../models/Order.mjs';
 import CreditOrder from '../models/CreditOrder.mjs';
@@ -32,6 +33,7 @@ router.use(createAdminOperationsRouter());
 router.use(createAdminAccessRouter());
 router.use(createAdminAiRouter());
 router.use(createAdminWechatRouter);
+router.use(createAdminRobotGroupsRouter());
 
 // GET /api/admin/options - 管理端选项元数据
 // GET /api/admin/stats - 统计数据（Dashboard用）

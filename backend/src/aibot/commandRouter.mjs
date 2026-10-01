@@ -144,11 +144,12 @@ export async function handleAibotCommand(frameInfo, deps) {
       if (!pending || !isBindingCodeValid(pending, code)) {
         return { kind: 'reply', content: '口令无效或已过期,请在「我的 → 消息通知」重新生成后再试。' };
       }
-      // 口令归属校验:发指令的机器人必须属于生成口令的账号(防冒用)
-      if (typeof deps.getBotOwnerUserId === 'function') {
-        const ownerId = await deps.getBotOwnerUserId(frameInfo.botId);
-        if (ownerId && String(pending.userId) !== String(ownerId)) {
-          return { kind: 'reply', content: '该口令不属于本机器人所属账号,请用生成口令账号的机器人完成绑定。' };
+      // 口令归属校验:口令对应的绑定必须挂在本台机器人上(绑定无 botRef 或 botRef 不匹配均拒绝)。
+      // (共享机器人可服务多账号,不再要求口令账号 == 机器人 owner,只要求 botRef 匹配,防串台)
+      if (typeof deps.getBindingBotId === 'function') {
+        const bindingBotId = await deps.getBindingBotId(pending);
+        if (!bindingBotId || bindingBotId !== frameInfo.botId) {
+          return { kind: 'reply', content: '口令与机器人不匹配,请用生成口令时选定的机器人完成绑定。' };
         }
       }
       // 同一机器人可能有多条 pending 绑定(理论上),按口令找到的就是目标

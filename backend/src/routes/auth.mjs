@@ -234,9 +234,16 @@ router.get('/me', authenticate, async (req, res) => {
 router.get('/me/notification-config', authenticate, async (req, res) => {
   const u = await User.findById(req.user._id);
   if (!u) return res.status(401).json({ error: '用户不存在' });
-  // aibot 通道可用性:是否已配置机器人 + 是否有已激活的群绑定
-  const aibotBots = await AibotBot.countDocuments({ userId: u._id, status: 'active' });
-  const aibotBindings = await AibotBinding.countDocuments({ userId: u._id, status: 'active' });
+  // 群通知(aibot)可用性:可用机器人(自己的 + 组织共享的) + 通知就绪群数
+  // (通知就绪 = 已配 webhookKey 或已激活交互群,任一即可接收告警)
+  const aibotBots = await AibotBot.countDocuments({
+    $or: [{ userId: u._id }, { shared: true }],
+    status: 'active',
+  });
+  const aibotBindings = await AibotBinding.countDocuments({
+    userId: u._id,
+    $or: [{ webhookKey: { $ne: '' } }, { status: 'active' }],
+  });
   res.json({
     pushChannel: u.pushChannel || null,
     wecomBotKeyBound: Boolean(u.wecomBotKey),
@@ -272,11 +279,15 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
         if (!currentKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定企微群机器人' });
         update.pushChannel = 'wecom_bot';
       } else if (pushChannel === 'aibot') {
-        // 智能机器人通道:必须已配置机器人且至少一个群完成激活,否则告警无处可发
-        const bots = await AibotBot.countDocuments({ userId: u._id, status: 'active' });
-        if (!bots) return res.status(400).json({ error: '请先在「我的 → 智能机器人」添加机器人' });
-        const active = await AibotBinding.countDocuments({ userId: u._id, status: 'active' });
-        if (!active) return res.status(400).json({ error: '还没有已激活的群,请先在「我的 → 消息通知」完成绑定' });
+        // 企微群通知(aibot):至少一个酒店群「通知就绪」(已配 webhookKey 或已激活交互群)。
+        // 机器人存在性由绑定创建时保证(绑定时必选机器人,删机器人受绑定计数拦截),不重复校验。
+        const ready = await AibotBinding.countDocuments({
+          userId: u._id,
+          $or: [{ webhookKey: { $ne: '' } }, { status: 'active' }],
+        });
+        if (!ready) {
+          return res.status(400).json({ error: '还没有就绪的通知群:请先在「我的 → 智能机器人与群通知」为酒店配置通知群' });
+        }
         update.pushChannel = 'aibot';
       } else {
         return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot / aibot 或 null' });
@@ -292,8 +303,14 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       await User.findByIdAndUpdate(u._id, { $set: update });
     }
     const fresh = await User.findById(u._id);
-    const aibotBots = await AibotBot.countDocuments({ userId: u._id, status: 'active' });
-    const aibotBindings = await AibotBinding.countDocuments({ userId: u._id, status: 'active' });
+    const aibotBots = await AibotBot.countDocuments({
+      $or: [{ userId: u._id }, { shared: true }],
+      status: 'active',
+    });
+    const aibotBindings = await AibotBinding.countDocuments({
+      userId: u._id,
+      $or: [{ webhookKey: { $ne: '' } }, { status: 'active' }],
+    });
     res.json({
       ok: true,
       pushChannel: fresh.pushChannel || null,

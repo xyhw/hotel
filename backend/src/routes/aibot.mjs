@@ -20,14 +20,19 @@ export function maskBotId(botId) {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
 
-// 机器人对外的安全视图(绝不吐 secret)
-function formatBot(bot) {
+// 机器人对外的安全视图(绝不吐 secret);shared/canManage 供前端控制操作可见性
+function formatBot(bot, viewer) {
+  const shared = Boolean(bot.shared);
+  const isOwner = viewer ? String(bot.userId) === String(viewer._id) : true;
+  const isAdminUser = viewer ? ['admin', 'super_admin'].includes(String(viewer.role || '')) : false;
   return {
     id: String(bot._id),
     label: bot.label || '',
     botIdMasked: maskBotId(bot.botId),
     shareLink: bot.shareLink || '',
     status: bot.status,
+    shared,
+    canManage: isOwner || isAdminUser,
     lastConnectedAt: bot.lastConnectedAt || null,
     lastError: bot.lastError || '',
     createdAt: bot.createdAt || null,
@@ -65,8 +70,10 @@ async function assertOwnedHotel(userId, hotelId) {
 
 router.get('/bots', authenticate, async (req, res, next) => {
   try {
-    const bots = await AibotBot.find({ userId: req.user._id }).sort({ createdAt: 1 });
-    res.json({ bots: bots.map(formatBot) });
+    // 自己的 + 组织共享的(共享机器人只读可见,管理权归创建者/超管)
+    const bots = await AibotBot.find({ $or: [{ userId: req.user._id }, { shared: true }] })
+      .sort({ shared: 1, createdAt: 1 });
+    res.json({ bots: bots.map((b) => formatBot(b, req.user)) });
   } catch (err) {
     next(err);
   }
@@ -74,14 +81,31 @@ router.get('/bots', authenticate, async (req, res, next) => {
 
 router.post('/bots', authenticate, async (req, res, next) => {
   try {
-    const { botId, botSecret, label, shareLink } = req.body || {};
+    const { botId, botSecret, label, shareLink, shared } = req.body || {};
     const id = String(botId || '').trim();
     const secret = String(botSecret || '').trim();
     if (!id) return res.status(400).json({ error: '请填写机器人 BotID' });
     if (!secret) return res.status(400).json({ error: '请填写机器人 Secret' });
 
-    const dup = await AibotBot.findOne({ userId: req.user._id, botId: id });
-    if (dup) return res.status(409).json({ error: '该机器人已添加,勿重复添加' });
+    // 组织共享机器人仅超管可建
+    const wantShared = Boolean(shared);
+    const isAdminUser = ['admin', 'super_admin'].includes(String(req.user.role || ''));
+    if (wantShared && !isAdminUser) {
+      return res.status(403).json({ error: '仅管理员可创建组织共享机器人' });
+    }
+
+    // botId 全局唯一:同一凭证全系统只登记一条(防两账号同凭证双连接互踢)
+    const dup = await AibotBot.findOne({ botId: id });
+    if (dup) {
+      if (String(dup.userId) === String(req.user._id)) {
+        return res.status(409).json({ error: '该机器人已添加,勿重复添加' });
+      }
+      return res.status(409).json({
+        error: dup.shared
+          ? '该机器人已是组织共享机器人,可直接使用,无需重复添加'
+          : '该机器人已被其他账号添加,一个 BotID 只能登记一次',
+      });
+    }
 
     const bot = await AibotBot.create({
       userId: req.user._id,
@@ -89,19 +113,27 @@ router.post('/bots', authenticate, async (req, res, next) => {
       botSecret: secret,
       label: String(label || '').trim() || `机器人 ${maskBotId(id)}`,
       shareLink: String(shareLink || '').trim(),
+      shared: wantShared,
       status: 'active',
     });
-    res.status(201).json({ bot: formatBot(bot) });
+    res.status(201).json({ bot: formatBot(bot, req.user) });
   } catch (err) {
+    if (err?.code === 11000) return res.status(409).json({ error: '该机器人已被添加(并发登记)' });
     next(err);
   }
 });
 
 router.patch('/bots/:id', authenticate, async (req, res, next) => {
   try {
-    const bot = await AibotBot.findOne({ _id: req.params.id, userId: req.user._id }).select('+botSecret');
+    const bot = await AibotBot.findOne({ _id: req.params.id }).select('+botSecret');
     if (!bot) return res.status(404).json({ error: '机器人不存在' });
-    const { botSecret, label, shareLink } = req.body || {};
+    // 权限:自己的机器人;组织共享机器人仅创建者/超管可改
+    const isOwner = String(bot.userId) === String(req.user._id);
+    const isAdminUser = ['admin', 'super_admin'].includes(String(req.user.role || ''));
+    if (!isOwner && !(bot.shared && isAdminUser)) {
+      return res.status(403).json({ error: '无权修改该机器人' });
+    }
+    const { botSecret, label, shareLink, shared } = req.body || {};
     const update = {};
     if (botSecret !== undefined) {
       const secret = String(botSecret || '').trim();
@@ -112,11 +144,15 @@ router.patch('/bots/:id', authenticate, async (req, res, next) => {
     }
     if (label !== undefined) update.label = String(label || '').trim();
     if (shareLink !== undefined) update.shareLink = String(shareLink || '').trim();
+    if (shared !== undefined) {
+      if (!isAdminUser) return res.status(403).json({ error: '仅管理员可调整共享状态' });
+      update.shared = Boolean(shared);
+    }
     if (Object.keys(update).length) {
       await AibotBot.updateOne({ _id: bot._id }, { $set: update });
     }
     const fresh = await AibotBot.findById(bot._id);
-    res.json({ bot: formatBot(fresh) });
+    res.json({ bot: formatBot(fresh, req.user) });
   } catch (err) {
     next(err);
   }
@@ -124,12 +160,17 @@ router.patch('/bots/:id', authenticate, async (req, res, next) => {
 
 router.delete('/bots/:id', authenticate, async (req, res, next) => {
   try {
-    const bot = await AibotBot.findOne({ _id: req.params.id, userId: req.user._id });
+    const bot = await AibotBot.findOne({ _id: req.params.id });
     if (!bot) return res.status(404).json({ error: '机器人不存在' });
-    // 有群绑定在用时不允删,避免告警静默丢失
-    const used = await AibotBinding.countDocuments({ userId: req.user._id, botRef: bot._id });
+    const isOwner = String(bot.userId) === String(req.user._id);
+    const isAdminUser = ['admin', 'super_admin'].includes(String(req.user.role || ''));
+    if (!isOwner && !(bot.shared && isAdminUser)) {
+      return res.status(403).json({ error: '无权删除该机器人' });
+    }
+    // 有群绑定在用时不允删(共享机器人可能服务多账号,全系统计数),避免告警静默丢失
+    const used = await AibotBinding.countDocuments({ botRef: bot._id });
     if (used > 0) {
-      return res.status(409).json({ error: `还有 ${used} 个酒店通知群在使用该机器人,请先解绑` });
+      return res.status(409).json({ error: `还有 ${used} 个酒店通知绑定在使用该机器人,请先解绑` });
     }
     await AibotBot.deleteOne({ _id: bot._id });
     res.json({ ok: true });
@@ -152,8 +193,13 @@ router.get('/bindings', authenticate, async (req, res, next) => {
       isActive: h.isActive !== false,
       binding: formatBinding(byHotel.get(h.hotelId)),
     }));
-    const bots = await AibotBot.find({ userId: req.user._id }).sort({ createdAt: 1 });
-    res.json({ hotels: rows, bots: bots.map(formatBot) });
+    const bots = await AibotBot.find({ $or: [{ userId: req.user._id }, { shared: true }] })
+      .sort({ shared: 1, createdAt: 1 });
+    res.json({
+      hotels: rows,
+      bots: bots.map((b) => formatBot(b, req.user)),
+      hasSharedBot: bots.some((b) => b.shared && b.status === 'active'),
+    });
   } catch (err) {
     next(err);
   }
@@ -174,15 +220,18 @@ router.post('/bindings', authenticate, async (req, res, next) => {
       return res.status(409).json({ error: '该酒店已配置通知群,请先解绑后再绑定' });
     }
 
-    // 选定机器人:显式传入 > 账号第一台 active
+    // 选定机器人:显式传入(自己的或共享的) > 自己第一台 active > 组织共享第一台 active
     let bot = null;
     if (botId) {
-      bot = await AibotBot.findOne({ _id: botId, userId: req.user._id });
+      bot = await AibotBot.findOne({ _id: botId, $or: [{ userId: req.user._id }, { shared: true }] });
       if (!bot) return res.status(400).json({ error: '指定的机器人不存在' });
     } else {
-      bot = await AibotBot.findOne({ userId: req.user._id, status: 'active' }).sort({ createdAt: 1 });
+      bot = (await AibotBot.findOne({ userId: req.user._id, status: 'active' }).sort({ createdAt: 1 }))
+        || (await AibotBot.findOne({ shared: true, status: 'active' }).sort({ createdAt: 1 }));
     }
-    if (!bot) return res.status(400).json({ error: '请先在「我的 → 智能机器人」添加机器人' });
+    if (!bot) {
+      return res.status(400).json({ error: '暂无可用机器人:请先添加机器人,或联系管理员启用组织共享机器人' });
+    }
 
     let normalizedKey = '';
     if (webhookKey !== undefined && String(webhookKey || '').trim()) {
@@ -239,6 +288,27 @@ router.post('/bindings/:id/code', authenticate, async (req, res, next) => {
       expireAt: fresh.bindingCodeExpireAt,
       guide: `把机器人拉进本店群,在群里发送:@机器人 绑定 ${code}`,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 设置/清除该绑定的群 webhook key(企微「消息推送」机器人:告警主通道,支持@手机号)
+// 传空串=清除。支持贴完整 webhook 地址或只贴 36 位 key。
+router.patch('/bindings/:id/webhook', authenticate, async (req, res, next) => {
+  try {
+    const binding = await AibotBinding.findOne({ _id: req.params.id, userId: req.user._id });
+    if (!binding) return res.status(404).json({ error: '绑定不存在' });
+    const raw = String(req.body?.webhookKey || '').trim();
+    if (!raw) {
+      await AibotBinding.updateOne({ _id: binding._id }, { $set: { webhookKey: '' } });
+    } else {
+      const { error, key } = normalizeWecomBotKey(raw);
+      if (error) return res.status(400).json({ error });
+      await AibotBinding.updateOne({ _id: binding._id }, { $set: { webhookKey: key } });
+    }
+    const fresh = await AibotBinding.findById(binding._id).select('+webhookKey');
+    res.json({ binding: formatBinding(fresh) });
   } catch (err) {
     next(err);
   }

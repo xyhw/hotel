@@ -44,10 +44,10 @@
         />
         <van-cell
           v-if="notif.pushChannel === 'aibot'"
-          title="智能机器人"
+          title="企微群通知"
           :value="aibotChannelLabel"
           is-link
-          to="/profile"
+          to="/robot-notice"
         />
         <van-cell
           title="企微群机器人"
@@ -64,8 +64,8 @@
         />
       </van-cell-group>
       <div class="helper-text" style="padding: 0 4px 0 16px">
-        群机器人：在企业微信群里「添加群机器人」并复制 Webhook 地址粘贴到此处。
-        智能机器人：在「我的」里添加机器人并为每家酒店绑定通知群，支持群里 @ 机器人查询与处理告警。
+        企微群机器人：企业微信群里「添加群机器人」并复制 Webhook 地址粘贴到此处。
+        企微群通知：在「我的 → 智能机器人与群通知」为每家酒店配置通知群，告警按店推送到各自群，支持群里 @ 机器人查询与处理。
       </div>
     </div>
 
@@ -74,12 +74,12 @@
       <div class="popup-title">通知方式</div>
       <van-cell-group inset>
         <van-cell title="应用内(默认)" :value="notif.pushChannel === null ? '当前' : ''" clickable @click="saveChannel(null)" />
-        <van-cell title="智能机器人(群通知)" :value="notif.pushChannel === 'aibot' ? '当前' : ''" clickable @click="saveChannel('aibot')" />
+        <van-cell title="企微群通知" :value="notif.pushChannel === 'aibot' ? '当前' : ''" clickable @click="saveChannel('aibot')" />
         <van-cell title="企业微信群机器人" :value="notif.pushChannel === 'wecom_bot' ? '当前' : ''" clickable @click="saveChannel('wecom_bot')" />
       </van-cell-group>
       <div v-if="notif.pushChannel === null" class="helper-text">应用内仅在打开应用时看到告警列表。</div>
       <div v-else-if="notif.pushChannel === 'aibot'" class="helper-text">
-        告警按酒店推送到各自的通知群；需先在「我的」里添加机器人并至少激活一个群（当前已激活 {{ notif.aibotActiveCount || 0 }} 个）。
+        告警按酒店推送到各自的通知群；需先在「我的 → 智能机器人与群通知」配置至少一个通知群（当前就绪 {{ notif.aibotActiveCount || 0 }} 个）。
       </div>
       <div v-else class="helper-text">告警将推送到已绑定的企微群，支持 @ 指定成员。</div>
     </van-popup>
@@ -178,16 +178,16 @@ const mentionSaving = ref(false)
 
 const notifChannelLabel = computed(() => {
   if (notif.pushChannel === 'wecom_bot') return notif.wecomBotKeyBound ? '企微群机器人' : '待绑定'
-  if (notif.pushChannel === 'aibot') return '智能机器人'
+  if (notif.pushChannel === 'aibot') return '企微群通知'
   return '应用内'
 })
 
 const aibotChannelLabel = computed(() => {
-  const active = Number(notif.aibotActiveCount || 0)
+  const ready = Number(notif.aibotActiveCount || 0)
   const bots = Number(notif.aibotBotCount || 0)
   if (!bots) return '未添加机器人'
-  if (!active) return '机器人在线，待激活通知群'
-  return `已连接 · ${active} 个通知群`
+  if (!ready) return '待配置通知群'
+  return `已就绪 · ${ready} 个通知群`
 })
 
 async function saveChannel(channel: string | null) {
@@ -195,7 +195,7 @@ async function saveChannel(channel: string | null) {
     const cfg = await updateNotificationConfig({ pushChannel: channel })
     Object.assign(notif, cfg)
     channelVisible.value = false
-    const label = channel === 'wecom_bot' ? '已切换到企微群机器人' : channel === 'aibot' ? '已切换到智能机器人' : '已切换到应用内'
+    const label = channel === 'wecom_bot' ? '已切换到企微群机器人' : channel === 'aibot' ? '已切换到企微群通知' : '已切换到应用内'
     showToast(label)
   } catch (e: any) {
     showToast(e.message || '切换失败')

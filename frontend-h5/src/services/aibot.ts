@@ -9,6 +9,10 @@ export interface AibotBotInfo {
   botIdMasked: string
   shareLink: string
   status: 'active' | 'invalid'
+  /** 组织共享机器人:超管配置一次,全组织可用 */
+  shared: boolean
+  /** 当前账号可否修改/删除(owner 或管理员) */
+  canManage: boolean
   lastConnectedAt: string | null
   lastError: string
   createdAt: string | null
@@ -59,9 +63,13 @@ export async function deleteBot(id: string): Promise<void> {
 
 // ---- 群绑定(一店一群) ----
 
-export async function listHotelBindings(): Promise<{ hotels: HotelBindingRow[]; bots: AibotBotInfo[] }> {
+export async function listHotelBindings(): Promise<{ hotels: HotelBindingRow[]; bots: AibotBotInfo[]; hasSharedBot: boolean }> {
   const res = await http.get('/api/aibot/bindings')
-  return { hotels: res.data.hotels as HotelBindingRow[], bots: res.data.bots as AibotBotInfo[] }
+  return {
+    hotels: res.data.hotels as HotelBindingRow[],
+    bots: res.data.bots as AibotBotInfo[],
+    hasSharedBot: res.data.hasSharedBot === true,
+  }
 }
 
 export interface CreateBindingResult {
@@ -79,6 +87,12 @@ export async function createBinding(payload: { hotelId: string; webhookKey?: str
 export async function regenerateBindingCode(id: string): Promise<CreateBindingResult> {
   const res = await http.post(`/api/aibot/bindings/${id}/code`)
   return res.data as CreateBindingResult
+}
+
+/** 设置/清除群 webhook(空串=清除);支持完整地址或裸 36 位 key */
+export async function updateBindingWebhook(id: string, webhookKey: string): Promise<AibotBindingInfo> {
+  const res = await http.patch(`/api/aibot/bindings/${id}/webhook`, { webhookKey })
+  return res.data.binding as AibotBindingInfo
 }
 
 export async function deleteBinding(id: string): Promise<void> {

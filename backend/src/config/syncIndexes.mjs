@@ -5,9 +5,13 @@
 // 用 syncIndexes 兜底：每次启动比对 schema 与库内索引，补齐缺失项。
 import mongoose from 'mongoose';
 import ScrapeJob from '../models/ScrapeJob.mjs';
+import AibotBot from '../models/AibotBot.mjs';
+import AibotBinding from '../models/AibotBinding.mjs';
 
 // 汇总所有需要同步索引的模型
-const MODELS = [ScrapeJob];
+// AibotBot: botId 全局唯一索引(防两账号同凭证双连接互踢)——
+// 旧库可能还留着 userId+botId 组合唯一索引,syncIndexes 会按新 schema 纠正。
+const MODELS = [ScrapeJob, AibotBot, AibotBinding];
 
 export async function syncMongoIndexes() {
   if (process.env.MONGO_SYNC_INDEXES === 'false') {

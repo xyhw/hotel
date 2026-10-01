@@ -51,7 +51,7 @@ describe('pushAlertNotification aibot 通道分流', () => {
   });
   after(() => setWecomBotFetchForTest(null));
 
-  it('pushChannel=aibot 且绑定激活:发 aibot 卡片 + webhook @ 腿双发', async () => {
+  it('pushChannel=aibot 且配了 webhookKey:主通道单发,不补发 aibot 卡片(防同群双消息)', async () => {
     const user = {
       _id: USER_ID,
       pushChannel: 'aibot',
@@ -64,19 +64,16 @@ describe('pushAlertNotification aibot 通道分流', () => {
         assert.equal(hotelId, 'WYN123');
         return binding;
       },
-      sendAibotAlertCard: async (b, payload) => stubAibotPush({ binding: b, payload }),
+      sendAibotAlertCard: async () => { throw new Error('webhook 成功后不得再发卡片'); },
       sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
     };
     const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, { minPrice: 388 }, deps);
     assert.equal(res.success, true);
-    // aibot 腿:1 条告警卡片(推送上下文带 botId/chatid)
-    assert.equal(aibotPushes.length, 1);
-    assert.equal(aibotPushes[0].binding.chatid, 'CHAT-1');
-    assert.equal(aibotPushes[0].binding.botId, 'bot-x');
-    assert.match(aibotPushes[0].payload.content, /汉庭·郑州测试店/);
-    // webhook 腿:1 条 @ 提醒
+    assert.equal(res.partial, undefined, '主通道成功应为完整成功,非 partial');
+    // webhook 腿:1 条告警(text + @手机号)即完成
     assert.equal(wecomCalls.length, 1);
     assert.deepEqual(wecomCalls[0].body.text.mentioned_mobile_list, ['13800001111']);
+    assert.equal(aibotPushes.length, 0, 'webhook 成功后不得补发卡片');
   });
 
   it('pushChannel=aibot 但绑定 pending(群未激活):走 webhook 兜底单发', async () => {
@@ -116,18 +113,49 @@ describe('pushAlertNotification aibot 通道分流', () => {
     assert.equal(wecomCalls.length, 1);
   });
 
-  it('aibot 腿失败但 webhook 腿成功:结果为部分成功(partial)', async () => {
+  it('webhook 主通道失败 → aibot 卡片兑底:partial(主通道异常已兑底)', async () => {
     const user = { _id: USER_ID, pushChannel: 'aibot', wecomMentionMobile: '13800001111' };
     const binding = makeBinding({ webhookKey: '693a91f6-1111-2222-3333-444455556666' });
+    // 本用例:群 webhook 请求失败(服务端 500)——覆盖桩仍需记录调用
+    setWecomBotFetchForTest(async (url, init) => {
+      wecomCalls.push({ url, body: JSON.parse(init.body) });
+      return { ok: false, status: 500, json: async () => ({ errcode: 500, errmsg: 'server error' }) };
+    });
+    const deps = {
+      findActiveBindingByHotel: async () => binding,
+      sendAibotAlertCard: async (b, payload) => stubAibotPush({ binding: b, payload }),
+      sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
+    };
+    const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, null, deps);
+    assert.equal(res.success, true, '卡片兑底成功即算触达');
+    assert.equal(res.partial, true, '主通道失败但兑底成功应标记 partial');
+    assert.match(res.error, /webhook/);
+    assert.equal(wecomCalls.length, 1);
+    assert.equal(aibotPushes.length, 1, 'webhook 失败后必须补发卡片');
+    assert.equal(aibotPushes[0].binding.chatid, 'CHAT-1');
+  });
+
+  it('webhookKey+激活群但 webhook 与 aibot 双败 → 回落用户级 webhook', async () => {
+    const user = { _id: USER_ID, pushChannel: 'aibot', wecomBotKey: '693a91f6-aaaa-bbbb-cccc-444455556666' };
+    const binding = makeBinding({ webhookKey: '693a91f6-1111-2222-3333-444455556666' });
+    // 群 webhook(尾号 6666)失败,用户级(尾号 aaaa)成功——区分两条 key
+    setWecomBotFetchForTest(async (url, init) => {
+      wecomCalls.push({ url, body: JSON.parse(init.body) });
+      if (String(url).includes('693a91f6-1111')) {
+        return { ok: false, status: 500, json: async () => ({ errcode: 500, errmsg: 'server error' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ errcode: 0, errmsg: 'ok' }) };
+    });
     const deps = {
       findActiveBindingByHotel: async () => binding,
       sendAibotAlertCard: async () => ({ ok: false, error: 'ws disconnected' }),
       sendWecomBotText: (key, opts) => wecomBot.sendWecomBotText(key, opts),
     };
     const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, null, deps);
-    assert.equal(res.success, true, 'webhook 腿成功即算触达');
-    assert.equal(res.partial, true);
-    assert.match(res.error, /aibot/);
+    assert.equal(res.success, true, '双败后必须回落用户级,避免告警静默丢失');
+    // 群 webhook 一次(失败) + 用户级 webhook 一次(成功) = 2 次
+    assert.equal(wecomCalls.length, 2);
+    assert.ok(String(wecomCalls[1].url).includes('693a91f6-aaaa'), '最后一次必须是用户级 webhook');
   });
 
   it('绑定无 webhookKey:仅 aibot 腿,无 @ 提醒', async () => {

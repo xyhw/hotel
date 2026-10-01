@@ -1,18 +1,18 @@
 <template>
   <div class="page">
-    <!-- 卡片1: 智能机器人(集团级) -->
+    <!-- 卡片1: 智能机器人(交互线) -->
     <div class="card">
       <div class="section-group">
         <div class="page-head">
           <div class="page-title">智能机器人与群通知</div>
-          <div class="page-sub">机器人 = 集团级系统入口 · 一店一群告警推送</div>
+          <div class="page-sub">告警推送走群通知(webhook) · 群内互动走智能机器人</div>
         </div>
 
-        <div class="section-title">智能机器人</div>
-        <div class="section-hint">系统操作与互动入口 · 一个账号一台，旗下全部分店共用</div>
+        <div class="section-title">我的机器人</div>
+        <div class="section-hint">群内指令交互入口 · 也可作为告警兜底推送通道</div>
 
-        <template v-if="bots.length">
-          <div v-for="b in bots" :key="b.id" class="bot-row">
+        <template v-if="ownBots.length">
+          <div v-for="b in ownBots" :key="b.id" class="bot-row">
             <div class="bot-main">
               <div class="bot-name">{{ b.label || b.botIdMasked }}</div>
               <div class="bot-meta">
@@ -23,25 +23,50 @@
             </div>
             <div class="bot-ops">
               <van-button size="mini" plain type="primary" @click="openQr(b)">二维码</van-button>
-              <van-button size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
-              <van-button size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
+              <van-button v-if="b.canManage" size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
+              <van-button v-if="b.canManage" size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
             </div>
           </div>
         </template>
-        <van-button v-else block type="primary" size="small" @click="openBotAdd">＋ 添加机器人</van-button>
+        <van-button block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
+          ＋ 添加机器人
+        </van-button>
 
         <div class="section-hint small">
           在企业微信管理后台「安全与管理 → 管理工具 → 智能机器人」创建（选 API 模式 + 使用长连接），
           复制 BotID 与 Secret 粘贴到这里；详情页「去使用」菜单里可获取机器人二维码/链接（永久有效）。
         </div>
+
+        <template v-if="sharedBots.length">
+          <div class="section-title" style="margin-top: 16px">组织共享机器人</div>
+          <div class="section-hint">由管理员统一配置，全组织账号可直接使用</div>
+          <div v-for="b in sharedBots" :key="b.id" class="bot-row">
+            <div class="bot-main">
+              <div class="bot-name">
+                {{ b.label || b.botIdMasked }}
+                <van-tag type="primary" plain size="mini">组织共享</van-tag>
+              </div>
+              <div class="bot-meta">
+                <span class="bot-dot" :class="{ on: b.status === 'active' }"></span>
+                {{ b.status === 'active' ? '已连接' : '已失效' }}
+              </div>
+              <div v-if="b.lastError" class="bot-err">{{ b.lastError }}</div>
+            </div>
+            <div class="bot-ops">
+              <van-button size="mini" plain type="primary" @click="openQr(b)">二维码</van-button>
+              <van-button v-if="b.canManage" size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
+              <van-button v-if="b.canManage" size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
 
-    <!-- 卡片2: 消息通知(一店一群) -->
+    <!-- 卡片2: 消息通知(一店一群,双维度:通知 webhook + 交互机器人) -->
     <div class="card">
       <div class="section-group">
         <div class="section-title">消息通知 · 一店一群</div>
-        <div class="section-hint">每家酒店绑定自己的通知群，告警自动推送到该店群里</div>
+        <div class="section-hint">每家酒店绑定自己的群，价格告警自动推送到该店群</div>
 
         <div v-if="!hotelRows.length" class="section-hint small">还没有监控中的酒店。</div>
 
@@ -50,19 +75,29 @@
             <div class="notify-name">{{ row.hotelName }}</div>
             <van-tag :type="bindingTagType(row)" size="mini">{{ bindingStatusText(row) }}</van-tag>
           </div>
-          <div v-if="row.binding && row.binding.status === 'active'" class="notify-meta">
-            通知群已激活{{ row.binding.lastMsgAt ? ` · ${fromNow(row.binding.lastMsgAt)}活跃` : '' }}
+          <div class="dim-line">
+            <span :class="['dim', { ok: notifyReady(row) }]">
+              通知 {{ notifyReady(row) ? '✓' : '未配置' }}
+            </span>
+            <span class="dim-sep">·</span>
+            <span :class="['dim', { ok: interactReady(row) }]">
+              交互 {{ interactReady(row) ? '✓' : interactText(row) }}
+            </span>
           </div>
-          <div v-else-if="row.binding" class="notify-meta">
-            {{ row.binding.codeAlive ? '口令已生成，等待在群里激活' : '口令已过期，请重新生成' }}
+          <div v-if="row.binding && row.binding.status === 'active' && row.binding.lastMsgAt" class="notify-meta">
+            群内最近活跃：{{ fromNow(row.binding.lastMsgAt) }}
           </div>
           <div class="notify-ops">
             <template v-if="!row.binding">
-              <van-button size="mini" type="primary" @click="bindHotel(row)">绑定通知群</van-button>
+              <van-button size="mini" type="primary" @click="openWebhook(row)">配置通知</van-button>
+              <van-button size="mini" plain type="primary" @click="startInteract(row)">启用交互</van-button>
             </template>
             <template v-else>
-              <van-button v-if="row.binding.status !== 'active'" size="mini" type="primary" @click="regenCode(row)">
-                重新生成口令
+              <van-button size="mini" :type="row.binding.webhookKeyBound ? 'default' : 'primary'" plain @click="openWebhook(row)">
+                {{ row.binding.webhookKeyBound ? '修改通知' : '配置通知' }}
+              </van-button>
+              <van-button v-if="row.binding.status !== 'active'" size="mini" plain type="primary" @click="regenCode(row)">
+                {{ row.binding.codeAlive ? '查看口令' : '重新生成口令' }}
               </van-button>
               <van-button size="mini" plain type="danger" @click="unbind(row)">解绑</van-button>
             </template>
@@ -70,9 +105,13 @@
         </div>
 
         <div v-if="bots.length" class="section-hint small">
-          绑定流程：生成口令 → 把机器人拉进本店群 → 在群里发送「@机器人 绑定 HR-XXXXXX」→ 变绿色即完成。
+          配置通知：群设置 → 群机器人 → 添加 → 复制 webhook 地址贴进来即可（无需拉机器人进群）。<br />
+          启用交互：把机器人拉进本店群 → 群里发送「@机器人 绑定 口令」→ 机器人回复确认即完成。
         </div>
-        <div v-else class="section-hint small">先添加机器人，再为每家酒店绑定通知群。</div>
+        <div v-else-if="hasSharedBot" class="section-hint small">
+          组织已提供共享机器人，可直接为酒店配置通知群或启用群内交互。
+        </div>
+        <div v-else class="section-hint small">先添加机器人（或等待管理员配置组织共享机器人），再为酒店配置通知。</div>
       </div>
     </div>
 
@@ -87,6 +126,31 @@
       <div class="popup-actions">
         <van-button block @click="botVisible = false">取消</van-button>
         <van-button type="primary" block @click="saveBot" :loading="botSaving" :disabled="botSaving">保存</van-button>
+      </div>
+    </van-popup>
+
+    <!-- 弹窗: 群通知 webhook 配置 -->
+    <van-popup teleport="body" v-model:show="webhookVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+      <div class="popup-title">配置群通知 · {{ webhookState.hotelName }}</div>
+      <van-field
+        v-model="webhookState.webhookKey"
+        label="Webhook"
+        placeholder="粘贴群机器人的 webhook 地址或 36 位 Key"
+      />
+      <div class="guide-box">
+        打开本店企微群 → 右上角群设置 → 群机器人 → 添加机器人 → 复制其 Webhook 地址，
+        粘贴到上面输入框即可（地址或仅 Key 都支持）。
+      </div>
+      <div class="helper-text" v-if="webhookState.bound">
+        当前已配置：{{ webhookState.masked || '已配置' }}（来自群机器人，与智能机器人互相独立）
+      </div>
+      <div class="popup-actions" :class="{ single: !webhookState.bound }">
+        <van-button v-if="webhookState.bound" block type="danger" plain @click="clearWebhook" :loading="webhookSaving">
+          清除
+        </van-button>
+        <van-button type="primary" block @click="saveWebhook" :loading="webhookSaving" :disabled="webhookSaving">
+          保存
+        </van-button>
       </div>
     </van-popup>
 
@@ -132,6 +196,7 @@ import {
   deleteBot,
   listHotelBindings,
   regenerateBindingCode,
+  updateBindingWebhook,
   updateBot,
   type AibotBotInfo,
   type HotelBindingRow,
@@ -140,6 +205,7 @@ import {
 // ---- 智能机器人与消息通知 ----
 const bots = ref<AibotBotInfo[]>([])
 const hotelRows = ref<HotelBindingRow[]>([])
+const hasSharedBot = ref(false)
 const loading = ref(false)
 const botVisible = ref(false)
 const botSaving = ref(false)
@@ -149,6 +215,14 @@ const codeState = reactive({ code: '', expireAt: '', hotelName: '' })
 const qrVisible = ref(false)
 const qrDataUrl = ref('')
 
+// 群通知 webhook 弹窗
+const webhookVisible = ref(false)
+const webhookSaving = ref(false)
+const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', webhookKey: '', bound: false, masked: '' })
+
+const ownBots = computed(() => bots.value.filter((b) => !b.shared))
+const sharedBots = computed(() => bots.value.filter((b) => b.shared))
+
 const codeExpiryText = computed(() => {
   if (!codeState.expireAt) return '15 分钟'
   const d = new Date(codeState.expireAt)
@@ -156,20 +230,38 @@ const codeExpiryText = computed(() => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 })
 
+// ---- 双维度状态: 通知(webhook) / 交互(机器人激活) ----
+function notifyReady(row: HotelBindingRow) {
+  return !!row.binding?.webhookKeyBound
+}
+
+function interactReady(row: HotelBindingRow) {
+  return row.binding?.status === 'active'
+}
+
+function interactText(row: HotelBindingRow) {
+  if (!row.binding) return '未启用'
+  if (row.binding.status === 'active') return '✓'
+  if (row.binding.status === 'pending') return row.binding.codeAlive ? '待激活' : '口令过期'
+  return '已失效'
+}
+
 function bindingStatusText(row: HotelBindingRow) {
   const s = row.binding?.status
   if (!row.binding) return '未配置'
+  if (notifyReady(row) && s === 'active') return '双通道就绪'
+  if (notifyReady(row)) return '通知就绪'
   if (s === 'active') return '已激活'
   if (s === 'pending') return '待激活'
   return '已失效'
 }
 
 function bindingTagType(row: HotelBindingRow) {
-  const s = row.binding?.status
-  if (s === 'active') return 'success'
-  if (s === 'pending') return 'warning'
-  if (s === 'invalid') return 'danger'
-  return 'default'
+  if (!row.binding) return 'default'
+  if (notifyReady(row) && row.binding.status === 'active') return 'success'
+  if (notifyReady(row) || row.binding.status === 'active') return 'primary'
+  if (row.binding.status === 'pending') return 'warning'
+  return 'danger'
 }
 
 // 相对时间:用于展示「最近活跃」
@@ -187,13 +279,15 @@ function fromNow(iso: string) {
 async function load() {
   loading.value = true
   try {
-    const { hotels, bots: botList } = await listHotelBindings()
+    const { hotels, bots: botList, hasSharedBot: shared } = await listHotelBindings()
     bots.value = botList
     hotelRows.value = hotels
+    hasSharedBot.value = shared
   } catch (e: any) {
     showToast(e.message || '加载失败')
     bots.value = []
     hotelRows.value = []
+    hasSharedBot.value = false
   } finally {
     loading.value = false
   }
@@ -270,7 +364,66 @@ function showCode(result: { code: string; expireAt: string }, hotelName: string)
   codeVisible.value = true
 }
 
-async function bindHotel(row: HotelBindingRow) {
+// ---- 群通知 webhook ----
+async function openWebhook(row: HotelBindingRow) {
+  Object.assign(webhookState, {
+    bindingId: row.binding?.id || '',
+    hotelId: row.hotelId,
+    hotelName: row.hotelName,
+    webhookKey: '',
+    bound: !!row.binding?.webhookKeyBound,
+    masked: row.binding?.webhookKeyMasked || '',
+  })
+  // 没有绑定记录时先创建(通知与交互共用同一条绑定)
+  if (!row.binding) {
+    try {
+      const res = await createBinding({ hotelId: row.hotelId })
+      webhookState.bindingId = res.binding.id
+    } catch (e: any) {
+      showToast(e.message || '创建绑定失败')
+      return
+    }
+  }
+  webhookVisible.value = true
+}
+
+async function saveWebhook() {
+  const key = webhookState.webhookKey.trim()
+  if (!key) return showToast('请粘贴 webhook 地址或 Key')
+  webhookSaving.value = true
+  try {
+    await updateBindingWebhook(webhookState.bindingId, key)
+    showToast('通知已配置，告警将推送到该群')
+    webhookVisible.value = false
+    await load()
+  } catch (e: any) {
+    showToast(e.message || '保存失败')
+  } finally {
+    webhookSaving.value = false
+  }
+}
+
+async function clearWebhook() {
+  try {
+    await showConfirmDialog({ title: '清除群通知', message: '清除后该店告警将不再推送到群（交互不受影响），确认？' })
+  } catch {
+    return
+  }
+  webhookSaving.value = true
+  try {
+    await updateBindingWebhook(webhookState.bindingId, '')
+    showToast('已清除')
+    webhookVisible.value = false
+    await load()
+  } catch (e: any) {
+    showToast(e.message || '清除失败')
+  } finally {
+    webhookSaving.value = false
+  }
+}
+
+// ---- 交互线(口令激活) ----
+async function startInteract(row: HotelBindingRow) {
   try {
     const res = await createBinding({ hotelId: row.hotelId })
     showCode(res, row.hotelName)
@@ -406,6 +559,7 @@ onMounted(load)
   border: 1px solid #eef0f3;
   border-radius: 10px;
   background: #fafbfc;
+  margin-bottom: 8px;
 }
 
 .bot-main {
@@ -416,6 +570,9 @@ onMounted(load)
   font-size: 14px;
   font-weight: 600;
   color: #222;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .bot-meta {
@@ -477,6 +634,28 @@ onMounted(load)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 双维度状态行: 通知 / 交互 */
+.dim-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 12px;
+}
+
+.dim {
+  color: #8a919f;
+}
+
+.dim.ok {
+  color: #389e0d;
+  font-weight: 600;
+}
+
+.dim-sep {
+  color: #c9cdd4;
 }
 
 .notify-meta {

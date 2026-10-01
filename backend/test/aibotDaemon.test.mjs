@@ -177,28 +177,64 @@ describe('aibot daemon 接线契约', () => {
     assert.match(client.replyStreamCalls[0].content, /汉庭·守护进程测试店/);
   });
 
-  it('口令归属校验:别人的机器人用该口令绑定被拒绝(防冒用)', async () => {
+  it('口令归属校验:别人的机器人用该口令绑定被拒绝(防串台)', async () => {
     const { hashBindingCode } = await import('../src/aibot/bindingCode.mjs');
-    // 口令属于账号 A;但群里 @ 的是账号 B 的机器人
+    // 口令的绑定挂在账号 A 的机器人 bot-ownera 上;但群里 @ 的是账号 B 的机器人
     const userA = new mongoose.Types.ObjectId();
+    const botA = await createBot('bot-ownera', { userId: userA });
     await AibotBinding.create({
       userId: userA,
       hotelId: 'WYN-OWNER-A',
       hotelName: '账号A的店',
+      botRef: botA._id,
       status: 'pending',
       bindingCodeHash: hashBindingCode('HR-OWNER1'),
       bindingCodeExpireAt: new Date(Date.now() + 15 * 60_000),
     });
-    const botB = await createBot('bot-ownerb'); // createBot 用本测试的 userId(账号 B)
+    await createBot('bot-ownerb'); // createBot 用本测试的 userId(账号 B)
     await daemon.syncBots();
     const client = pool.get('bot-ownerb');
     client.emitFrame('message.text', groupFrame('CHAT-B', '@HotelRadar 绑定 HR-OWNER1', 'r-owner'));
     await waitFor(() => client.replyStreamCalls.length >= 1, { what: '归属校验回复' });
-    assert.match(client.replyStreamCalls[0].content, /不属于本机器人/);
+    assert.match(client.replyStreamCalls[0].content, /不匹配/);
     const b = await AibotBinding.findOne({ hotelId: 'WYN-OWNER-A' });
     assert.equal(b.status, 'pending', '归属不匹配不得激活');
     assert.equal(b.chatid, '', '归属不匹配不得写入 chatid');
-    assert.ok(botB);
+    // 用对了机器人(bot-ownera)则正常激活
+    const clientA = pool.get('bot-ownera');
+    clientA.emitFrame('message.text', groupFrame('CHAT-A2', '@HotelRadar 绑定 HR-OWNER1', 'r-owner-2'));
+    await waitFor(async () => {
+      const bb = await AibotBinding.findOne({ hotelId: 'WYN-OWNER-A' });
+      return bb?.status === 'active';
+    }, { what: '正确机器人激活' });
+  });
+
+  it('共享机器人:别的账号的口令在自己机器人上也能激活(多账号共用一台)', async () => {
+    const { hashBindingCode } = await import('../src/aibot/bindingCode.mjs');
+    // 场景:超管建了一台 shared 机器人;账号 A 的口令绑定 botRef 指向这台 shared 机器人
+    const adminId = new mongoose.Types.ObjectId();
+    const userA = new mongoose.Types.ObjectId();
+    const sharedBot = await createBot('bot-shared', { userId: adminId, shared: true });
+    await AibotBinding.create({
+      userId: userA,
+      hotelId: 'WYN-SHARED-A',
+      hotelName: '账号A的店(共享机器人)',
+      botRef: sharedBot._id,
+      status: 'pending',
+      bindingCodeHash: hashBindingCode('HR-SHARED'),
+      bindingCodeExpireAt: new Date(Date.now() + 15 * 60_000),
+    });
+    await daemon.syncBots();
+    const client = pool.get('bot-shared');
+    assert.ok(client, 'shared 机器人必须建连');
+    client.emitFrame('message.text', groupFrame('CHAT-SHARED', '@HotelRadar 绑定 HR-SHARED', 'r-shared'));
+    await waitFor(async () => {
+      const b = await AibotBinding.findOne({ hotelId: 'WYN-SHARED-A' });
+      return b?.status === 'active';
+    }, { what: '共享机器人激活落库' });
+    const b = await AibotBinding.findOne({ hotelId: 'WYN-SHARED-A' });
+    assert.equal(b.chatid, 'CHAT-SHARED');
+    assert.equal(String(b.userId), String(userA), '激活不得改写绑定归属');
   });
 
   it('价格指令:查 ScrapeRecord 返回真实价格', async () => {

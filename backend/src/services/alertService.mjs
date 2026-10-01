@@ -63,9 +63,10 @@ function defaultPushDeps() {
   };
 }
 
-// 智能机器人分支:告警卡片走 aibot 腿(已激活群),@ 提醒走同群 webhook 腿。
-// 双腿独立成败:aibot 失败但 webhook 成功 → partial 成功(触达目标达成);
+// 智能机器人分支(企微群通知):主腿=同群 webhook 消息推送(text+@手机号,告警主通道);
+// 无 webhookKey 或其失败时,aibot 告警卡片腿兑底(已激活群+机器人可用);
 // 两条腿都不可用时回落到用户级 webhook;完全没有可用通道才 skipped。
+// webhook 成功即完成,不补发卡片——避免同群双消息刷屏。
 async function pushViaAibot(user, rule, value, latest, prev, deps) {
   const binding = await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
   if (!binding) {
@@ -92,7 +93,19 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     webhookKey: binding.webhookKey,
   };
 
-  // 腿1:aibot 告警卡片(仅已激活群 + 机器人可用)
+  // 腿1(主):群 webhook 消息推送(text + @手机号)——已配 key 即走此腿,成功即完成
+  let wecomOk = false;
+  if (pushCtx.webhookKey) {
+    const r = await deps.sendWecomBotText(pushCtx.webhookKey, {
+      content: `🔔 ${content.split('\n')[0]}\n${content.split('\n').slice(1).join('\n')}`,
+      mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
+    });
+    wecomOk = r?.success === true;
+    if (!wecomOk) errors.push(`webhook: ${r?.error || '发送失败'}`);
+    if (wecomOk) return { success: true };
+  }
+
+  // 腿2(兑底):无 webhookKey 或其失败时,aibot 告警卡片(仅已激活群 + 机器人可用)
   let aibotOk = false;
   if (pushCtx.status === 'active' && pushCtx.chatid && bot) {
     const r = await deps.sendAibotAlertCard(pushCtx, { content, type, severity, ruleName: rule?.name, latest });
@@ -104,20 +117,9 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     errors.push('aibot: 群未激活(pending)');
   }
 
-  // 腿2:同群 webhook @ 提醒(绑定了 key 时)
-  let wecomOk = false;
-  if (pushCtx.webhookKey) {
-    const r = await deps.sendWecomBotText(pushCtx.webhookKey, {
-      content: `🔔 ${content.split('\n')[0]}\n${content.split('\n').slice(1).join('\n')}`,
-      mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
-    });
-    wecomOk = r?.success === true;
-    if (!wecomOk) errors.push(`webhook: ${r?.error || '发送失败'}`);
-  }
-
-  if (aibotOk || wecomOk) {
-    const partial = !(aibotOk && (wecomOk || !pushCtx.webhookKey));
-    return { success: true, partial: partial || undefined, error: errors.length ? errors.join('; ') : undefined };
+  if (aibotOk) {
+    // webhookKey 存在但 webhook 失败、卡片兑底成功 → partial(主通道异常已兑底)
+    return { success: true, partial: pushCtx.webhookKey ? true : undefined, error: errors.length ? errors.join('; ') : undefined };
   }
 
   // 双腿全失败:兜底用户级 webhook,再不济才算失败

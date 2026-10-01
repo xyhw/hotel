@@ -21,7 +21,7 @@ test('独立页注册了 /robot-notice 路由', () => {
   assert.ok(src.includes('RobotNotice'), '应懒加载 RobotNotice 页面')
 })
 
-test('RobotNotice 页面提供智能机器人卡片与消息通知卡片', () => {
+test('RobotNotice 页面提供智能机器人卡片与消息通知卡片(双线:交互+通知)', () => {
   assert.ok(existsSync(new URL('../src/pages/RobotNotice.vue', import.meta.url)), '应存在独立页 RobotNotice.vue')
   const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('智能机器人'), '应有智能机器人卡片')
@@ -33,6 +33,22 @@ test('RobotNotice 页面提供智能机器人卡片与消息通知卡片', () =>
   assert.ok(src.includes('deleteBinding'), '应支持解绑')
   assert.ok(src.includes('更换凭证'), '应支持更换机器人凭证')
   assert.ok(src.includes('删除'), '应支持删除机器人')
+  // 双线架构:组织共享机器人区块 + webhook 通知配置
+  assert.ok(src.includes('组织共享机器人'), '应有组织共享机器人区块')
+  assert.ok(src.includes('hasSharedBot'), '应感知组织共享机器人可用性')
+  assert.ok(src.includes('sharedBots'), '应区分我的机器人/组织共享机器人')
+  assert.ok(src.includes('配置通知'), '应有配置通知(webhook)入口')
+  assert.ok(src.includes('启用交互'), '应有启用交互(口令)入口')
+  assert.ok(src.includes('updateBindingWebhook'), '应调用 webhook 设置接口')
+  assert.ok(src.includes('webhook 地址或 36 位 Key'), 'webhook 输入应同时支持地址与裸 Key')
+})
+
+test('通知行展示双维度状态:通知(webhook)/交互(机器人激活)', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  assert.ok(src.includes('notifyReady'), '应有通知就绪判定')
+  assert.ok(src.includes('interactReady'), '应有交互就绪判定')
+  assert.ok(src.includes('双通道就绪'), '双维度均就绪时应展示双通道就绪')
+  assert.ok(src.includes('清除群通知'), '应支持清除 webhook(仅清通知不动交互)')
 })
 
 test('口令引导话术正确:群里 @机器人 绑定 HR-XXXXXX', () => {
@@ -63,16 +79,23 @@ test('RobotNotice 所有弹窗 teleport 到 body(防被 tabbar 遮挡)', () => {
   assert.equal(popupCount, teleportCount, '每个 van-popup 都必须带 teleport="body"')
 })
 
-test('settings 通知方式支持智能机器人(aibot)选项', () => {
+test('settings 通知方式支持企微群通知(aibot)选项', () => {
   const src = read('../src/pages/Settings.vue')
-  assert.ok(src.includes("saveChannel('aibot')"), '通知方式弹窗应有智能机器人选项')
-  assert.ok(src.includes('aibotActiveCount'), '应展示已激活通知群数量')
+  assert.ok(src.includes("saveChannel('aibot')"), '通知方式弹窗应有企微群通知选项')
+  assert.ok(src.includes('aibotActiveCount'), '应展示就绪通知群数量')
+  assert.ok(src.includes('企微群通知'), '选项名应为「企微群通知」')
+  assert.ok(!src.includes('智能机器人(群通知)'), '旧选项名「智能机器人(群通知)」应已移除')
+  assert.ok(src.includes('to="/robot-notice"'), '群通知详情应跳转独立页')
 })
 
-test('aibot 服务层覆盖机器人CRUD与绑定CRUD', () => {
+test('aibot 服务层覆盖机器人CRUD与绑定CRUD与webhook配置', () => {
   assert.ok(existsSync(new URL('../src/services/aibot.ts', import.meta.url)), '应存在 aibot 服务层')
   const src = read('../src/services/aibot.ts')
   for (const api of ['/api/aibot/bots', '/api/aibot/bindings']) {
     assert.ok(src.includes(api), `服务层应覆盖 ${api}`)
   }
+  assert.ok(src.includes('updateBindingWebhook'), '服务层应提供 webhook 设置/清除接口')
+  assert.ok(src.includes("patch(`/api/aibot/bindings/"), 'webhook 接口应为 PATCH')
+  assert.ok(src.includes('canManage'), '机器人信息应含 canManage 管理权标志')
+  assert.ok(src.includes('shared'), '机器人信息应含 shared 共享标志')
 })

@@ -6,11 +6,12 @@ import AibotBot from '../src/models/AibotBot.mjs';
 // 专属测试库:避免与共享库 hotelradar_test(其他文件会 dropDatabase)互相踩踏
 
 describe('AibotBot 模型(集团级机器人凭证)', () => {
-  it('schema 含核心字段:userId/botId/botSecret/label/shareLink/status', () => {
+  it('schema 含核心字段:userId/botId/botSecret/label/shareLink/shared/status', () => {
     const paths = Object.keys(AibotBot.schema.paths);
-    for (const f of ['userId', 'botId', 'botSecret', 'label', 'shareLink', 'status', 'lastConnectedAt', 'lastError']) {
+    for (const f of ['userId', 'botId', 'botSecret', 'label', 'shareLink', 'shared', 'status', 'lastConnectedAt', 'lastError']) {
       assert.ok(paths.includes(f), `缺少字段 ${f}`);
     }
+    assert.equal(AibotBot.schema.paths.shared.options.default, false, 'shared 默认 false');
   });
 
   it('status 枚举: active | invalid', () => {
@@ -18,10 +19,12 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
     assert.deepEqual(enumVals.sort(), ['active', 'invalid']);
   });
 
-  it('唯一索引:userId+botId 组合唯一(同账号同机器人只登记一次)', () => {
+  it('唯一索引:botId 全局唯一(同一凭证全系统只登记一条,防双连接互踢)', () => {
     const idx = AibotBot.schema.indexes();
-    const combo = idx.find((i) => JSON.stringify(i[0]) === '{"userId":1,"botId":1}' && i[1]?.unique === true);
-    assert.ok(combo, 'userId+botId 组合唯一索引缺失');
+    const combo = idx.find((i) => JSON.stringify(i[0]) === '{"botId":1}' && i[1]?.unique === true);
+    assert.ok(combo, 'botId 全局唯一索引缺失');
+    const legacy = idx.find((i) => JSON.stringify(i[0]) === '{"userId":1,"botId":1}' && i[1]?.unique === true);
+    assert.ok(!legacy, '旧的 userId+botId 组合唯一索引应已移除');
   });
 
   it('botSecret 默认查询不吐密文;显式 select 可取', async () => {
@@ -45,7 +48,7 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
     }
   });
 
-  it('同账号同 botId 重复登记被唯一索引拒绝', async () => {
+  it('同 botId 重复登记被全局唯一索引拒绝(含跨账号场景)', async () => {
     const mongoose = (await import('mongoose')).default;
     const uri = process.env.MONGO_TEST_URI_AIBOT || 'mongodb://127.0.0.1:27018/hotelradar_test_aibot_bot';
     await mongoose.connect(uri);
@@ -58,9 +61,23 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
       await assert.rejects(
         () => AibotBot.create({ userId, botId, botSecret: 's2' }),
         /duplicate key|E11000/,
+        '同账号重复登记必须被拒绝',
       );
-      // 不同账号可用同一 botId(理论场景),不冲突
-      await AibotBot.create({ userId: new mongoose.Types.ObjectId(), botId, botSecret: 's3' });
+      // 跨账号同 botId 也必须拒绝:两账号同凭证会在 daemon 建两条长连接互踢
+      await assert.rejects(
+        () => AibotBot.create({ userId: new mongoose.Types.ObjectId(), botId, botSecret: 's3' }),
+        /duplicate key|E11000/,
+        '跨账号同 botId 重复登记必须被拒绝',
+      );
+      // shared 标记可写入
+      const sharedBot = await AibotBot.create({
+        userId: new mongoose.Types.ObjectId(),
+        botId: `bot-shared-${Date.now()}`,
+        botSecret: 's4',
+        shared: true,
+      });
+      assert.equal(sharedBot.shared, true, 'shared 标记应可写入');
+      await sharedBot.deleteOne();
     } finally {
       await AibotBot.deleteMany({ botId });
       await mongoose.disconnect();

@@ -49,10 +49,12 @@ function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, Aib
         { $set: { chatid: '', status: 'pending', bindingCodeHash: '', bindingCodeExpireAt: null } },
       );
     },
-    // 机器人归属:帧来自哪台机器人 → 它属于哪个账号(口令防冒用校验)
-    getBotOwnerUserId: async (botId) => {
-      const bot = await AibotBot.findOne({ botId, status: 'active' }).select('userId').lean();
-      return bot?.userId ? String(bot.userId) : null;
+    // 口令归属校验支撑:口令对应绑定的 botRef → 那台机器人的 botId。
+    // (共享机器人服务多账号,路由按「绑定的机器人」而非「机器人 owner」校验)
+    getBindingBotId: async (binding) => {
+      if (!binding?.botRef) return null;
+      const bot = await AibotBot.findById(binding.botRef).select('botId').lean();
+      return bot?.botId || null;
     },
     // 今日价格:主形态最新一条
     getTodayPrice: async (hotelId) => {

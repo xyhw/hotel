@@ -123,12 +123,12 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     assert.equal(res.body.bots.length, 0);
   });
 
-  it('创建绑定:没有机器人时提示先添加机器人(400)', async () => {
+  it('创建绑定:无自己机器人且无共享机器人时 400(暂无可用机器人)', async () => {
     const u = await createTestUser();
     await addHotel(u, 'HOTEL-NOBOT', '无机器人店');
     const res = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-NOBOT' } });
     assert.equal(res.status, 400);
-    assert.match(res.body.error, /智能机器人/);
+    assert.match(res.body.error, /暂无可用机器人/);
   });
 
   it('创建绑定:成功返回一次性口令 + pending 状态 + 引导话术', async () => {
@@ -232,34 +232,57 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     assert.equal(listB.body.hotels.length, 0);
     assert.equal(listB.body.bots.length, 0);
 
-    // B 不能删 A 的绑定/机器人
+    // B 不能删 A 的绑定/机器人(绑定按 userId 查不到 → 404;机器人全局可查但无权 → 403)
     assert.equal((await api('DELETE', `/api/aibot/bindings/${bindA.body.binding.id}`, { token: tokenFor(b) })).status, 404);
-    assert.equal((await api('DELETE', `/api/aibot/bots/${botA.body.bot.id}`, { token: tokenFor(b) })).status, 404);
+    assert.equal((await api('DELETE', `/api/aibot/bots/${botA.body.bot.id}`, { token: tokenFor(b) })).status, 403);
     assert.equal(
       (await api('POST', `/api/aibot/bindings/${bindA.body.binding.id}/code`, { token: tokenFor(b) })).status,
       404,
     );
   });
 
-  it('通知方式切到 aibot:需先有机器人 + 至少一个已激活群', async () => {
+  it('通知方式切到 aibot:至少一个「通知就绪」群(webhookKey 或已激活)即可', async () => {
     const u = await createTestUser();
     await addHotel(u, 'HOTEL-N1', '汉庭·通知店');
 
-    // 没有机器人 → 400
-    const noBot = await api('PATCH', '/api/auth/me/notification-config', {
+    // 无任何绑定 → 400
+    const none = await api('PATCH', '/api/auth/me/notification-config', {
       token: tokenFor(u), body: { pushChannel: 'aibot' },
     });
-    assert.equal(noBot.status, 400);
-    assert.match(noBot.body.error, /智能机器人/);
+    assert.equal(none.status, 400);
+    assert.match(none.body.error, /就绪的通知群/);
 
-    // 有机器人但无已激活群 → 400
+    // 有机器人 + 绑定但既无 webhookKey 也未激活 → 400
     const botRes = await api('POST', '/api/aibot/bots', { token: tokenFor(u), body: { botId: 'bot-n1', botSecret: SECRET } });
     const created = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-N1' } });
-    const noActive = await api('PATCH', '/api/auth/me/notification-config', {
+    const noReady = await api('PATCH', '/api/auth/me/notification-config', {
       token: tokenFor(u), body: { pushChannel: 'aibot' },
     });
-    assert.equal(noActive.status, 400);
-    assert.match(noActive.body.error, /激活/);
+    assert.equal(noReady.status, 400);
+    assert.match(noReady.body.error, /就绪的通知群/);
+
+    // 只配 webhookKey(不拉机器人进群激活)也可切换——通知主通道已独立于交互
+    const wh = await api('PATCH', `/api/aibot/bindings/${created.body.binding.id}/webhook`, {
+      token: tokenFor(u), body: { webhookKey: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=693a91f6-1111-2222-3333-444455556666' },
+    });
+    assert.equal(wh.status, 200);
+    assert.equal(wh.body.binding.webhookKeyBound, true);
+    const byWebhook = await api('PATCH', '/api/auth/me/notification-config', {
+      token: tokenFor(u), body: { pushChannel: 'aibot' },
+    });
+    assert.equal(byWebhook.status, 200, 'webhook 就绪即可切群通知');
+    await api('PATCH', '/api/auth/me/notification-config', { token: tokenFor(u), body: { pushChannel: null } });
+
+    // 清除 webhookKey 后回到不可切
+    const cleared = await api('PATCH', `/api/aibot/bindings/${created.body.binding.id}/webhook`, {
+      token: tokenFor(u), body: { webhookKey: '' },
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.binding.webhookKeyBound, false);
+    const again = await api('PATCH', '/api/auth/me/notification-config', {
+      token: tokenFor(u), body: { pushChannel: 'aibot' },
+    });
+    assert.equal(again.status, 400);
 
     // 激活群后可切换
     await AibotBinding.updateOne(
@@ -289,5 +312,107 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
       token: tokenFor(u), body: { pushChannel: 'telegram' },
     });
     assert.equal(res.status, 400);
+  });
+
+  it('webhook 设置:支持完整地址/裸 key;非法格式 400', async () => {
+    const u = await createTestUser();
+    await addHotel(u, 'HOTEL-WH', '汉庭·webhook店');
+    await api('POST', '/api/aibot/bots', { token: tokenFor(u), body: { botId: 'bot-wh', botSecret: SECRET } });
+    const created = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-WH' } });
+    const id = created.body.binding.id;
+
+    // 完整地址(归一化后只存 key)
+    const byUrl = await api('PATCH', `/api/aibot/bindings/${id}/webhook`, {
+      token: tokenFor(u),
+      body: { webhookKey: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=693a91f6-1111-2222-3333-444455556666' },
+    });
+    assert.equal(byUrl.status, 200);
+    assert.equal(byUrl.body.binding.webhookKeyBound, true);
+    assert.match(byUrl.body.binding.webhookKeyMasked, /\*\*/);
+    const dbByUrl = await AibotBinding.findById(id).select('+webhookKey');
+    assert.equal(dbByUrl.webhookKey, '693a91f6-1111-2222-3333-444455556666', '完整地址应归一化存 key');
+
+    // 裸 key 更新
+    const byKey = await api('PATCH', `/api/aibot/bindings/${id}/webhook`, {
+      token: tokenFor(u), body: { webhookKey: '693a91f6-9999-8888-7777-666655554444' },
+    });
+    assert.equal(byKey.status, 200);
+    const dbByKey = await AibotBinding.findById(id).select('+webhookKey');
+    assert.equal(dbByKey.webhookKey, '693a91f6-9999-8888-7777-666655554444');
+
+    // 非法格式 → 400,原值不变
+    const bad = await api('PATCH', `/api/aibot/bindings/${id}/webhook`, {
+      token: tokenFor(u), body: { webhookKey: 'not-a-valid-key' },
+    });
+    assert.equal(bad.status, 400);
+    const dbAfterBad = await AibotBinding.findById(id).select('+webhookKey');
+    assert.equal(dbAfterBad.webhookKey, '693a91f6-9999-8888-7777-666655554444', '非法输入不得破坏原值');
+  });
+
+  it('跨账号重复添加同一 botId → 409(全局唯一,防双连接互踢)', async () => {
+    const a = await createTestUser();
+    const b = await createTestUser();
+    await api('POST', '/api/aibot/bots', { token: tokenFor(a), body: { botId: 'bot-global-1', botSecret: SECRET } });
+    const res = await api('POST', '/api/aibot/bots', { token: tokenFor(b), body: { botId: 'bot-global-1', botSecret: SECRET } });
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /已被其他账号添加/);
+    assert.equal(await AibotBot.countDocuments({ botId: 'bot-global-1' }), 1);
+  });
+
+  it('共享机器人:仅超管可建;普通用户建 → 403', async () => {
+    const normal = await createTestUser();
+    const res = await api('POST', '/api/aibot/bots', {
+      token: tokenFor(normal), body: { botId: 'bot-shared-forbidden', botSecret: SECRET, shared: true },
+    });
+    assert.equal(res.status, 403);
+    assert.match(res.body.error, /仅管理员/);
+    assert.equal(await AibotBot.countDocuments({ botId: 'bot-shared-forbidden' }), 0);
+  });
+
+  it('共享机器人:超管建成后全员可见可用,管理权仅限超管/创建者', async () => {
+    const admin = await createTestUser({ role: 'super_admin' });
+    const member = await createTestUser();
+    const created = await api('POST', '/api/aibot/bots', {
+      token: tokenFor(admin), body: { botId: 'bot-shared-org', botSecret: SECRET, label: '组织共享机器人', shared: true },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.bot.shared, true);
+    assert.equal(created.body.bot.canManage, true, '创建者可管理');
+
+    // 成员视角:GET /bots 可见(共享区块),不可管理
+    const botsOfMember = await api('GET', '/api/aibot/bots', { token: tokenFor(member) });
+    const sharedInView = botsOfMember.body.bots.find((b) => b.id === created.body.bot.id);
+    assert.ok(sharedInView, '共享机器人对成员可见');
+    assert.equal(sharedInView.shared, true);
+    assert.equal(sharedInView.canManage, false, '普通成员不可管理共享机器人');
+
+    // 成员视角:GET /bindings 返回 hasSharedBot=true
+    await addHotel(member, 'HOTEL-SHARED-M', '汉庭·共享验证店');
+    const listRes = await api('GET', '/api/aibot/bindings', { token: tokenFor(member) });
+    assert.equal(listRes.body.hasSharedBot, true);
+    assert.ok(listRes.body.bots.some((b) => b.id === created.body.bot.id));
+
+    // 成员无自己的机器人也能创建绑定:botRef 回退到共享机器人
+    const bindRes = await api('POST', '/api/aibot/bindings', { token: tokenFor(member), body: { hotelId: 'HOTEL-SHARED-M' } });
+    assert.equal(bindRes.status, 201, '有共享机器人时,无自己的机器人也应可建绑定');
+    const dbBind = await AibotBinding.findOne({ hotelId: 'HOTEL-SHARED-M' });
+    assert.equal(String(dbBind.botRef), String(created.body.bot.id), 'botRef 应回退到共享机器人');
+
+    // 成员不可改/删共享机器人 → 403;超管可改
+    assert.equal((await api('PATCH', `/api/aibot/bots/${created.body.bot.id}`, {
+      token: tokenFor(member), body: { label: '改你的' },
+    })).status, 403);
+    assert.equal((await api('DELETE', `/api/aibot/bots/${created.body.bot.id}`, { token: tokenFor(member) })).status, 403);
+    const adminPatch = await api('PATCH', `/api/aibot/bots/${created.body.bot.id}`, {
+      token: tokenFor(admin), body: { label: '组织共享机器人改名' },
+    });
+    assert.equal(adminPatch.status, 200);
+    assert.equal(adminPatch.body.bot.label, '组织共享机器人改名');
+
+    // 删除拦截:有绑定在用(成员的绑定) → 409;解绑后可删
+    const blocked = await api('DELETE', `/api/aibot/bots/${created.body.bot.id}`, { token: tokenFor(admin) });
+    assert.equal(blocked.status, 409, '共享机器人有绑定在用不得删');
+    await api('DELETE', `/api/aibot/bindings/${bindRes.body.binding.id}`, { token: tokenFor(member) });
+    assert.equal((await api('DELETE', `/api/aibot/bots/${created.body.bot.id}`, { token: tokenFor(admin) })).status, 200);
   });
 });

@@ -115,7 +115,21 @@ test('机器人凭证管理按角色分流:普通用户只看通知与共享机�
   assert.ok(src.includes('isAdmin'), '页面应判定管理员角色')
   assert.ok(src.includes('getProfile'), '应从 profile 取角色')
   assert.ok(src.includes('v-if="isAdmin"'), '添加机器人按钮与创建说明应仅管理员可见')
-  assert.ok(src.includes('群内交互机器人'), '普通用户视角的卡片标题应中性')
+  assert.ok(src.includes('群内交互机器人'), '普通用户无共享机器人时应说明现状而非留白')
+  assert.ok(!src.includes('兜底'), '文案不应暴露「兜底」等开发黑话')
+  assert.ok(src.includes('告警推送走群通知 · 群内互动走智能机器人'), '副标题应为用户语言,不含开发术语')
+})
+
+test('共享开关补齐:管理员在 H5 即可把机器人设为组织共享', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  const svc = read('../src/services/aibot.ts')
+  assert.ok(src.includes('shared: true'), 'botForm 应含 shared 字段且新添默认共享')
+  assert.ok(src.includes('shared: !!b.shared'), '编辑时应预填当前共享状态')
+  assert.ok(src.includes('shared: botForm.shared'), '保存时应提交共享状态')
+  assert.ok(src.includes('组织共享'), '弹窗应有组织共享开关')
+  assert.ok(svc.includes('shared?: boolean'), '服务层 addBot/updateBot 应透传 shared')
+  const main = read('../src/main.ts')
+  assert.ok(main.includes('Switch'), 'van-switch 需全局注册')
 })
 
 test('我的页有告警通知入口,直达独立页', () => {

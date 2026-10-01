@@ -21,6 +21,7 @@ import {
   Badge,
   Radio,
   RadioGroup,
+  Switch,
 } from 'vant'
 import 'vant/lib/index.css'
 import './styles/base.css'
@@ -48,6 +49,7 @@ function mountApp() {
   app.use(Badge)
   app.use(Radio)
   app.use(RadioGroup)
+  app.use(Switch)
   app.mount('#app')
 }
 

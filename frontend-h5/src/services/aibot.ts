@@ -47,12 +47,12 @@ export async function listBots(): Promise<AibotBotInfo[]> {
   return res.data.bots as AibotBotInfo[]
 }
 
-export async function addBot(payload: { botId: string; botSecret: string; label?: string; shareLink?: string }): Promise<AibotBotInfo> {
+export async function addBot(payload: { botId: string; botSecret: string; label?: string; shareLink?: string; shared?: boolean }): Promise<AibotBotInfo> {
   const res = await http.post('/api/aibot/bots', payload)
   return res.data.bot as AibotBotInfo
 }
 
-export async function updateBot(id: string, payload: { botSecret?: string; label?: string; shareLink?: string }): Promise<AibotBotInfo> {
+export async function updateBot(id: string, payload: { botSecret?: string; label?: string; shareLink?: string; shared?: boolean }): Promise<AibotBotInfo> {
   const res = await http.patch(`/api/aibot/bots/${id}`, payload)
   return res.data.bot as AibotBotInfo
 }

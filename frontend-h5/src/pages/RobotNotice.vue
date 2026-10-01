@@ -5,42 +5,46 @@
       <div class="section-group">
         <div class="page-head">
           <div class="page-title">群通知与机器人</div>
-          <div class="page-sub">告警推送走群通知(webhook) · 群内互动走智能机器人</div>
+          <div class="page-sub">告警推送走群通知 · 群内互动走智能机器人</div>
         </div>
 
-        <div class="section-title">{{ isAdmin ? '我的机器人' : '群内交互机器人' }}</div>
-        <div class="section-hint">群内指令交互入口 · 也可作为告警兜底推送通道</div>
+        <!-- 管理员/历史自建:我的机器人(可增删改) -->
+        <template v-if="isAdmin || ownBots.length">
+          <div class="section-title">{{ isAdmin ? '我的机器人' : '我添加的机器人' }}</div>
+          <div class="section-hint">群内指令交互入口 · 换 Secret 即重新启用</div>
 
-        <template v-if="ownBots.length">
-          <div v-for="b in ownBots" :key="b.id" class="bot-row">
-            <div class="bot-main">
-              <div class="bot-name">{{ b.label || b.botIdMasked }}</div>
-              <div class="bot-meta">
-                <span class="bot-dot" :class="{ on: b.status === 'active' }"></span>
-                {{ b.status === 'active' ? '已连接' : '已失效' }}
+          <template v-if="ownBots.length">
+            <div v-for="b in ownBots" :key="b.id" class="bot-row">
+              <div class="bot-main">
+                <div class="bot-name">{{ b.label || b.botIdMasked }}</div>
+                <div class="bot-meta">
+                  <span class="bot-dot" :class="{ on: b.status === 'active' }"></span>
+                  {{ b.status === 'active' ? '已连接' : '已失效' }}
+                </div>
+                <div v-if="b.lastError" class="bot-err">{{ b.lastError }}</div>
               </div>
-              <div v-if="b.lastError" class="bot-err">{{ b.lastError }}</div>
+              <div class="bot-ops">
+                <van-button size="mini" plain type="primary" @click="openQr(b)">二维码</van-button>
+                <van-button v-if="b.canManage" size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
+                <van-button v-if="b.canManage" size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
+              </div>
             </div>
-            <div class="bot-ops">
-              <van-button size="mini" plain type="primary" @click="openQr(b)">二维码</van-button>
-              <van-button v-if="b.canManage" size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
-              <van-button v-if="b.canManage" size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
-            </div>
+          </template>
+          <!-- BotID/Secret 是 daemon 建长连接的组织级凭证:仅管理员可增删改 -->
+          <van-button v-if="isAdmin" block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
+            ＋ 添加机器人
+          </van-button>
+
+          <div v-if="isAdmin" class="section-hint small">
+            在企业微信管理后台「安全与管理 → 管理工具 → 智能机器人」创建（选 API 模式 + 使用长连接），
+            复制 BotID 与 Secret 粘贴到这里；详情页「去使用」菜单里可获取机器人二维码/链接（永久有效）。
           </div>
         </template>
-        <!-- BotID/Secret 是 daemon 建长连接的组织级凭证:仅管理员可增删改 -->
-        <van-button v-if="isAdmin" block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
-          ＋ 添加机器人
-        </van-button>
 
-        <div v-if="isAdmin" class="section-hint small">
-          在企业微信管理后台「安全与管理 → 管理工具 → 智能机器人」创建（选 API 模式 + 使用长连接），
-          复制 BotID 与 Secret 粘贴到这里；详情页「去使用」菜单里可获取机器人二维码/链接（永久有效）。
-        </div>
-
+        <!-- 组织共享机器人:普通用户的主区块,扫码拉群即用 -->
         <template v-if="sharedBots.length">
-          <div class="section-title" style="margin-top: 16px">组织共享机器人</div>
-          <div class="section-hint">由管理员统一配置，全组织账号可直接使用</div>
+          <div class="section-title" :style="isAdmin || ownBots.length ? 'margin-top: 16px' : ''">组织共享机器人</div>
+          <div class="section-hint">由管理员统一配置 · 扫码把机器人拉进群，即可在群里 @ 它查价格/库存</div>
           <div v-for="b in sharedBots" :key="b.id" class="bot-row">
             <div class="bot-main">
               <div class="bot-name">
@@ -60,9 +64,16 @@
             </div>
           </div>
         </template>
+
+        <!-- 普通用户且无共享机器人:明确告知现状,不让用户误以为坏了 -->
+        <template v-if="!isAdmin && !sharedBots.length">
+          <div class="section-title">群内交互机器人</div>
+          <div class="section-hint small">
+            暂无组织共享机器人。告警通知不受影响，直接在下方配置即可；群内 @ 机器人查询需联系管理员开通。
+          </div>
+        </template>
       </div>
     </div>
-    <!-- 卡片2: 消息通知(一店一群,双维度:通知 webhook + 交互机器人) -->
     <div class="card">
       <div class="section-group">
         <div class="section-title">消息通知 · 一店一群</div>
@@ -126,6 +137,14 @@
       <van-field v-model="botForm.botSecret" label="Secret" type="password" placeholder="API 模式长连接 Secret" />
       <van-field v-model="botForm.shareLink" label="分享链接" placeholder="选填，用于生成加机器人二维码" />
       <van-field v-model="botForm.label" label="备注名" placeholder="选填，如：郑州区机器人" />
+      <van-field v-if="isAdmin" label="组织共享" center>
+        <template #input>
+          <van-switch v-model="botForm.shared" size="22px" />
+        </template>
+      </van-field>
+      <div v-if="isAdmin" class="helper-text" style="margin-top: 4px">
+        开启后全组织账号都能在群通知页扫码把这台机器人拉进群使用；关闭则仅本账号可见。
+      </div>
       <div class="helper-text">Secret 仅用于与企微建立长连接，页面与接口均回显为掩码。</div>
       <div class="popup-actions">
         <van-button block @click="botVisible = false">取消</van-button>
@@ -229,7 +248,7 @@ const hasSharedBot = ref(false)
 const loading = ref(false)
 const botVisible = ref(false)
 const botSaving = ref(false)
-const botForm = reactive({ id: '', botId: '', botSecret: '', shareLink: '', label: '' })
+const botForm = reactive({ id: '', botId: '', botSecret: '', shareLink: '', label: '', shared: true })
 const codeVisible = ref(false)
 const codeState = reactive({ code: '', expireAt: '', hotelName: '' })
 const qrVisible = ref(false)
@@ -300,7 +319,7 @@ function fromNow(iso: string) {
 async function load() {
   loading.value = true
   try {
-    const [profileRes] = await Promise.all([getProfile().catch(() => null)])
+    const profileRes = await getProfile().catch(() => null)
     isAdmin.value = ['admin', 'super_admin'].includes(String(profileRes?.role || ''))
     const { hotels, bots: botList, hasSharedBot: shared } = await listHotelBindings()
     bots.value = botList
@@ -317,12 +336,12 @@ async function load() {
 }
 
 function openBotAdd() {
-  Object.assign(botForm, { id: '', botId: '', botSecret: '', shareLink: '', label: '' })
+  Object.assign(botForm, { id: '', botId: '', botSecret: '', shareLink: '', label: '', shared: true })
   botVisible.value = true
 }
 
 function openBotEdit(b: AibotBotInfo) {
-  Object.assign(botForm, { id: b.id, botId: '', botSecret: '', shareLink: b.shareLink || '', label: b.label || '' })
+  Object.assign(botForm, { id: b.id, botId: '', botSecret: '', shareLink: b.shareLink || '', label: b.label || '', shared: !!b.shared })
   botVisible.value = true
 }
 
@@ -336,6 +355,7 @@ async function saveBot() {
         botSecret: botForm.botSecret.trim(),
         shareLink: botForm.shareLink.trim(),
         label: botForm.label.trim(),
+        shared: botForm.shared,
       })
       showToast('已更新，正在重连')
     } else {
@@ -344,6 +364,7 @@ async function saveBot() {
         botSecret: botForm.botSecret.trim(),
         shareLink: botForm.shareLink.trim(),
         label: botForm.label.trim(),
+        shared: botForm.shared,
       })
       showToast('机器人已添加，约 15 秒内建立连接')
     }

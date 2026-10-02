@@ -88,11 +88,11 @@ describe('pushAlertNotification 通道分流', () => {
     assert.equal(wecomCalls.length, 1);
   });
 
-  it('pushChannel=app:用户显式关闭群推送,只走应用内旧通道', async () => {
+  it('pushChannel=app:用户显式关闭群推送,纯应用内展示静默跳过', async () => {
     const user = { pushChannel: 'app', wechatOpenId: '', openid: '', wecomBotKey: '693a91f6-1111-2222-3333-444455556666' };
     const res = await pushAlertNotification(user, PRICE_RULE, 8.5, LATEST, null);
     assert.equal(res.success, false);
-    assert.equal(res.skipped, 'no_openid');
+    assert.equal(res.skipped, 'app_only');
     assert.equal(wecomCalls.length, 0);
   });
 

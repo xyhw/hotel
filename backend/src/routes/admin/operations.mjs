@@ -12,6 +12,7 @@ import ScrapeJob from '../../models/ScrapeJob.mjs';
 import OperationLog from '../../models/OperationLog.mjs';
 import SystemConfig from '../../models/SystemConfig.mjs';
 import { opLog } from '../../middleware/logger.mjs';
+import { requirePermission } from '../../middleware/auth.mjs';
 import { grantCredits, normalizeCreditPoints } from '../../services/creditService.mjs';
 import { getSchedulerMetrics, runScheduledScrapeOnce } from '../../services/scheduler.mjs';
 
@@ -396,7 +397,7 @@ export function createAdminOperationsRouter() {
     }
   });
 
-  router.get('/config', async (req, res, next) => {
+  router.get('/config', requirePermission('admin.settings.manage'), async (req, res, next) => {
     try {
       const configs = await SystemConfig.find().lean();
       const result = {};
@@ -411,6 +412,7 @@ export function createAdminOperationsRouter() {
 
   router.post(
     '/config',
+    requirePermission('admin.settings.manage'),
     opLog('settings.save', (req) => ({ target: 'system', keys: Object.keys(req.body) })),
     async (req, res, next) => {
       try {
@@ -423,7 +425,7 @@ export function createAdminOperationsRouter() {
     }
   );
 
-  router.get('/future7d-config', async (req, res, next) => {
+  router.get('/future7d-config', requirePermission('admin.settings.manage'), async (req, res, next) => {
     try {
       const rows = await SystemConfig.find({
         key: { $in: ['future7d.enabled', 'future7d.hour', 'future7d.minute'] },
@@ -449,6 +451,7 @@ export function createAdminOperationsRouter() {
 
   router.post(
     '/future7d-config',
+    requirePermission('admin.settings.manage'),
     opLog('settings.future7d.save', () => ({ target: 'future7d' })),
     async (req, res, next) => {
       try {

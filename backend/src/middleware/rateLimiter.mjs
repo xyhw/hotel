@@ -23,4 +23,10 @@ export const apiLimiter = rateLimit(withLimiterDefaults({
   message: { error: '请求过于频繁，请稍后再试' }
 }));
 
-export const authLimiter = (req, res, next) => next(); // 开发环境临时禁用，生产环境需恢复
+export const authLimiter = process.env.NODE_ENV === 'test'
+  ? (req, res, next) => next() // 测试环境放通,避免单测并发报 429
+  : rateLimit(withLimiterDefaults({
+      windowMs: 15 * 60 * 1000, // 15分钟
+      max: 30, // 防暴力破解与频繁撞库
+      message: { error: '登录与认证请求过于频繁，请稍后再试' },
+    }));

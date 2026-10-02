@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 // 边界:与套餐(User.plan 计费档位)、角色权限组(AdminGroups 固定三角色)完全无关,
 //       只决定「机器人对哪些用户可见」。成员由后台管理员手工指定。
 const userGroupSchema = new mongoose.Schema({
+  // 字段级 unique 已定义索引,不再重复 schema.index() 声明(防 Duplicate schema index 警告)
   name: { type: String, required: true, unique: true, trim: true },
   // 备注该组对应哪个企微组织,防止管理多组后混淆
   note: { type: String, default: '', trim: true },
@@ -19,8 +20,6 @@ const userGroupSchema = new mongoose.Schema({
   userIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
   createdBy: { type: mongoose.Schema.Types.ObjectId, default: null },
 }, { timestamps: true });
-
-userGroupSchema.index({ name: 1 }, { unique: true });
 
 const UserGroup = mongoose.models.UserGroup || mongoose.model('UserGroup', userGroupSchema);
 export default UserGroup;

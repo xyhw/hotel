@@ -39,6 +39,10 @@ const ROLE_PERMISSION_DEFAULTS = {
 
 let permissionCache = { value: null, at: 0 };
 
+export function invalidatePermissionCache() {
+  permissionCache = { value: null, at: 0 };
+}
+
 async function getRolePermissionsMap() {
   const now = Date.now();
   if (permissionCache.value && now - permissionCache.at < 10_000) {

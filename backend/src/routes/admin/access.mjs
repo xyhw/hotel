@@ -3,6 +3,7 @@ import { Router } from 'express';
 import User from '../../models/User.mjs';
 import SystemConfig from '../../models/SystemConfig.mjs';
 import { opLog } from '../../middleware/logger.mjs';
+import { requirePermission, invalidatePermissionCache } from '../../middleware/auth.mjs';
 import {
   PLAN_CODES,
   getPlanDefinitions,
@@ -83,6 +84,7 @@ export function createAdminAccessRouter() {
 
   router.patch(
     '/settings/monitor-interval-min',
+    requirePermission('admin.settings.manage'),
     opLog('admin.settings.monitor_interval_min.update', () => ({})),
     async (req, res, next) => {
       try {
@@ -101,7 +103,7 @@ export function createAdminAccessRouter() {
     }
   );
 
-  router.get('/permissions', async (req, res, next) => {
+  router.get('/permissions', requirePermission('admin.permissions.manage'), async (req, res, next) => {
     try {
       const rolePermissions = await getRolePermissions();
       const rows = ROLE_OPTIONS.map((role) => ({
@@ -116,6 +118,7 @@ export function createAdminAccessRouter() {
 
   router.patch(
     '/permissions/:role',
+    requirePermission('admin.permissions.manage'),
     opLog('admin.permissions.update', (req) => ({ role: req.params.role })),
     async (req, res, next) => {
       try {
@@ -134,6 +137,7 @@ export function createAdminAccessRouter() {
         const all = await getRolePermissions();
         all[role] = [...new Set(cleaned)];
         await saveRolePermissions(all);
+        invalidatePermissionCache();
         res.json({ ok: true, role, permissions: all[role] });
       } catch (err) {
         next(err);
@@ -141,7 +145,7 @@ export function createAdminAccessRouter() {
     }
   );
 
-  router.get('/groups', async (req, res, next) => {
+  router.get('/groups', requirePermission('admin.permissions.manage'), async (req, res, next) => {
     try {
       const groups = await getUserGroupsRaw();
       const users = await User.find({}, { _id: 1, username: 1, nickname: 1 }).lean();
@@ -178,6 +182,7 @@ export function createAdminAccessRouter() {
 
   router.post(
     '/groups',
+    requirePermission('admin.permissions.manage'),
     opLog('admin.group.create', (req) => ({ name: req.body?.name })),
     async (req, res, next) => {
       try {
@@ -216,6 +221,7 @@ export function createAdminAccessRouter() {
 
   router.patch(
     '/groups/:id',
+    requirePermission('admin.permissions.manage'),
     opLog('admin.group.update', (req) => ({ target: req.params.id })),
     async (req, res, next) => {
       try {
@@ -256,6 +262,7 @@ export function createAdminAccessRouter() {
 
   router.delete(
     '/groups/:id',
+    requirePermission('admin.permissions.manage'),
     opLog('admin.group.delete', (req) => ({ target: req.params.id })),
     async (req, res, next) => {
       try {
@@ -273,6 +280,7 @@ export function createAdminAccessRouter() {
 
   router.post(
     '/groups/:id/members',
+    requirePermission('admin.permissions.manage'),
     opLog('admin.group.members', (req) => ({ target: req.params.id })),
     async (req, res, next) => {
       try {
@@ -308,7 +316,7 @@ export function createAdminAccessRouter() {
     }
   );
 
-  router.get('/plans', async (req, res, next) => {
+  router.get('/plans', requirePermission('admin.plans.manage'), async (req, res, next) => {
     try {
       const plans = await getPlanDefinitions();
       res.json({ plans });
@@ -319,6 +327,7 @@ export function createAdminAccessRouter() {
 
   router.patch(
     '/plans/:code',
+    requirePermission('admin.plans.manage'),
     opLog('admin.plan.update', (req) => ({ code: req.params.code })),
     async (req, res, next) => {
       try {

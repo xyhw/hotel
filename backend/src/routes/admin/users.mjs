@@ -18,6 +18,7 @@ import OperationLog from '../../models/OperationLog.mjs';
 import AiAdviceFeedback from '../../models/AiAdviceFeedback.mjs';
 import AiAdvicePageCache from '../../models/AiAdvicePageCache.mjs';
 import { opLog } from '../../middleware/logger.mjs';
+import { requirePermission } from '../../middleware/auth.mjs';
 import { getUserEntitlements } from '../../services/entitlements.mjs';
 import { triggerScrape } from '../../services/scrapeService.mjs';
 import { buildPasswordResetUrl, sendPasswordResetMail } from '../../services/authMail.mjs';
@@ -32,6 +33,7 @@ const ROLE_OPTIONS = ['super_admin', 'admin', 'user'];
 
 export function createAdminUsersRouter() {
   const router = Router();
+  router.use(requirePermission('admin.users.manage'));
 
   router.get('/users', async (req, res, next) => {
     try {

@@ -1,0 +1,140 @@
+// AI 日报服务：每天下午 2 点后首次采集触发，每天每店最多一次
+// 复用 aiAdvice 的 buildDetailForHotel/analyzeAdvice 与 LLM 增强链路
+import dayjs from 'dayjs';
+import OperationLog from '../models/OperationLog.mjs';
+import User from '../models/User.mjs';
+import MonitorList from '../models/MonitorList.mjs';
+import { resolveReportChannel, shanghaiHour, shanghaiDayStart } from './scrapeReportService.mjs';
+import { sendWecomBotMarkdown, sendWecomBotText } from './wecomBotService.mjs';
+
+function defaultDeps() {
+  return {
+    findUser: async (userId) => User.findById(userId).lean(),
+    findMonitor: async (userId, hotelId) => MonitorList.findOne({ userId, hotelId }).lean(),
+    countTodayPush: async (userId, hotelId, dayStart) =>
+      OperationLog.countDocuments({
+        action: 'ai_daily_report.push',
+        target: `${userId}:${hotelId}`,
+        createdAt: { $gte: dayStart },
+      }),
+    logOp: async (doc) => OperationLog.create(doc),
+    sendMarkdown: async (key, content) => sendWecomBotMarkdown(key, { content }),
+    sendText: async (key, content, mobileList) => sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
+    now: () => new Date(),
+  };
+}
+
+function fmtPrice(v) {
+  if (v === null || v === undefined || v === '') return '—';
+  return `¥${Number(v).toFixed(0)}`;
+}
+
+// 构建日报 markdown 正文
+export function buildDailyReportContent({ hotelName, date, detail, advice }) {
+  const lines = [];
+  lines.push(`**📈 ${hotelName} AI 定价日报**`);
+  lines.push(`🕐 ${date}`);
+  lines.push('');
+
+  if (detail?.today) {
+    lines.push('**【今日大盘】**');
+    lines.push(`- 最低 ${fmtPrice(detail.today.minPrice)} ｜ 均价 ${fmtPrice(detail.today.avgPrice)} ｜ 最高 ${fmtPrice(detail.today.maxPrice)}`);
+    lines.push(`- 售罄率 ${detail.today.soldOutRate != null ? `${Number(detail.today.soldOutRate).toFixed(0)}%` : '—'}`);
+    lines.push('');
+  }
+
+  const core = advice?.core || advice;
+  if (core) {
+    if (core.verdict || core.conclusion) {
+      lines.push('**【核心结论】**');
+      lines.push(`- ${core.verdict || core.conclusion}`);
+      lines.push('');
+    }
+    const actions = core.actions || core.suggestions || [];
+    if (actions.length) {
+      lines.push('**【建议动作】**');
+      for (const a of actions.slice(0, 5)) {
+        lines.push(`- ${typeof a === 'string' ? a : a.title || a.text || JSON.stringify(a)}`);
+      }
+      lines.push('');
+    }
+    if (core.reason || core.summary) {
+      lines.push('**【判断依据】**');
+      lines.push(`- ${core.reason || core.summary}`);
+      lines.push('');
+    }
+  } else {
+    lines.push('本轮暂无可用的 AI 建议，请稍后重试。');
+    lines.push('');
+  }
+
+  lines.push('---');
+  lines.push('🤖 回复「建议」可查看完整明细');
+  return lines.join('\n');
+}
+
+// 生成并推送日报；返回结果对象
+export async function generateDailyReport(userId, hotelId, deps = defaultDeps()) {
+  try {
+    const user = await deps.findUser(userId);
+    if (!user || user.isActive === false) return { skipped: 'no_user' };
+
+    // 门控：北京时间 14:00 之后
+    const hour = shanghaiHour(deps.now());
+    if (hour < 14) return { skipped: 'before_14' };
+
+    // 门控：当天该店未推过
+    const dayStart = shanghaiDayStart(deps.now());
+    const pushed = await deps.countTodayPush(userId, hotelId, dayStart);
+    if (pushed > 0) return { skipped: 'already_pushed_today' };
+
+    // 先解析通道，无通道不白跑 LLM
+    const channel = await resolveReportChannel(user, hotelId, deps);
+    if (!channel) return { skipped: 'no_channel' };
+
+    // 生成 AI 建议（复用 aiAdvice 链路）
+    let detail = null;
+    let advice = null;
+    try {
+      const aiAdvice = await import('../routes/aiAdvice.mjs');
+      const { getPlanDefinitionsMap } = await import('./entitlements.mjs');
+      const planDef = getPlanDefinitionsMap()[user.plan] || getPlanDefinitionsMap().free;
+      detail = await aiAdvice.buildDetailForHotel(user, hotelId, planDef, {});
+      advice = aiAdvice.analyzeAdvice(detail, {});
+    } catch (e) {
+      console.error('[dailyReport] advice gen failed:', e.message);
+    }
+
+    const monitor = await deps.findMonitor(userId, hotelId);
+    const content = buildDailyReportContent({
+      hotelName: detail?.hotelName || monitor?.hotelName || '门店',
+      date: dayjs(deps.now()).format('YYYY-MM-DD HH:mm'),
+      detail,
+      advice,
+    });
+
+    let ok = false;
+    if (channel.kind === 'binding') {
+      const r = await deps.sendMarkdown(channel.key, content);
+      ok = r?.success !== false;
+    } else {
+      const r = await deps.sendText(channel.key, content, channel.mobileList || []);
+      ok = r?.success !== false;
+    }
+
+    await deps.logOp({
+      userId,
+      action: 'ai_daily_report.push',
+      target: `${userId}:${hotelId}`,
+      result: ok ? 'success' : 'fail',
+      detail: { channelKind: channel.kind, hotelId },
+    });
+
+    return { success: ok, channelKind: channel.kind };
+  } catch (e) {
+    console.error('[dailyReport]', e.message);
+    return { error: e.message };
+  }
+}
+
+export default { generateDailyReport, buildDailyReportContent };

@@ -50,6 +50,7 @@ export interface NotificationConfig {
   wecomBotKeyBound: boolean
   wecomBotKeyMasked: string
   wecomMentionMobile: string
+  scrapeNotifyMode?: 'every' | 'daily' | 'alerts_only'
 }
 
 export async function getNotificationConfig(): Promise<NotificationConfig> {
@@ -61,6 +62,7 @@ export async function updateNotificationConfig(payload: {
   pushChannel?: string | null
   wecomBotKey?: string
   wecomMentionMobile?: string
+  scrapeNotifyMode?: 'every' | 'daily' | 'alerts_only'
 }): Promise<NotificationConfig & { ok?: boolean }> {
   const res = await http.patch('/api/auth/me/notification-config', payload)
   return res.data

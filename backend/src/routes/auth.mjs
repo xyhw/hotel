@@ -255,6 +255,7 @@ router.get('/me/notification-config', authenticate, async (req, res) => {
     wecomBotKeyBound: Boolean(u.wecomBotKey),
     wecomBotKeyMasked: maskWecomBotKey(u.wecomBotKey),
     wecomMentionMobile: u.wecomMentionMobile || '',
+    scrapeNotifyMode: u.scrapeNotifyMode || 'every',
     aibotBotCount: aibotBots,
     aibotActiveCount: aibotBindings,
   });
@@ -264,7 +265,7 @@ router.get('/me/notification-config', authenticate, async (req, res) => {
 // key 归一化后入库,任何响应只回脱敏形态;空串 key = 解绑并自动回落通道。
 router.patch('/me/notification-config', authenticate, async (req, res, next) => {
   try {
-    const { pushChannel, wecomBotKey, wecomMentionMobile } = req.body || {};
+    const { pushChannel, wecomBotKey, wecomMentionMobile, scrapeNotifyMode } = req.body || {};
     const u = await User.findById(req.user._id);
     if (!u) return res.status(401).json({ error: '用户不存在' });
 
@@ -312,6 +313,13 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       update.wecomMentionMobile = arr.join(',');
     }
 
+    if (scrapeNotifyMode !== undefined) {
+      if (!['every', 'daily', 'alerts_only'].includes(scrapeNotifyMode)) {
+        return res.status(400).json({ error: 'scrapeNotifyMode 仅支持 every / daily / alerts_only' });
+      }
+      update.scrapeNotifyMode = scrapeNotifyMode;
+    }
+
     if (Object.keys(update).length) {
       await User.findByIdAndUpdate(u._id, { $set: update });
     }
@@ -336,6 +344,7 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       wecomBotKeyBound: Boolean(fresh.wecomBotKey),
       wecomBotKeyMasked: maskWecomBotKey(fresh.wecomBotKey),
       wecomMentionMobile: fresh.wecomMentionMobile || '',
+      scrapeNotifyMode: fresh.scrapeNotifyMode || 'every',
       aibotBotCount: aibotBots,
       aibotActiveCount: aibotBindings,
     });

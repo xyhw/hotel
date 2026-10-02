@@ -179,6 +179,12 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
     },
     getRecentAlerts: async (userId, hotelId, limit) => Alert.find({ userId, hotelId })
       .sort({ sentAt: -1 }).limit(limit).lean(),
+    // 设置采集播报频率(全部门店生效)。用户级设置，不绑定具体群/店。
+    setUserNotifyMode: async (userId, mode) => {
+      const { default: User } = await import('../models/User.mjs');
+      await User.findByIdAndUpdate(userId, { $set: { scrapeNotifyMode: mode } });
+      return true;
+    },
     // 「我的酒店」指令:该账号监控中的全部酒店 + 最新价
     listUserHotels: async (userId) => {
       const { isMainFormRecord } = await import('../services/compareService.mjs');

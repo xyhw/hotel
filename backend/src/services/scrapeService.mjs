@@ -788,9 +788,22 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
   console.log(`[scrape] ✅ ${hotel.name} 主采完成 最低价:${minPrice}`);
 
   if (spawnChildren) {
-    await spawnCompetitorJob(job, user, hotel, saved, data);
+    const hasCompetitorJob = await spawnCompetitorJob(job, user, hotel, saved, data);
     await spawnFuture7dJob(job, user, hotel, [saved]);
+    // 无竞对配置时主采即终态，此处直接触发采集播报；
+    // 有竞对配置时由 executeCompetitorJob 补采完成后统一播报（含竞对比较）
+    if (!hasCompetitorJob) {
+      import('./scrapeReportService.mjs')
+        .then(m => m.fireScrapeReport(user._id, hotel.hotelId))
+        .catch(e => console.error('[scrapeReport]', e.message));
+    }
   }
+
+  // AI 日报：每次主采后调用一次，服务内部自行门控
+  // （北京时间 14:00 后 + 当天该店未推过），无需调用方判断。
+  import('./aiDailyReportService.mjs')
+    .then(m => m.generateDailyReport(user._id, hotel.hotelId))
+    .catch(e => console.error('[dailyReport]', e.message));
 
   checkAlerts(user._id, hotel.hotelId, {
     _id: saved._id,
@@ -996,6 +1009,11 @@ export async function executeCompetitorJob(job) {
     {},
     { competitorHotelIds: job.competitorHotelIds || [] },
   );
+
+  // 竞对补采完成 → 统一触发采集播报（此时 nearby 已回填实时价，播报含竞对比较）
+  import('./scrapeReportService.mjs')
+    .then(m => m.fireScrapeReport(job.userId, job.hotelId))
+    .catch(e => console.error('[scrapeReport]', e.message));
 }
 
 /**
@@ -1062,7 +1080,9 @@ async function spawnCompetitorJob(job, user, hotel, savedRecord) {
   // 竞对房型明细仍必须独立采集并落库（下钻页/走势依赖它）。
   if (competitorHotelIds.length) {
     await enqueueCompetitorJob(job, user, hotel, savedRecord, competitorHotelIds);
+    return true;
   }
+  return false;
 }
 
 /**

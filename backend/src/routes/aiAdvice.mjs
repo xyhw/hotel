@@ -345,7 +345,7 @@ function buildExecutionChecklist({ adjustPercent = 0, futureSoldOutAvg = null, f
   return steps.slice(0, 4);
 }
 
-function analyzeAdvice(detail, statusItem = {}) {
+export function analyzeAdvice(detail, statusItem = {}) {
   const rangeAdvice = detail?.rangeAdvice || {};
   const basis = rangeAdvice?.basis || {};
   const nearbyRows = Array.isArray(detail?.nearby) ? detail.nearby : [];
@@ -577,7 +577,7 @@ async function getStatusList(userId) {
   });
 }
 
-async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
+export async function buildDetailForHotel(user, hotelId, planDef, statusItem = {}) {
   const today = dayjs().format('YYYY-MM-DD');
   const records = await ScrapeRecord.find(
     { userId: user._id, hotelId, date: today },

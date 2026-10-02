@@ -37,6 +37,36 @@
           @click="mentionVisible = true"
         />
       </van-cell-group>
+      <div class="helper-text" style="padding: 0 4px 0 16px">
+        采集播报频率：每次采集后推送一份数据报告；选「每天一次」则只在下午生成 AI 日报。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">采集播报</div>
+      <van-cell-group inset>
+        <van-cell
+          title="播报频率"
+          :value="scrapeModeLabel"
+          is-link
+          @click="scrapeVisible = true"
+        />
+      </van-cell-group>
+      <div class="helper-text" style="padding: 0 4px 0 16px">
+        每次采集后推送本店房价、竞对比较；选「每天一次」则改为下午生成 AI 定价日报。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title">通知方式</div>
+      <van-cell-group inset>
+        <van-cell
+          title="通知方式"
+          :value="notifChannelLabel"
+          is-link
+          @click="channelVisible = true"
+        />
+      </van-cell-group>
       <div v-if="pushNotEnabled" class="push-warn">
         ⚠️ 你已关闭群推送，但还配着企微群机器人，告警不会进群。
         <button type="button" class="push-warn-btn" @click="saveChannel(null)">恢复群推送</button>
@@ -46,7 +76,6 @@
         告警按店推送到各自群。企微群机器人为兜底通道，所有告警推到同一个群。
       </div>
     </div>
-
     <!-- 弹窗: 通知方式 -->
     <van-popup teleport="body" v-model:show="channelVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">通知方式</div>
@@ -61,6 +90,17 @@
         告警按酒店推送到各自的通知群；需先在「智能机器人与群通知」配置至少一个通知群（当前就绪 {{ notif.aibotActiveCount || 0 }} 个）。
       </div>
       <div v-else class="helper-text">告警将推送到已绑定的企微群，支持 @ 指定成员。</div>
+    </van-popup>
+
+    <!-- 弹窗: 采集播报频率 -->
+    <van-popup v-model:show="scrapeVisible" round position="bottom">
+      <div class="popup-title">采集播报频率</div>
+      <van-cell-group inset>
+        <van-cell title="每次采集都播报" :value="notif.scrapeNotifyMode === 'every' || !notif.scrapeNotifyMode ? '当前' : ''" clickable @click="saveScrapeMode('every')" />
+        <van-cell title="每天一次(AI 日报)" :value="notif.scrapeNotifyMode === 'daily' ? '当前' : ''" clickable @click="saveScrapeMode('daily')" />
+        <van-cell title="不播报(仅告警)" :value="notif.scrapeNotifyMode === 'alerts_only' ? '当前' : ''" clickable @click="saveScrapeMode('alerts_only')" />
+      </van-cell-group>
+      <div class="helper-text">「每天一次」：下午 2 点后首次采集生成 AI 定价日报，一天一份。「不播报」：只保留价格/库存告警。</div>
     </van-popup>
 
     <!-- 弹窗: 企微机器人绑定 -->
@@ -112,12 +152,14 @@ const notif = reactive<any>({
   wecomBotKeyBound: false,
   wecomBotKeyMasked: '',
   wecomMentionMobile: '',
+  scrapeNotifyMode: 'every',
   aibotBotCount: 0,
   aibotActiveCount: 0,
 })
 const channelVisible = ref(false)
 const wecomVisible = ref(false)
 const mentionVisible = ref(false)
+const scrapeVisible = ref(false)
 const wecomKeyInput = ref('')
 const wecomSaving = ref(false)
 const mentionInput = ref('')
@@ -139,6 +181,23 @@ const aibotChannelLabel = computed(() => {
   if (!ready) return '待配置通知群'
   return `已就绪 · ${ready} 个通知群`
 })
+
+const scrapeModeLabel = computed(() => {
+  if (notif.scrapeNotifyMode === 'daily') return '每天一次(AI 日报)'
+  if (notif.scrapeNotifyMode === 'alerts_only') return '不播报(仅告警)'
+  return '每次采集都播报'
+})
+
+async function saveScrapeMode(mode: string) {
+  try {
+    const cfg = await updateNotificationConfig({ scrapeNotifyMode: mode as any })
+    Object.assign(notif, cfg)
+    scrapeVisible.value = false
+    showToast(mode === 'daily' ? '已切换为每天一次' : mode === 'alerts_only' ? '已关闭采集播报' : '已切换为每次采集播报')
+  } catch (e: any) {
+    showToast(e.message || '切换失败')
+  }
+}
 
 async function saveChannel(channel: string | null) {
   try {

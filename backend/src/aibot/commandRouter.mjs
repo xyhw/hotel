@@ -23,6 +23,9 @@ export const HANDLED_INTENT_KEYS = new Set([
   'myhotels',
   'chat_hotels',
   'switch',
+  'notify_every',
+  'notify_daily',
+  'notify_off',
   'bind',
   'unbind',
   'help',
@@ -596,6 +599,29 @@ export async function handleAibotCommand(frameInfo, deps) {
             `✅ 已切换到「${target.hotelName || target.hotelId}」`,
             '',
             '后续不带序号的查询都会针对这家门店。',
+          ].join('\n'),
+        };
+      }
+      case 'notify_every':
+      case 'notify_daily':
+      case 'notify_off': {
+        if (typeof deps.setUserNotifyMode !== 'function') {
+          return { kind: 'reply', content: '暂不支持该指令。' };
+        }
+        const modeMap = { notify_every: 'every', notify_daily: 'daily', notify_off: 'alerts_only' };
+        const mode = modeMap[cmd];
+        await deps.setUserNotifyMode(binding.userId, mode);
+        const labelMap = {
+          every: '每次采集都播报',
+          daily: '每天一次（下午 2 点后生成 AI 日报）',
+          alerts_only: '不播报采集，只保留告警',
+        };
+        return {
+          kind: 'reply',
+          content: [
+            `✅ 采集播报已设为「${labelMap[mode]}」`,
+            '',
+            '该设置对全部门店生效，也可在 App「我的 → 告警通知」修改。',
           ].join('\n'),
         };
       }

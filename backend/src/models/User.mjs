@@ -38,6 +38,9 @@ const userSchema = new mongoose.Schema({
   pushChannel: { type: String, enum: ['wecom_bot', 'aibot', 'app', null], default: null },
   // wecom_bot 启用时可选:被 @ 的企微成员手机号,逗号分隔,最多 3 个
   wecomMentionMobile: { type: String, default: '' },
+  // 采集播报频率:'every'=每次采集后播报(默认), 'daily'=仅每天生成 AI 日报,
+  // 'alerts_only'=不播报常规采集,只保留告警通知
+  scrapeNotifyMode: { type: String, enum: ['every', 'daily', 'alerts_only'], default: 'every' },
 
   nickname: { type: String, default: '' },
   avatarUrl: { type: String, default: '' },

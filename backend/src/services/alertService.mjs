@@ -4,7 +4,6 @@ import AlertRule from '../models/AlertRule.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import User from '../models/User.mjs';
 import dayjs from 'dayjs';
-import * as wechatMp from './wechatMpService.mjs';
 import * as wecomBot from './wecomBotService.mjs';
 import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
 import MonitorList from '../models/MonitorList.mjs';
@@ -191,57 +190,9 @@ const ALERT_METRIC_LABELS = {
   competitor_soldout_chance: '竞对售罄机会',
 };
 
-// 旧通道:微信公众号模板消息(保留兼容,未配模板时 skipped)
-async function pushViaWechatMp(user, rule, value, latest, prev) {
-  const openid = user?.wechatOpenId || user?.openid;
-  if (!openid) return { success: false, skipped: 'no_openid' };
-
-  const detailUrl = `/hotel/${latest?.hotelId || ''}`;
-  const hotelName = latest?.hotelName || '';
-  const minRoom = (latest?.rooms || [])
-    .filter((r) => Number(r?.minPrice || 0) > 0)
-    .sort((a, b) => Number(a.minPrice || 0) - Number(b.minPrice || 0))[0];
-
-  const params = { openid, hotelName, detailUrl };
-
-  let fn = null;
-  switch (rule.metric) {
-    case 'min_price':
-    case 'price_change_pct':
-    case 'weekend_surge_pct':
-      fn = wechatMp.sendPriceAlertMessage;
-      Object.assign(params, {
-        changeType: Number(value) >= 0 ? 'up' : 'down',
-        changePercent: Math.abs(Number(value)),
-        oldPrice: Number(prev?.minPrice || 0),
-        newPrice: Number(latest?.minPrice || 0),
-      });
-      break;
-    case 'sold_out_rate':
-    case 'consecutive_soldout_3d':
-    case 'low_stock_count':
-    case 'min_stock':
-      fn = wechatMp.sendStockAlertMessage;
-      Object.assign(params, {
-        roomType: minRoom?.name || rule.name || '紧张房型',
-        stock: Number(value),
-      });
-      break;
-    default:
-      return { success: false, skipped: 'no_mapping' };
-  }
-
-  try {
-    const result = await fn(params);
-    if (result?.success === false && result?.error === '模板未配置') {
-      return { success: false, skipped: 'template_not_configured' };
-    }
-    return result;
-  } catch (err) {
-    console.error('[alert] 微信模板推送失败:', err.message);
-    return { success: false, error: err.message };
-  }
-}
+// 旧通道（微信公众号模板消息）已随「告警走企微群」重构下线：
+// pushChannel==='app' 直接视为纯应用内展示，外部推送一律跳过。
+// wechatMpService 本身仍服务微信登录/授权与 Admin 配置，此处不再引用。
 
 export function resolveAlertType(metric) {
   return ALERT_TYPE_BY_METRIC[String(metric || '')] || 'custom';

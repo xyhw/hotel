@@ -7,7 +7,7 @@ import AibotBot from '../models/AibotBot.mjs';
 import OperationLog from '../models/OperationLog.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import MonitorList from '../models/MonitorList.mjs';
-import { sendWecomBotMarkdown, sendWecomBotText, parseMentionMobiles } from './wecomBotService.mjs';
+import { sendWecomBotMarkdown, sendWecomBotText, parseMentionMobiles, frontendUrl } from './wecomBotService.mjs';
 
 // 播报频率三档
 export const SCRAPE_NOTIFY_MODES = ['every', 'daily', 'alerts_only'];
@@ -41,6 +41,18 @@ function defaultDeps() {
     sendMarkdown: async (key, content) => sendWecomBotMarkdown(key, { content }),
     sendText: async (key, content, mobileList) =>
       sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
+    // aibot 长连接主动推送：走连接池 sendMessage（连接不在/已死时返回 ok:false，不抛异常）
+    sendViaAibot: async (botId, chatid, content) => {
+      const { sendAibotMarkdown } = await import('../aibot/outbound.mjs');
+      return sendAibotMarkdown({ botId, chatid }, { content });
+    },
+    // aibot 失败时回落 webhook：查同绑定的 webhookKey
+    findBindingWebhookKey: async (userId, hotelId) => {
+      const b = await AibotBinding.findOne({ userId, hotelId, status: 'active' })
+        .select('+webhookKey')
+        .lean();
+      return b?.webhookKey || null;
+    },
     logOp: async (doc) => OperationLog.create(doc),
     genDailyReport: async (userId, hotelId) => {
       // 动态引入，避免循环依赖
@@ -65,9 +77,25 @@ export function shanghaiDayStart(date = new Date()) {
   return new Date(`${dayStr}T00:00:00.000+08:00`);
 }
 
-// 解析可用推送通道：群绑定 webhook > 用户级群机器人
-export async function resolveReportChannel(user, hotelId, deps = defaultDeps()) {
-  const binding = await deps.findActiveBindingByHotel(user._id, hotelId);
+// 解析可用推送通道（方案C）：长连接优先 → 群绑定 webhook 回落 → 用户级群机器人
+// aibot 长连接可被回复（用户能 @机器人 追问）；webhook 消息无法被回复，仅作回落。
+// deps 允许部分注入：与 defaultDeps 合并，调用方不必重复声明不需要改写的依赖。
+// （此前 aiDailyReportService 把缺 findActiveBindingByHotel 的 deps 整个传入 →
+//   TypeError 刷屏；合并后部分注入安全。）
+export async function resolveReportChannel(user, hotelId, deps = {}) {
+  const d = { ...defaultDeps(), ...deps };
+  // 通道1（优先）：群绑定且绑定了长连接机器人（有 chatid 可主动推+可被回复）
+  const binding = await d.findActiveBindingByHotel(user._id, hotelId);
+  if (binding && binding.chatid) {
+    return {
+      kind: 'aibot',
+      botId: binding.bot?._id || binding.botRef || null,
+      chatid: binding.chatid,
+      botName: binding.bot?.name || '',
+      hotelName: binding.hotelName || '',
+    };
+  }
+  // 通道2（回落）：群绑定 webhook（无法被回复，文案引导用户在群里 @机器人）
   if (binding && binding.webhookKey) {
     return {
       kind: 'binding',
@@ -76,6 +104,7 @@ export async function resolveReportChannel(user, hotelId, deps = defaultDeps()) 
       hotelName: binding.hotelName || '',
     };
   }
+  // 通道3（回落）：用户级群机器人
   if (user.wecomBotKey) {
     return {
       kind: 'user',
@@ -106,7 +135,7 @@ function diffText(cur, prev) {
 }
 
 // 构建采集播报 markdown（供测试直接调用）
-export function buildScrapeReportContent({ hotelName, date, record, prevRecord, monitor, dailyAdviceLine }) {
+export function buildScrapeReportContent({ hotelName, date, record, prevRecord, monitor, dailyAdviceLine, viaChannel }) {
   const lines = [];
   lines.push(`**📊 ${hotelName} 采集播报**`);
   lines.push(`🕐 ${date}`);
@@ -160,11 +189,20 @@ export function buildScrapeReportContent({ hotelName, date, record, prevRecord, 
     lines.push('- 本轮竞对价格暂未采集到，稍后补采后更新');
   }
 
-  // 尾附 AI 建议推荐
+  // 尾附 AI 建议推荐（按通道区分引导：aibot 可直接回复；webhook 需 @机器人）
   if (dailyAdviceLine) {
     lines.push('');
     lines.push('---');
     lines.push(`🤖 ${dailyAdviceLine}`);
+  } else if (viaChannel === 'aibot') {
+    lines.push('');
+    lines.push('---');
+    lines.push('🤖 需要 AI 定价建议？直接回复「建议」即可生成');
+  } else if (viaChannel === 'webhook') {
+    lines.push('');
+    lines.push('---');
+    lines.push('🤖 需要 AI 定价建议？在群里 @机器人 发送：建议');
+    lines.push(`📱 手机端查看：${frontendUrl('/decision')}`);
   } else {
     lines.push('');
     lines.push('---');
@@ -175,7 +213,9 @@ export function buildScrapeReportContent({ hotelName, date, record, prevRecord, 
 }
 
 // 播报主入口：每次采集落库后 fire-and-forget 调用
-export async function fireScrapeReport(userId, hotelId, deps = defaultDeps()) {
+// recordId（可选）：调用方（executeCompetitorJob/executeMainJob）已持有本次落库记录，
+// 传入可避免同秒并发时取错记录；不传则取全局最新（兼容旧调用）。
+export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), recordId = null) {
   try {
     const user = await deps.findUser(userId);
     if (!user || user.isActive === false) return { skipped: 'no_user' };
@@ -193,30 +233,77 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps()) {
     const channel = await resolveReportChannel(user, hotelId, deps);
     if (!channel) return { skipped: 'no_channel' };
 
-    const cur = await deps.findRecord(
-      (await ScrapeRecord.findOne({ userId, hotelId }).sort({ scrapedAt: -1 }).select('_id').lean())?._id,
-    );
+    // 优先用调用方传入的 recordId（本次落库记录），避免同秒并发取错
+    const cur = recordId
+      ? await deps.findRecord(recordId)
+      : await deps.findRecord(
+          (await ScrapeRecord.findOne({ userId, hotelId }).sort({ scrapedAt: -1 }).select('_id').lean())?._id,
+        );
     if (!cur) return { skipped: 'no_record' };
 
     const prev = await deps.findPrevRecord(userId, hotelId, cur.scrapedAt);
     const monitor = await deps.findMonitor(userId, hotelId);
 
-    const content = buildScrapeReportContent({
-      hotelName: cur.hotelName || monitor?.hotelName || '门店',
-      date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
-      record: cur,
-      prevRecord: prev,
-      monitor,
-      dailyAdviceLine: null,
-    });
-
+    // 通道分支（方案C）：aibot 长连接优先（可被回复）；webhook 回落（不可被回复，文案引导）
     let ok = false;
-    if (channel.kind === 'binding') {
+    let sendError = null;
+    if (channel.kind === 'aibot') {
+      const content = buildScrapeReportContent({
+        hotelName: channel.hotelName || cur.hotelName || '门店',
+        date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+        record: cur,
+        prevRecord: prev,
+        monitor,
+        dailyAdviceLine: null,
+        viaChannel: 'aibot',
+      });
+      const r = await deps.sendViaAibot(channel.botId, channel.chatid, content);
+      ok = r?.ok === true;
+      if (!ok) sendError = r?.error || 'aibot 推送失败';
+      // aibot 失败时回落 webhook（如有）
+      if (!ok && channel.hotelName !== undefined) {
+        const wbKey = await deps.findBindingWebhookKey(userId, hotelId);
+        if (wbKey) {
+          const fbContent = buildScrapeReportContent({
+            hotelName: channel.hotelName || cur.hotelName || '门店',
+            date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+            record: cur,
+            prevRecord: prev,
+            monitor,
+            dailyAdviceLine: null,
+            viaChannel: 'webhook',
+          });
+          const fr = await deps.sendMarkdown(wbKey, fbContent);
+          ok = fr?.success !== false;
+          if (!ok) sendError = fr?.error || sendError;
+        }
+      }
+    } else if (channel.kind === 'binding') {
+      const content = buildScrapeReportContent({
+        hotelName: channel.hotelName || cur.hotelName || '门店',
+        date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+        record: cur,
+        prevRecord: prev,
+        monitor,
+        dailyAdviceLine: null,
+        viaChannel: 'webhook',
+      });
       const r = await deps.sendMarkdown(channel.key, content);
       ok = r?.success !== false;
+      if (!ok) sendError = r?.error || 'webhook 推送失败';
     } else {
+      const content = buildScrapeReportContent({
+        hotelName: cur.hotelName || monitor?.hotelName || '门店',
+        date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+        record: cur,
+        prevRecord: prev,
+        monitor,
+        dailyAdviceLine: null,
+        viaChannel: 'webhook',
+      });
       const r = await deps.sendText(channel.key, content, channel.mobileList || []);
       ok = r?.success !== false;
+      if (!ok) sendError = r?.error || '推送失败';
     }
 
     await deps.logOp({
@@ -224,10 +311,10 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps()) {
       action: 'scrape_report.push',
       target: `${userId}:${hotelId}`,
       result: ok ? 'success' : 'fail',
-      detail: { mode, channelKind: channel.kind, hotelId },
+      detail: { mode, channelKind: channel.kind, hotelId, ...(sendError ? { error: sendError } : {}) },
     });
 
-    return { success: ok, channelKind: channel.kind };
+    return { success: ok, channelKind: channel.kind, ...(sendError ? { error: sendError } : {}) };
   } catch (e) {
     console.error('[scrapeReport]', e.message);
     return { error: e.message };

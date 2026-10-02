@@ -5,7 +5,7 @@
 // 部署形态:PM2 第四应用(hotelradar-aibot),与 backend 同库不同进程。
 
 import mongoose from 'mongoose';
-import { handleAibotCommand, HANDLER_NO_REPLY } from './commandRouter.mjs';
+import { handleAibotCommand, HANDLER_NO_REPLY, helpText } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
@@ -262,7 +262,8 @@ export function createDaemon({ pool, models } = {}) {
     const client = pool.get(frameInfo.botId);
     if (!client) return;
 
-    // 连接断开事件:记排障信息,不进命令路由
+    // 连接断开事件:记排障信息,不进命令路由;
+    // 主动池移除,让下一轮 syncBots(≤15s)立即重建——SDK 对被踢下线不自动重连。
     if (frameInfo.event === 'disconnected_event') {
       try {
         const { AibotBot } = await loadModels();
@@ -271,6 +272,20 @@ export function createDaemon({ pool, models } = {}) {
           { $set: { lastError: '连接断开(被新连接踢掉或凭证失效),等待下轮同步' } },
         );
       } catch { /* 统计失败不影响主流程 */ }
+      try { await pool.remove(frameInfo.botId); } catch { /* 池移除失败不影响主流程 */ }
+      return;
+    }
+
+    // 进群欢迎不依赖命令路由:真实 enter_chat 事件帧无 text 内容,走 handleAibotCommand 会返回 NO_REPLY,
+    // 欢迎语永远发不出。这里直接用欢迎语接口推菜单(企微要求进会话必须用 replyWelcome)。
+    if (frameInfo.event === 'enter_chat') {
+      try {
+        if (typeof client.replyWelcome === 'function') {
+          await client.replyWelcome(frameInfo.frame, { msgtype: 'text', text: { content: helpText() } });
+        }
+      } catch (err) {
+        console.error('[aibot] 欢迎语发送失败:', err.message);
+      }
       return;
     }
 

@@ -161,7 +161,8 @@ export function parseIntent(input) {
 
 // ---- 文案构造 ----
 // 帮助文案由 catalog 派生(单一事实来源)
-function helpText() {
+// 导出:daemon 进群欢迎(enter_chat)不依赖命令路由,直接用这份菜单
+export function helpText() {
   return renderHelpText();
 }
 

@@ -794,7 +794,7 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
     // 有竞对配置时由 executeCompetitorJob 补采完成后统一播报（含竞对比较）
     if (!hasCompetitorJob) {
       import('./scrapeReportService.mjs')
-        .then(m => m.fireScrapeReport(user._id, hotel.hotelId))
+        .then(m => m.fireScrapeReport(user._id, hotel.hotelId, undefined, saved._id))
         .catch(e => console.error('[scrapeReport]', e.message));
     }
   }
@@ -1012,7 +1012,7 @@ export async function executeCompetitorJob(job) {
 
   // 竞对补采完成 → 统一触发采集播报（此时 nearby 已回填实时价，播报含竞对比较）
   import('./scrapeReportService.mjs')
-    .then(m => m.fireScrapeReport(job.userId, job.hotelId))
+    .then(m => m.fireScrapeReport(job.userId, job.hotelId, undefined, savedRecord._id))
     .catch(e => console.error('[scrapeReport]', e.message));
 }
 

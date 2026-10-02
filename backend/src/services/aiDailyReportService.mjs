@@ -11,6 +11,18 @@ function defaultDeps() {
   return {
     findUser: async (userId) => User.findById(userId).lean(),
     findMonitor: async (userId, hotelId) => MonitorList.findOne({ userId, hotelId }).lean(),
+    // resolveReportChannel 需要 findActiveBindingByHotel；不提供会刷屏 TypeError。
+    // 与 scrapeReportService.defaultDeps 同构，避免两份实现漂移。
+    findActiveBindingByHotel: async (userId, hotelId) => {
+      const { default: AibotBinding } = await import('../models/AibotBinding.mjs');
+      const { default: AibotBot } = await import('../models/AibotBot.mjs');
+      const b = await AibotBinding.findOne({ userId, hotelId, status: { $in: ['active', 'pending'] } })
+        .select('+webhookKey')
+        .lean();
+      if (!b) return null;
+      const bot = b.botRef ? await AibotBot.findOne({ _id: b.botRef }).select('+botSecret').lean() : null;
+      return { ...b, bot };
+    },
     countTodayPush: async (userId, hotelId, dayStart) =>
       OperationLog.countDocuments({
         action: 'ai_daily_report.push',
@@ -20,6 +32,19 @@ function defaultDeps() {
     logOp: async (doc) => OperationLog.create(doc),
     sendMarkdown: async (key, content) => sendWecomBotMarkdown(key, { content }),
     sendText: async (key, content, mobileList) => sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
+    // aibot 长连接主动推送（与采集播报同构）
+    sendViaAibot: async (botId, chatid, content) => {
+      const { sendAibotMarkdown } = await import('../aibot/outbound.mjs');
+      return sendAibotMarkdown({ botId, chatid }, { content });
+    },
+    // aibot 失败时回落 webhook：查同绑定的 webhookKey
+    findBindingWebhookKey: async (userId, hotelId) => {
+      const { default: AibotBinding } = await import('../models/AibotBinding.mjs');
+      const b = await AibotBinding.findOne({ userId, hotelId, status: 'active' })
+        .select('+webhookKey')
+        .lean();
+      return b?.webhookKey || null;
+    },
     now: () => new Date(),
   };
 }
@@ -113,13 +138,30 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
       advice,
     });
 
+    // 通道分支（方案C）：aibot 长连接优先；webhook 回落
     let ok = false;
-    if (channel.kind === 'binding') {
+    let sendError = null;
+    if (channel.kind === 'aibot') {
+      const r = await deps.sendViaAibot(channel.botId, channel.chatid, content);
+      ok = r?.ok === true;
+      if (!ok) {
+        sendError = r?.error || 'aibot 推送失败';
+        // aibot 失败时回落 webhook（如有）
+        const wbKey = await deps.findBindingWebhookKey(userId, hotelId);
+        if (wbKey) {
+          const fr = await deps.sendMarkdown(wbKey, content);
+          ok = fr?.success !== false;
+          if (!ok) sendError = fr?.error || sendError;
+        }
+      }
+    } else if (channel.kind === 'binding') {
       const r = await deps.sendMarkdown(channel.key, content);
       ok = r?.success !== false;
+      if (!ok) sendError = r?.error || 'webhook 推送失败';
     } else {
       const r = await deps.sendText(channel.key, content, channel.mobileList || []);
       ok = r?.success !== false;
+      if (!ok) sendError = r?.error || '推送失败';
     }
 
     await deps.logOp({
@@ -127,10 +169,10 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
       action: 'ai_daily_report.push',
       target: `${userId}:${hotelId}`,
       result: ok ? 'success' : 'fail',
-      detail: { channelKind: channel.kind, hotelId },
+      detail: { channelKind: channel.kind, hotelId, ...(sendError ? { error: sendError } : {}) },
     });
 
-    return { success: ok, channelKind: channel.kind };
+    return { success: ok, channelKind: channel.kind, ...(sendError ? { error: sendError } : {}) };
   } catch (e) {
     console.error('[dailyReport]', e.message);
     return { error: e.message };

@@ -21,8 +21,10 @@ function makeFakeClientFactory() {
       const c = createFakeWsClientForTest(opts);
       c.replyStreamCalls = [];
       c.replyCalls = [];
+      c.replyWelcomeCalls = [];
       c.reply = async (frame, body) => { c.replyCalls.push({ frame, body }); return { errcode: 0 }; };
       c.replyStream = async (frame, streamId, content, finish) => { c.replyStreamCalls.push({ frame, streamId, content, finish }); return { errcode: 0 }; };
+      c.replyWelcome = async (frame, body) => { c.replyWelcomeCalls.push({ frame, body }); return { errcode: 0 }; };
       c.sentMessages = [];
       c.sendMessage = async (chatid, body) => { c.sentMessages.push({ chatid, body }); return { errcode: 0, errmsg: 'ok' }; };
       clients.push(c);
@@ -90,6 +92,48 @@ describe('aibot daemon 接线契约', () => {
     await createBot('bot-live');
     await daemon.syncBots();
     assert.equal(pool.has('bot-live'), true);
+  });
+
+  it('被踢后能自愈:client 触发 disconnected → alive=false → 下轮 syncBots 重建', async () => {
+    await createBot('bot-kicked');
+    await daemon.syncBots();
+    const first = pool.get('bot-kicked');
+    assert.equal(pool.has('bot-kicked'), true);
+    // 模拟被踢:SDK 发出 disconnected 事件(存活标记变死)
+    first.emitFrame('disconnected');
+    // 同密钥但已死:ensure 不得复用,必须重建
+    await daemon.syncBots();
+    const second = pool.get('bot-kicked');
+    assert.notEqual(second, first, '被踢后应重建新连接而不是复用旧 client');
+    assert.equal(pool.has('bot-kicked'), true);
+    // 重建后新连接 authenticated → 活
+    second.emitFrame('authenticated');
+    await daemon.syncBots();
+    assert.equal(pool.get('bot-kicked'), second, '连接存活时同密钥应复用');
+  });
+
+  it('断线事件帧(disconnected_event)回写 lastError 并池移除', async () => {
+    await createBot('bot-drop');
+    await daemon.syncBots();
+    const client = pool.get('bot-drop');
+    // 池归一化后事件名为不带前缀的 disconnected_event
+    client.emitFrame('event.disconnected_event', { body: { msgtype: 'event' } });
+    await waitFor(async () => {
+      const b = await AibotBot.findOne({ botId: 'bot-drop' }).lean();
+      return String(b?.lastError || '').includes('连接断开');
+    }, { what: 'lastError 回写' });
+    assert.equal(pool.has('bot-drop'), false, '断线后应主动从池移除,让下轮 syncBots 立即重建');
+  });
+
+  it('进群欢迎:enter_chat 事件走 replyWelcome 而非 replyStream', async () => {
+    await createBot('bot-welcome');
+    await daemon.syncBots();
+    const client = pool.get('bot-welcome');
+    client.emitFrame('event.enter_chat', groupFrame('chat-w', ''));
+    await waitFor(() => client.replyWelcomeCalls?.length > 0 || client.replyCalls.length > 0, { what: '欢迎回复' });
+    // enter_chat 必须走 replyWelcome(企微要求进会话欢迎语接口,普通流式回复会被丢弃)
+    assert.equal(client.replyWelcomeCalls?.length, 1, 'enter_chat 应走 replyWelcome');
+    assert.equal(client.replyStreamCalls?.length, 0, 'enter_chat 不应走 replyStream');
   });
 
   it('pending 绑定所在机器人同样建连接(否则群里的绑定指令永远收不到)', async () => {

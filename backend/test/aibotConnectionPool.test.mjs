@@ -43,10 +43,21 @@ describe('AibotConnectionPool 连接池', () => {
     assert.ok(pool.has('bot-a'));
   });
 
-  it('ensure(bot) 同机器人幂等:不重复建连接', async () => {
+  it('ensure(bot) 同机器人幂等:已认证连接不重复建', async () => {
     await pool.ensure({ botId: 'bot-a', secret: 's1' });
+    // 模拟真实上线序列:认证成功后 alive=true(未认证的连接会被视为已死而重建)
+    fx.clients[0].emitFrame('authenticated', {});
     await pool.ensure({ botId: 'bot-a', secret: 's1' });
     assert.equal(fx.clients.length, 1);
+  });
+
+  it('secret 未变但连接已死(被踢/断线):重建而非复用', async () => {
+    await pool.ensure({ botId: 'bot-a', secret: 's1' });
+    fx.clients[0].emitFrame('authenticated', {});
+    fx.clients[0].emitFrame('disconnected', {}); // 被服务端踢掉
+    await pool.ensure({ botId: 'bot-a', secret: 's1' });
+    assert.equal(fx.clients.length, 2, '死连接必须重建,否则守护进程永久失联');
+    assert.equal(fx.clients[0].disconnectCalls, 1, '旧死连接应被断开');
   });
 
   it('secret 变更时重建连接:旧连接 disconnect,新连接 connect', async () => {
@@ -100,13 +111,14 @@ describe('AibotConnectionPool 连接池', () => {
     assert.equal(seen[0].event, 'message.text');
   });
 
-  it('转发事件:连接断开事件(disconnected_event)透传给订阅者', async () => {
+  it('转发事件:连接断开事件(disconnected_event)归一化后透传给订阅者', async () => {
     const seen = [];
     pool.onMessage((frame) => { seen.push(frame); });
     await pool.ensure({ botId: 'bot-a', secret: 's1' });
     fx.clients[0].emitFrame('event.disconnected_event', { body: { event: { eventtype: 'disconnected_event' } } });
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].event, 'event.disconnected_event');
+    // 事件名归一化:去掉 'event.' 前缀,消费端(daemon)按裸名比较
+    assert.equal(seen[0].event, 'disconnected_event');
   });
 });
 

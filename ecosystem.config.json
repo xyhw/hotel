@@ -16,7 +16,8 @@
       "log_date_format": "YYYY-MM-DD HH:mm:ss",
       "env": {
         "NODE_ENV": "production",
-        "PORT": "3000"
+        "PORT": "3000",
+        "H5_BASE_URL": "https://hotelclaw.zhuojing.cc"
       }
     },
     {

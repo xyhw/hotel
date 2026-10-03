@@ -1,0 +1,58 @@
+// AibotIdentity 模型:人 ↔ 企微身份映射。唯一索引确保同一机器人下一个人的 active 身份唯一。
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import mongoose from 'mongoose';
+import AibotIdentity from '../src/models/AibotIdentity.mjs';
+
+describe('AibotIdentity 模型', () => {
+  before(async () => {
+    await mongoose.connect(process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27018/hotelradar_test');
+    await AibotIdentity.syncIndexes();
+  });
+  after(async () => {
+    await AibotIdentity.deleteMany({});
+    await mongoose.disconnect();
+  });
+
+  it('创建 pending 身份，默认字段正确', async () => {
+    const doc = await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      botRef: new mongoose.Types.ObjectId(),
+      wecomUserid: 'zhangsan',
+    });
+    assert.equal(doc.status, 'pending');
+    assert.equal(doc.identityCodeHash, '');
+    assert.equal(doc.identityCodeExpireAt, null);
+    assert.equal(doc.label, '');
+  });
+
+  it('同一机器人下同一 wecomUserid 的 active 身份不可重复(条件唯一索引)', async () => {
+    const botRef = new mongoose.Types.ObjectId();
+    await AibotIdentity.create({ userId: new mongoose.Types.ObjectId(), botRef, wecomUserid: 'dup', status: 'active' });
+    await assert.rejects(
+      () => AibotIdentity.create({ userId: new mongoose.Types.ObjectId(), botRef, wecomUserid: 'dup', status: 'active' }),
+      (err) => err.code === 11000,
+    );
+  });
+
+  it('不同机器人下同一 wecomUserid 可共存(跨机器人隔离)', async () => {
+    const a = await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      botRef: new mongoose.Types.ObjectId(),
+      wecomUserid: 'shared-id',
+    });
+    const b = await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      botRef: new mongoose.Types.ObjectId(),
+      wecomUserid: 'shared-id',
+    });
+    assert.notEqual(String(a._id), String(b._id));
+  });
+
+  it('多个 pending 身份(wecomUserid 为空串)可共存', async () => {
+    const botRef = new mongoose.Types.ObjectId();
+    const a = await AibotIdentity.create({ userId: new mongoose.Types.ObjectId(), botRef, wecomUserid: '' });
+    const b = await AibotIdentity.create({ userId: new mongoose.Types.ObjectId(), botRef, wecomUserid: '' });
+    assert.notEqual(String(a._id), String(b._id));
+  });
+});

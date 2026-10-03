@@ -8,11 +8,13 @@ import ScrapeJob from '../models/ScrapeJob.mjs';
 import AibotBot from '../models/AibotBot.mjs';
 import AibotBinding from '../models/AibotBinding.mjs';
 import UserGroup from '../models/UserGroup.mjs';
+import AibotIdentity from '../models/AibotIdentity.mjs';
 
 // 汇总所有需要同步索引的模型
 // AibotBot: botId 全局唯一索引(防两账号同凭证双连接互踢)
 // UserGroup: name 唯一 + botRef 唯一稀疏索引(一机器人只归一组)
-const MODELS = [ScrapeJob, AibotBot, AibotBinding, UserGroup];
+// AibotIdentity: botRef+wecomUserid 条件唯一索引(同一机器人下 active 身份唯一)
+const MODELS = [ScrapeJob, AibotBot, AibotBinding, UserGroup, AibotIdentity];
 
 export async function syncMongoIndexes() {
   if (process.env.MONGO_SYNC_INDEXES === 'false') {

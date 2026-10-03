@@ -244,10 +244,15 @@ describe('handleAibotCommand 群消息路由', () => {
     assert.equal(out, HANDLER_NO_REPLY);
   });
 
-  it('非群聊消息(单聊) → 返回 NO_REPLY 不处理', async () => {
+  it('单聊消息放行到单聊分支(未配对 → 给配对口令引导)', async () => {
+    const deps = makeDeps();
+    // 单聊身份查询走独立 deps;未配对时返回 null
+    deps.findIdentity = async () => null;
     const out = await handleAibotCommand(FRAME('@HotelRadar 价格', {
       frame: { body: { chattype: 'single', msgtype: 'text', text: { content: '@HotelRadar 价格' }, from: { userid: 'u1' } } },
-    }), makeDeps());
-    assert.equal(out, HANDLER_NO_REPLY);
+    }), deps);
+    assert.notEqual(out, HANDLER_NO_REPLY);
+    assert.equal(out.kind, 'reply');
+    assert.match(out.content, /配对/);
   });
 });

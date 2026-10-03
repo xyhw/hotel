@@ -450,7 +450,10 @@ function fmtChatHotelsBlock(list) {
 export async function handleAibotCommand(frameInfo, deps) {
   try {
     const body = frameInfo?.frame?.body;
-    if (!body || body.chattype !== 'group') return HANDLER_NO_REPLY;
+    if (!body) return HANDLER_NO_REPLY;
+    // 单聊(人视角)走独立分支:群逻辑一行不动,零回归风险。
+    if (body.chattype === 'single') return handleSingleChat(frameInfo, deps);
+    if (body.chattype !== 'group') return HANDLER_NO_REPLY;
 
     const text = extractMentionText(body.text?.content);
     // 只 @ 了机器人、后面没跟指令:当作第一次打招呼,列出可用指令。
@@ -656,4 +659,48 @@ export async function handleAibotCommand(frameInfo, deps) {
     }
     return { kind: 'reply', content: '😥 指令执行出现错误，请稍后再试。' };
   }
+}
+
+// ---- 单聊路由(人视角) ----
+// 与群聊严格分离:群聊 = 一店一群(chatid 维度),单聊 = 一个人(wecomUserid 维度)。
+// 身份来自 AibotIdentity(botRef × wecomUserid),不依赖任何群绑定。
+
+// 冷启动引导(未配对):先给价值说明,再给配对步骤。
+// 依据:企微用户私聊机器人时没有任何上下文,一上来就要求发口令会劝退。
+export const SINGLE_PAIR_GUIDE = [
+  '**👋 我是 HotelRadar 酒店助手**',
+  '',
+  '完成配对后，可以直接在这里问我：',
+  '- 「概览」—— 全部门店今日房价与告警',
+  '- 「价格」「竞对」「告警」「建议」—— 看单店详情',
+  '',
+  '**先完成配对（只需一次）**',
+  '1. 打开手机端「我的」→「智能机器人」',
+  '2. 点「生成配对口令」，得到形如 `HR-XXXXXX` 的口令',
+  '3. 把口令直接发给我',
+].join('\n');
+
+export async function handleSingleChat(frameInfo, deps) {
+  const body = frameInfo?.frame?.body;
+  const wecomUserid = body?.from?.userid;
+  // 单聊帧必带 from.userid；缺失时无身份可查，静默不回复(避免对系统帧刷屏)。
+  if (!wecomUserid) return HANDLER_NO_REPLY;
+  let identity = null;
+  try {
+    identity = await deps.findIdentity(frameInfo.botId, wecomUserid);
+  } catch (err) {
+    // 查身份失败按「未配对」处理:宁可多给一次引导,也不要报错吓到用户。
+    console.error('[aibot] 单聊身份查询失败:', err.message);
+  }
+  const active = identity && identity.status === 'active' ? identity : null;
+  return handleSingleCommand(frameInfo, deps, active);
+}
+
+// Task 4 将在此实现单聊指令集(全部门店概览/价格/竞对/告警/建议 + 口令配对)。
+// 本阶段先保证「单聊一定有回复」:未配对给引导,已配对给占位说明。
+async function handleSingleCommand(frameInfo, deps, identity) {
+  void frameInfo;
+  void deps;
+  if (!identity) return { kind: 'reply', content: SINGLE_PAIR_GUIDE };
+  return { kind: 'reply', content: '**已配对 ✅** 单聊指令集正在上线中，稍后可用。' };
 }

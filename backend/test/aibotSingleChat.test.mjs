@@ -2,6 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDbDepsFromModels } from '../src/aibot/daemon.mjs';
+import { handleSingleChat, handleAibotCommand, HANDLER_NO_REPLY } from '../src/aibot/commandRouter.mjs';
 
 describe('单聊 deps 契约', () => {
   // 最小模型桩:本任务只验 deps 形状与降级,不连库
@@ -104,5 +105,27 @@ describe('单聊 deps 契约', () => {
     // shanghaiDayStart 的特征:UTC 小时为 16(北京 0 点 = UTC 前日 16 点)
     assert.equal(seenGte.getUTCHours(), 16);
     assert.equal(seenGte.getUTCMinutes(), 0);
+  });
+});
+
+// 构造单聊帧(SDK 契约:单聊无 chatid,身份由 from.userid 决定)
+function singleFrame(text, userid = 'zhangsan', botId = 'bot-1') {
+  return {
+    botId,
+    frame: { body: { chattype: 'single', from: { userid }, text: { content: text }, msgtype: 'text' } },
+  };
+}
+
+describe('单聊冷启动（未配对）', () => {
+  it('未配对时任何内容都给引导文案', async () => {
+    const deps = { findIdentity: async () => null };
+    const out = await handleSingleChat(singleFrame('你好'), deps);
+    assert.equal(out.kind, 'reply');
+    assert.match(out.content, /配对/);
+  });
+
+  it('单聊不受群守卫拦截(不再返回 NO_REPLY)', async () => {
+    const out = await handleAibotCommand(singleFrame('你好'), { findIdentity: async () => null });
+    assert.notEqual(out, HANDLER_NO_REPLY);
   });
 });

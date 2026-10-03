@@ -32,14 +32,17 @@ export function hashBindingCode(code) {
   return crypto.createHash('sha256').update(String(code || '')).digest('hex');
 }
 
-// 有效性判定:口令哈希匹配且未过期
+// 有效性判定:口令哈希匹配且未过期(同时兼容群绑定 bindingCode* 与单聊身份 identityCode*)
 export function isBindingCodeValid(record, normalizedCode) {
-  if (!record?.bindingCodeHash || !record?.bindingCodeExpireAt) return false;
+  const hash = record?.identityCodeHash || record?.bindingCodeHash;
+  const expireAt = record?.identityCodeExpireAt || record?.bindingCodeExpireAt;
+  if (!hash || !expireAt) return false;
   if (isBindingCodeExpired(record)) return false;
-  return record.bindingCodeHash === hashBindingCode(normalizedCode);
+  return hash === hashBindingCode(normalizedCode);
 }
 
 export function isBindingCodeExpired(record) {
-  if (!record?.bindingCodeExpireAt) return true;
-  return new Date(record.bindingCodeExpireAt).getTime() <= Date.now();
+  const expireAt = record?.identityCodeExpireAt || record?.bindingCodeExpireAt;
+  if (!expireAt) return true;
+  return new Date(expireAt).getTime() <= Date.now();
 }

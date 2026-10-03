@@ -254,6 +254,16 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
     touchIdentity: async (identityId) => {
       await AibotIdentity.updateOne({ _id: identityId }, { $set: { lastMsgAt: new Date() } }).catch(() => {});
     },
+    // 按口令哈希找待配对身份(先解析 botId → botRef)
+    findPendingIdentityByCode: async (botId, codeHash) => {
+      const bot = botId ? await AibotBot.findOne({ botId }).select('_id').lean() : null;
+      if (!bot) return null;
+      return AibotIdentity.findOne({
+        botRef: bot._id,
+        status: 'pending',
+        identityCodeHash: codeHash,
+      }).select('+identityCodeHash +identityCodeExpireAt').lean();
+    },
     isBindingCodeValid,
   };
 }

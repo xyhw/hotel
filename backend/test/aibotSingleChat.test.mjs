@@ -23,6 +23,35 @@ describe('单聊 deps 契约', () => {
     assert.equal(typeof deps.findIdentity, 'function');
     assert.equal(typeof deps.activateIdentity, 'function');
     assert.equal(typeof deps.listAllHotelsOverview, 'function');
+    assert.equal(typeof deps.findPendingIdentityByCode, 'function');
+  });
+
+  it('findPendingIdentityByCode:botId 解析为 botRef 后按哈希查找 pending', async () => {
+    const pendingDoc = { _id: 'id-pending', status: 'pending', identityCodeHash: 'hash123' };
+    const models = {
+      ...stubModels,
+      AibotBot: {
+        findOne: (q) => ({
+          select: () => ({
+            lean: async () => (q.botId === 'bot1' ? { _id: 'bot-ref' } : null),
+          }),
+        }),
+      },
+      AibotIdentity: {
+        ...stubModels.AibotIdentity,
+        findOne: (q) => ({
+          select: () => ({
+            lean: async () => (
+              String(q.botRef) === 'bot-ref' && q.status === 'pending' && q.identityCodeHash === 'hash123'
+                ? pendingDoc : null
+            ),
+          }),
+        }),
+      },
+    };
+    const deps = buildDbDepsFromModels(models);
+    const r = await deps.findPendingIdentityByCode('bot1', 'hash123');
+    assert.equal(r, pendingDoc);
   });
 
   it('findIdentity 无记录时返回 null', async () => {
@@ -167,5 +196,32 @@ describe('单聊指令集（已配对）', () => {
     });
     await handleSingleChat(singleFrame('我的酒店'), deps);
     assert.equal(seen, 'u1');
+  });
+});
+
+describe('单聊内配对', () => {
+  it('发送合法口令且校验通过 → 配对成功', async () => {
+    let activated = null;
+    const deps = {
+      findIdentity: async () => null,
+      findPendingIdentityByCode: async (_botId, hash) => ({
+        _id: 'id1',
+        identityCodeHash: hash,
+        identityCodeExpireAt: new Date(Date.now() + 60000),
+      }),
+      activateIdentity: async (id, userid) => { activated = { id, userid }; return true; },
+    };
+    const out = await handleSingleChat(singleFrame('HR-ABC123'), deps);
+    assert.match(out.content, /配对成功/);
+    assert.equal(activated.userid, 'zhangsan');
+  });
+
+  it('口令无效 → 提示重新生成', async () => {
+    const deps = {
+      findIdentity: async () => null,
+      findPendingIdentityByCode: async () => null,
+    };
+    const out = await handleSingleChat(singleFrame('HR-ZZZZZZ'), deps);
+    assert.match(out.content, /口令无效|重新生成/);
   });
 });

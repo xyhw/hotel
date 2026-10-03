@@ -3,7 +3,7 @@
 // 纯函数核心(handleAibotCommand + 注入 deps),守护进程负责接线与发送,
 // 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
 
-import { isBindingCodeValid } from './bindingCode.mjs';
+import { isBindingCodeValid, normalizeBindingCode, hashBindingCode } from './bindingCode.mjs';
 import { buildAliasMap, renderHelpText, renderUnknownText } from './catalog.mjs';
 import { relTime, table, truncateLines } from './replyFormat.mjs';
 
@@ -720,8 +720,33 @@ export async function handleSingleChat(frameInfo, deps) {
 
 // 单聊指令分发(已配对走人视角指令集,未配对走冷启动引导)
 async function handleSingleCommand(frameInfo, deps, identity) {
-  // 未配对:统一给冷启动配对引导(A2 方案:先给价值说明,再给配对步骤)
-  if (!identity) return { kind: 'reply', content: SINGLE_PAIR_GUIDE };
+  // 未配对:先尝试口令配对,再回落冷启动引导
+  if (!identity) {
+    const raw = frameInfo?.frame?.body?.text?.content || '';
+    const userid = frameInfo?.frame?.body?.from?.userid;
+    const normalized = normalizeBindingCode(raw);
+    if (normalized && userid) {
+      const hash = hashBindingCode(normalized);
+      const pending = typeof deps.findPendingIdentityByCode === 'function'
+        ? await deps.findPendingIdentityByCode(frameInfo.botId, hash)
+        : null;
+      if (pending && isBindingCodeValid(pending, normalized)) {
+        await deps.activateIdentity(pending._id, userid);
+        return {
+          kind: 'reply',
+          content: [
+            '✅ 配对成功！',
+            '现在你可以直接问我：',
+            '- 「全部门店」看所有门店今日情况',
+            '- 「告警」看最近预警',
+            '- 「建议」获取 AI 定价建议',
+          ].join('\n'),
+        };
+      }
+      return { kind: 'reply', content: '口令无效或已过期，请在 App 重新生成后再发给我。' };
+    }
+    return { kind: 'reply', content: SINGLE_PAIR_GUIDE };
+  }
 
   const raw = frameInfo?.frame?.body?.text?.content || '';
   const text = String(raw || '').trim();

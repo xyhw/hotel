@@ -92,6 +92,15 @@ export const INTENTS = [
     desc: '我的监控酒店',
     implemented: true,
   },
+  {
+    key: 'all_hotels',
+    group: 'query',
+    label: '全部门店',
+    usage: '全部门店',
+    aliases: ['全部门店', '所有门店', '门店概览'],
+    desc: '一次查看所有门店今日情况',
+    implemented: true,
+  },
 
   // ---- 设置类 ----
   {

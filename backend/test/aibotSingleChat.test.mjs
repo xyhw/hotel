@@ -129,3 +129,43 @@ describe('单聊冷启动（未配对）', () => {
     assert.notEqual(out, HANDLER_NO_REPLY);
   });
 });
+
+const activeIdentity = { _id: 'id1', status: 'active', userId: 'u1', botRef: 'b1', wecomUserid: 'zhangsan' };
+function depsWithActive(extra = {}) {
+  return {
+    findIdentity: async () => activeIdentity,
+    touchIdentity: async () => {},
+    ...extra,
+  };
+}
+
+describe('单聊指令集（已配对）', () => {
+  it('群语义指令被屏蔽并给出提示', async () => {
+    for (const t of ['绑定 HR-ABC123', '解绑', '本群酒店', '切换 1']) {
+      const out = await handleSingleChat(singleFrame(t), depsWithActive());
+      assert.match(out.content, /门店群里使用/, `「${t}」应被屏蔽`);
+    }
+  });
+
+  it('全部门店概览:走 listAllHotelsOverview 并逐店一行', async () => {
+    const deps = depsWithActive({
+      listAllHotelsOverview: async () => ([
+        { hotelId: 'h1', hotelName: '甲店', minPrice: 328, soldOutRate: 12, alertCount: 1 },
+        { hotelId: 'h2', hotelName: '乙店', minPrice: 456, soldOutRate: 0, alertCount: 0 },
+      ]),
+    });
+    const out = await handleSingleChat(singleFrame('全部门店'), deps);
+    assert.match(out.content, /甲店/);
+    assert.match(out.content, /乙店/);
+    assert.match(out.content, /¥328/);
+  });
+
+  it('概览/价格等按 identity.userId 查询', async () => {
+    let seen = null;
+    const deps = depsWithActive({
+      listUserHotels: async (userId) => { seen = userId; return [{ hotelId: 'h1', hotelName: '甲店', minPrice: 300 }]; },
+    });
+    await handleSingleChat(singleFrame('我的酒店'), deps);
+    assert.equal(seen, 'u1');
+  });
+});

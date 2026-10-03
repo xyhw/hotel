@@ -21,6 +21,7 @@ export const HANDLED_INTENT_KEYS = new Set([
   'alerts',
   'advice',
   'myhotels',
+  'all_hotels',
   'chat_hotels',
   'switch',
   'notify_every',
@@ -680,6 +681,27 @@ export const SINGLE_PAIR_GUIDE = [
   '3. 把口令直接发给我',
 ].join('\n');
 
+// 单聊屏蔽的群语义指令(单聊无「群」,这些指令在单聊无意义)
+const GROUP_ONLY_INTENTS = new Set([
+  'bind', 'bind_usage', 'unbind', 'chat_hotels', 'switch',
+]);
+
+// 单聊命令派生帮助文案(人视角)
+function singleHelpText() {
+  return [
+    '**🤖 酒店助手 · 个人版**',
+    '',
+    '📊 **查询**',
+    '- 全部门店 —— 一次看所有门店今日情况',
+    '- 概览 / 价格 / 未来 / 库存 / 竞对 —— 单店明细',
+    '- 告警 —— 最近预警',
+    '- 建议 —— AI 定价建议',
+    '- 我的酒店 —— 门店列表',
+    '',
+    '💡 门店群内可用「绑定 / 切换」等群指令',
+  ].join('\n');
+}
+
 export async function handleSingleChat(frameInfo, deps) {
   const body = frameInfo?.frame?.body;
   const wecomUserid = body?.from?.userid;
@@ -696,11 +718,83 @@ export async function handleSingleChat(frameInfo, deps) {
   return handleSingleCommand(frameInfo, deps, active);
 }
 
-// Task 4 将在此实现单聊指令集(全部门店概览/价格/竞对/告警/建议 + 口令配对)。
-// 本阶段先保证「单聊一定有回复」:未配对给引导,已配对给占位说明。
+// 单聊指令分发(已配对走人视角指令集,未配对走冷启动引导)
 async function handleSingleCommand(frameInfo, deps, identity) {
-  void frameInfo;
-  void deps;
+  // 未配对:统一给冷启动配对引导(A2 方案:先给价值说明,再给配对步骤)
   if (!identity) return { kind: 'reply', content: SINGLE_PAIR_GUIDE };
-  return { kind: 'reply', content: '**已配对 ✅** 单聊指令集正在上线中，稍后可用。' };
+
+  const raw = frameInfo?.frame?.body?.text?.content || '';
+  const text = String(raw || '').trim();
+
+  // 「全部门店概览」优先匹配:由 listAllHotelsOverview 提供数据,逐店一行
+  if (/全部门店|所有门店|门店概览/.test(text)) {
+    if (typeof deps.listAllHotelsOverview !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const rows = (await deps.listAllHotelsOverview(identity.userId)) || [];
+    if (!rows.length) return { kind: 'reply', content: '你还没有监控中的门店。' };
+    const lines = [`**📊 我的门店概览**（${rows.length} 家）`];
+    for (const r of rows) {
+      const price = r.minPrice != null ? `¥${Math.round(r.minPrice)}` : '—';
+      const sold = r.soldOutRate != null ? ` ｜ 售罄率 ${Math.round(r.soldOutRate)}%` : '';
+      const alert = r.alertCount > 0 ? ` ｜ 🔴 ${r.alertCount} 条告警` : ' ｜ —';
+      lines.push(`- ${r.hotelName || r.hotelId}：最低 ${price}${sold}${alert}`);
+    }
+    return { kind: 'reply', content: lines.join('\n') };
+  }
+
+  const { intent } = parseIntent(text);
+
+  if (intent === 'help' || intent === 'unknown') {
+    return { kind: 'reply', content: singleHelpText() };
+  }
+  // 群语义指令在单聊屏蔽:告知需在群里使用
+  if (GROUP_ONLY_INTENTS.has(intent)) {
+    return { kind: 'reply', content: '该指令需在门店群里使用（@机器人 发送）。' };
+  }
+
+  // 其余单店查询:用该账号名下第一家酒店作为默认查询目标
+  const hotels = typeof deps.listUserHotels === 'function'
+    ? await deps.listUserHotels(identity.userId) : [];
+  if (!hotels || !hotels.length) {
+    return { kind: 'reply', content: '你还没有监控中的门店，请先在 App 添加酒店。' };
+  }
+  const target = hotels[0];
+  const targetCtx = { hotelName: target.hotelName || target.hotelId, hotelId: target.hotelId };
+
+  switch (intent) {
+    case 'price':
+    case 'stock': {
+      const p = await deps.getTodayPrice(identity.userId, target.hotelId);
+      return { kind: 'reply', content: fmtPriceBlock(p, targetCtx) };
+    }
+    case 'future': {
+      const f = typeof deps.getFuturePrices === 'function'
+        ? await deps.getFuturePrices(identity.userId, target.hotelId, 7) : null;
+      return { kind: 'reply', content: fmtFutureBlock(f, targetCtx, 7) };
+    }
+    case 'competitor': {
+      const c = await deps.getCompetitorCompare(identity.userId, target.hotelId);
+      return { kind: 'reply', content: fmtCompetitorBlock(c, targetCtx) };
+    }
+    case 'advice': {
+      const a = typeof deps.getAdvice === 'function'
+        ? await deps.getAdvice(identity.userId, target.hotelId) : null;
+      return { kind: 'reply', content: fmtAdviceBlock(a, targetCtx) };
+    }
+    case 'alerts': {
+      const alerts = await deps.getRecentAlerts(identity.userId, target.hotelId, 5);
+      return { kind: 'reply', content: fmtAlertsBlock(alerts, targetCtx) };
+    }
+    case 'myhotels': {
+      return { kind: 'reply', content: fmtMyHotels(hotels) };
+    }
+    case 'overview': {
+      const o = typeof deps.getOverview === 'function'
+        ? await deps.getOverview(identity.userId, target.hotelId) : null;
+      return { kind: 'reply', content: fmtOverviewBlock(o, targetCtx) };
+    }
+    default:
+      return { kind: 'reply', content: singleHelpText() };
+  }
 }

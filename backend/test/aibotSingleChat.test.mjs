@@ -225,3 +225,17 @@ describe('单聊内配对', () => {
     assert.match(out.content, /口令无效|重新生成/);
   });
 });
+
+describe('identity API 契约', () => {
+  it('identity 路由模块导出的处理器存在', async () => {
+    const mod = await import('../src/routes/aibot.mjs');
+    assert.ok(mod.default, 'router 默认导出存在');
+    // 通过 router.stack 检查三个路径已注册
+    const paths = mod.default.stack
+      .filter((l) => l.route)
+      .map((l) => `${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+    assert.ok(paths.some((p) => p === 'POST /identity/code'), `缺少 POST /identity/code，实际: ${paths.join(', ')}`);
+    assert.ok(paths.some((p) => p === 'GET /identities'));
+    assert.ok(paths.some((p) => p === 'DELETE /identities/:id'));
+  });
+});

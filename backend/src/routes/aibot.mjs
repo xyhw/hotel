@@ -10,6 +10,7 @@ import AibotBinding from '../models/AibotBinding.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import User from '../models/User.mjs';
 import UserGroup from '../models/UserGroup.mjs';
+import AibotIdentity from '../models/AibotIdentity.mjs';
 import { generateBindingCode, hashBindingCode, BINDING_CODE_TTL_MS } from '../aibot/bindingCode.mjs';
 import { normalizeWecomBotKey, maskWecomBotKey, sendGroupBindingTestMessage } from '../services/wecomBotService.mjs';
 
@@ -382,6 +383,79 @@ router.delete('/bindings/:id', authenticate, async (req, res, next) => {
     const binding = await AibotBinding.findOne({ _id: req.params.id, userId: req.user._id });
     if (!binding) return res.status(404).json({ error: '绑定不存在' });
     await AibotBinding.deleteOne({ _id: binding._id });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- 单聊身份配对（人视角）----
+// 生成配对口令:用户在 H5 生成,在企微私聊机器人时发送。
+router.post('/identity/code', authenticate, async (req, res, next) => {
+  try {
+    const { botId } = req.body || {};
+    if (!botId) return res.status(400).json({ error: '请选择机器人' });
+    const bot = await AibotBot.findOne({ botId }).select('_id').lean();
+    if (!bot) return res.status(404).json({ error: '机器人不存在' });
+
+    const code = generateBindingCode();
+    const hash = hashBindingCode(code);
+    const expireAt = new Date(Date.now() + BINDING_CODE_TTL_MS);
+
+    // 该账号在该机器人下的身份:pending 存在则复用,active 则拒绝(已配对)
+    const existing = await AibotIdentity.findOne({
+      userId: req.user._id,
+      botRef: bot._id,
+    }).select('+identityCodeHash +identityCodeExpireAt');
+
+    if (existing && existing.status === 'active') {
+      return res.status(409).json({ error: '你的企微账号已配对，如需更换请先解绑' });
+    }
+    if (existing) {
+      await AibotIdentity.updateOne(
+        { _id: existing._id },
+        { $set: { identityCodeHash: hash, identityCodeExpireAt: expireAt } },
+      );
+    } else {
+      await AibotIdentity.create({
+        userId: req.user._id,
+        botRef: bot._id,
+        wecomUserid: '',
+        status: 'pending',
+        identityCodeHash: hash,
+        identityCodeExpireAt: expireAt,
+      });
+    }
+    res.json({ code, expireAt });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 查看本人已配对身份
+router.get('/identities', authenticate, async (req, res, next) => {
+  try {
+    const list = await AibotIdentity.find({ userId: req.user._id }).sort({ createdAt: -1 });
+    res.json({
+      identities: list.map((i) => ({
+        id: String(i._id),
+        botRef: String(i.botRef || ''),
+        wecomUserid: i.wecomUserid || '',
+        label: i.label || '',
+        status: i.status,
+        boundAt: i.boundAt,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 解绑身份
+router.delete('/identities/:id', authenticate, async (req, res, next) => {
+  try {
+    const r = await AibotIdentity.deleteOne({ _id: req.params.id, userId: req.user._id });
+    if (!r.deletedCount) return res.status(404).json({ error: '身份不存在' });
     res.json({ ok: true });
   } catch (err) {
     next(err);

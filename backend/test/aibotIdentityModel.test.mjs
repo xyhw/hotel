@@ -35,16 +35,19 @@ describe('AibotIdentity 模型', () => {
     );
   });
 
-  it('不同机器人下同一 wecomUserid 可共存(跨机器人隔离)', async () => {
+  it('不同机器人下同一 wecomUserid 的 active 身份可共存(跨机器人隔离)', async () => {
+    // 两条都置 active,确保真的受唯一索引约束,以验证隔离维度是 botRef
     const a = await AibotIdentity.create({
       userId: new mongoose.Types.ObjectId(),
       botRef: new mongoose.Types.ObjectId(),
       wecomUserid: 'shared-id',
+      status: 'active',
     });
     const b = await AibotIdentity.create({
       userId: new mongoose.Types.ObjectId(),
       botRef: new mongoose.Types.ObjectId(),
       wecomUserid: 'shared-id',
+      status: 'active',
     });
     assert.notEqual(String(a._id), String(b._id));
   });

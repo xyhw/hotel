@@ -6,6 +6,7 @@ import User from '../models/User.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { resolveReportChannel, shanghaiHour, shanghaiDayStart } from './scrapeReportService.mjs';
 import { sendWecomBotMarkdown, sendWecomBotText } from './wecomBotService.mjs';
+import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
 
 function defaultDeps() {
   return {
@@ -32,10 +33,10 @@ function defaultDeps() {
     logOp: async (doc) => OperationLog.create(doc),
     sendMarkdown: async (key, content) => sendWecomBotMarkdown(key, { content }),
     sendText: async (key, content, mobileList) => sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
-    // aibot 长连接主动推送（与采集播报同构）
+    // aibot 长连接主动推送（与采集播报同构；出站前过 formatForAibot 防渲染错乱）
     sendViaAibot: async (botId, chatid, content) => {
       const { sendAibotMarkdown } = await import('../aibot/outbound.mjs');
-      return sendAibotMarkdown({ botId, chatid }, { content });
+      return sendAibotMarkdown({ botId, chatid }, { content: formatForAibot(content) });
     },
     // aibot 失败时回落 webhook：查同绑定的 webhookKey
     findBindingWebhookKey: async (userId, hotelId) => {
@@ -54,48 +55,47 @@ function fmtPrice(v) {
   return `¥${Number(v).toFixed(0)}`;
 }
 
-// 构建日报 markdown 正文
-export function buildDailyReportContent({ hotelName, date, detail, advice }) {
-  const lines = [];
-  lines.push(`**📈 ${hotelName} AI 定价日报**`);
-  lines.push(`🕐 ${date}`);
-  lines.push('');
+// 构建日报正文：结构化行 → 按通道方言渲染（viaChannel: 'aibot' | 'webhook'）
+export function buildDailyReportContent({ hotelName, date, detail, advice, viaChannel }) {
+  const ch = viaChannel || 'webhook';
+  const sections = [];
 
   if (detail?.today) {
-    lines.push('**【今日大盘】**');
-    lines.push(`- 最低 ${fmtPrice(detail.today.minPrice)} ｜ 均价 ${fmtPrice(detail.today.avgPrice)} ｜ 最高 ${fmtPrice(detail.today.maxPrice)}`);
-    lines.push(`- 售罄率 ${detail.today.soldOutRate != null ? `${Number(detail.today.soldOutRate).toFixed(0)}%` : '—'}`);
-    lines.push('');
+    sections.push({
+      title: '今日大盘',
+      lines: [
+        `- 最低 ${fmtPrice(detail.today.minPrice)} ｜ 均价 ${fmtPrice(detail.today.avgPrice)} ｜ 最高 ${fmtPrice(detail.today.maxPrice)}`,
+        `- 售罄率 ${detail.today.soldOutRate != null ? `${Number(detail.today.soldOutRate).toFixed(0)}%` : '—'}`,
+      ],
+    });
   }
 
   const core = advice?.core || advice;
   if (core) {
     if (core.verdict || core.conclusion) {
-      lines.push('**【核心结论】**');
-      lines.push(`- ${core.verdict || core.conclusion}`);
-      lines.push('');
+      sections.push({ title: '核心结论', lines: [`- ${core.verdict || core.conclusion}`] });
     }
     const actions = core.actions || core.suggestions || [];
     if (actions.length) {
-      lines.push('**【建议动作】**');
-      for (const a of actions.slice(0, 5)) {
-        lines.push(`- ${typeof a === 'string' ? a : a.title || a.text || JSON.stringify(a)}`);
-      }
-      lines.push('');
+      sections.push({
+        title: '建议动作',
+        lines: actions.slice(0, 5).map((a) => `- ${typeof a === 'string' ? a : a.title || a.text || JSON.stringify(a)}`),
+      });
     }
     if (core.reason || core.summary) {
-      lines.push('**【判断依据】**');
-      lines.push(`- ${core.reason || core.summary}`);
-      lines.push('');
+      sections.push({ title: '判断依据', lines: [`- ${core.reason || core.summary}`] });
     }
   } else {
-    lines.push('本轮暂无可用的 AI 建议，请稍后重试。');
-    lines.push('');
+    sections.push({ title: null, lines: ['本轮暂无可用的 AI 建议，请稍后重试。'] });
   }
 
-  lines.push('---');
-  lines.push('🤖 回复「建议」可查看完整明细');
-  return lines.join('\n');
+  return renderForChannel({
+    main: `📈 ${hotelName} AI 定价日报`,
+    meta: [`🕐 ${date}`],
+    sections,
+    tail: ['🤖 回复「建议」可查看完整明细'],
+    channel: ch,
+  });
 }
 
 // 生成并推送日报；返回结果对象
@@ -131,11 +131,14 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
     }
 
     const monitor = await deps.findMonitor(userId, hotelId);
+    // 通道方言:aibot 用长连接方言(无 ** 加粗、— 分割线);webhook/markdown 全支持
+    const viaChannel = channel.kind === 'aibot' ? 'aibot' : 'webhook';
     const content = buildDailyReportContent({
       hotelName: detail?.hotelName || monitor?.hotelName || '门店',
       date: dayjs(deps.now()).format('YYYY-MM-DD HH:mm'),
       detail,
       advice,
+      viaChannel,
     });
 
     // 通道分支（方案C）：aibot 长连接优先；webhook 回落
@@ -149,7 +152,15 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
         // aibot 失败时回落 webhook（如有）
         const wbKey = await deps.findBindingWebhookKey(userId, hotelId);
         if (wbKey) {
-          const fr = await deps.sendMarkdown(wbKey, content);
+          // 回落 webhook:改用 webhook 方言重渲染(**加粗 + --- 分割线)
+          const fbContent = buildDailyReportContent({
+            hotelName: detail?.hotelName || monitor?.hotelName || '门店',
+            date: dayjs(deps.now()).format('YYYY-MM-DD HH:mm'),
+            detail,
+            advice,
+            viaChannel: 'webhook',
+          });
+          const fr = await deps.sendMarkdown(wbKey, fbContent);
           ok = fr?.success !== false;
           if (!ok) sendError = fr?.error || sendError;
         }

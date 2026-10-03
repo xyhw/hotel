@@ -109,6 +109,9 @@ export async function sendGroupBindingTestMessage(key, { hotelName = '' } = {}, 
 }
 
 // ---- 告警文案构造 ----
+// 告警线走 webhook text(支持 @手机号),text 消息不渲染 markdown:
+// 不用 ** 加粗、不用 ---;层级靠 emoji +【】标题;详情按「每指标一行」拆开,
+// 避免多指标挤在一行里混成一坨(此前 detail 拼成长串导致群内错乱)。
 const WECOM_ALERT_TYPE_LABEL = {
   price_change: '价格告警',
   stock_low: '库存告警',
@@ -124,7 +127,16 @@ export function buildWecomAlertContent({ type, severity, title, detail, actionUr
   const emoji = SEVERITY_EMOJI[severity] || '🟡';
   const label = WECOM_ALERT_TYPE_LABEL[type] || '系统告警';
   const parts = [`${emoji}【${label}】`, title || ''];
-  if (detail) parts.push(`📊 ${detail}`);
+  if (detail) {
+    // 详情拆行:以「 / 」分隔的多指标逐行展示,避免长串挤在一行里错乱
+    const items = String(detail).split(' / ').map((s) => s.trim()).filter(Boolean);
+    if (items.length > 1) {
+      parts.push(`📊 ${items[0]}`);
+      parts.push(...items.slice(1).map((s) => `　 ${s}`));
+    } else {
+      parts.push(`📊 ${detail}`);
+    }
+  }
   if (actionUrl) parts.push(`🔗 前往查看: ${frontendUrl(actionUrl)}`);
   return parts.join('\n');
 }

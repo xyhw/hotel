@@ -174,24 +174,26 @@ describe('采集播报:长连接发送与错误落库', () => {
 });
 
 describe('采集播报:内容构建', () => {
+  const SAMPLE = {
+    hotelName: '测试酒店',
+    date: '2026-10-02 14:30',
+    record: {
+      minPrice: 300,
+      avgPrice: 350,
+      maxPrice: 480,
+      soldOutRate: 25,
+      rooms: [{ name: '大床房', status: '紧张', stock: 2 }],
+      nearby: [
+        { name: '竞对A', minPrice: 280 },
+        { name: '竞对B', minPrice: 330 },
+      ],
+    },
+    prevRecord: { minPrice: 280, soldOutRate: 20 },
+    monitor: { competitorHotels: [{ hotelId: 'c1' }] },
+  };
+
   it('包含本店房价、涨跌标记与竞对比较', () => {
-    const content = buildScrapeReportContent({
-      hotelName: '测试酒店',
-      date: '2026-10-02 14:30',
-      record: {
-        minPrice: 300,
-        avgPrice: 350,
-        maxPrice: 480,
-        soldOutRate: 25,
-        rooms: [{ name: '大床房', status: '紧张', stock: 2 }],
-        nearby: [
-          { name: '竞对A', minPrice: 280 },
-          { name: '竞对B', minPrice: 330 },
-        ],
-      },
-      prevRecord: { minPrice: 280, soldOutRate: 20 },
-      monitor: { competitorHotels: [{ hotelId: 'c1' }] },
-    });
+    const content = buildScrapeReportContent(SAMPLE);
     assert.match(content, /测试酒店/);
     assert.match(content, /最低 ¥300/);
     assert.match(content, /↑/); // 300 vs 280 上涨
@@ -210,6 +212,41 @@ describe('采集播报:内容构建', () => {
     });
     assert.match(content, /今日建议：小幅上调/);
     assert.doesNotMatch(content, /需要 AI 定价建议/);
+  });
+});
+
+describe('采集播报:按通道分方言排版', () => {
+  const SAMPLE = {
+    hotelName: '测试酒店',
+    date: '2026-10-02 14:30',
+    record: {
+      minPrice: 300,
+      avgPrice: 350,
+      maxPrice: 480,
+      soldOutRate: 25,
+      rooms: [{ name: '大床房', status: '紧张', stock: 2 }],
+      nearby: [{ name: '竞对A', minPrice: 280 }],
+    },
+    prevRecord: { minPrice: 280, soldOutRate: 20 },
+    monitor: { competitorHotels: [{ hotelId: 'c1' }] },
+  };
+
+  it('webhook 方言:保留 markdown(**加粗 + --- 分割线)', () => {
+    const content = buildScrapeReportContent({ ...SAMPLE, viaChannel: 'webhook' });
+    assert.match(content, /\*\*【本店房价】\*\*/, 'webhook 小节标题应用 **加粗**');
+    assert.match(content, /\*\*📊 测试酒店 采集播报\*\*/, 'webhook 大标题应加粗');
+    assert.match(content, /\n---\n/, 'webhook 分割线用 ---');
+    assert.match(content, /@机器人/, 'webhook 引导语应引导 @机器人');
+  });
+
+  it('aibot 方言:无 ** 加粗、无 --- 分割线(长连接渲染弱,防错乱)', () => {
+    const content = buildScrapeReportContent({ ...SAMPLE, viaChannel: 'aibot' });
+    assert.doesNotMatch(content, /\*\*/, 'aibot 不应有成对星号加粗');
+    assert.doesNotMatch(content, /\n---\n/, 'aibot 分割线应改用全角破折号');
+    assert.match(content, /—————————/, 'aibot 分割线用全角破折号');
+    assert.match(content, /📊 本店房价/, 'aibot 小节标题用 emoji 前缀');
+    assert.match(content, /直接回复「建议」/, 'aibot 引导语应引导直接回复');
+    assert.doesNotMatch(content, /@机器人/, 'aibot 无需 @机器人');
   });
 });
 
@@ -257,6 +294,32 @@ describe('AI 日报:内容构建', () => {
     assert.match(content, /建议小幅上调/);
     assert.match(content, /大床房 \+20/);
     assert.match(content, /周边竞对已涨价/);
+  });
+
+  it('aibot 方言:无 ** 加粗、无 --- 分割线(长连接渲染弱,防错乱)', () => {
+    const content = buildDailyReportContent({
+      hotelName: '测试酒店',
+      date: '2026-10-02 14:30',
+      detail: { today: { minPrice: 300, avgPrice: 350, maxPrice: 480, soldOutRate: 25 } },
+      advice: { core: { verdict: '建议小幅上调', actions: ['大床房 +20'], reason: '周边竞对已涨价' } },
+      viaChannel: 'aibot',
+    });
+    assert.doesNotMatch(content, /\*\*/, 'aibot 不应有成对星号加粗');
+    assert.doesNotMatch(content, /\n---\n/, 'aibot 分割线应改用全角破折号');
+    assert.match(content, /—————————/, 'aibot 分割线用全角破折号');
+    assert.match(content, /📊 今日大盘/, 'aibot 小节标题用 emoji 前缀');
+  });
+
+  it('webhook 方言:保留 markdown(**加粗 + --- 分割线)', () => {
+    const content = buildDailyReportContent({
+      hotelName: '测试酒店',
+      date: '2026-10-02 14:30',
+      detail: { today: { minPrice: 300, avgPrice: 350, maxPrice: 480, soldOutRate: 25 } },
+      advice: { core: { verdict: '建议小幅上调', actions: ['大床房 +20'], reason: '周边竞对已涨价' } },
+      viaChannel: 'webhook',
+    });
+    assert.match(content, /\*\*【今日大盘】\*\*/, 'webhook 小节标题应用 **加粗**');
+    assert.match(content, /\n---\n/, 'webhook 分割线用 ---');
   });
 });
 

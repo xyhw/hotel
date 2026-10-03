@@ -2,7 +2,7 @@ import { describe, it, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { pushAlertNotification } from '../src/services/alertService.mjs';
-import { setWecomBotFetchForTest, resetWecomBotRateStateForTest } from '../src/services/wecomBotService.mjs';
+import { setWecomBotFetchForTest, resetWecomBotRateStateForTest, buildWecomAlertContent } from '../src/services/wecomBotService.mjs';
 import * as wecomBot from '../src/services/wecomBotService.mjs';
 
 // ---- fetch 打桩:记录企微 webhook 调用,不真发网络 ----
@@ -116,5 +116,49 @@ describe('pushAlertNotification 通道分流', () => {
     const res = await pushAlertNotification(user, rule, 280, LATEST, null);
     assert.equal(res.success, true);
     assert.match(wecomCalls[0].body.text.content, /系统告警/);
+  });
+});
+
+describe('buildWecomAlertContent 拆行排版', () => {
+  it('多指标 detail 以「 / 」分隔时拆行展示,不再挤成一坨', () => {
+    const content = buildWecomAlertContent({
+      type: 'price_change',
+      severity: 'high',
+      title: '价格波动提醒',
+      detail: '汉庭·郑州测试店 / 价格变动幅度 >= 5 / 当前值 12.4% / 最低价 ¥434 / 前值 ¥388',
+      actionUrl: '/hotel/WYN123',
+    });
+    const lines = content.split('\n');
+    assert.equal(lines[0], '🔴【价格告警】');
+    assert.equal(lines[1], '价格波动提醒');
+    assert.match(lines[2], /📊 汉庭·郑州测试店/, '首指标行带 📊 前缀');
+    // 每个指标占一行(此前拼成一行长串导致群内错乱)
+    assert.equal(lines.filter((l) => /^　 /.test(l)).length, 4, '其余 4 个指标应各自成行(全角空格缩进)');
+    assert.match(lines.find((l) => /当前值/.test(l)), /^　 /, '后续指标行应用全角空格缩进');
+    assert.match(content, /前值 ¥388/);
+    assert.match(content, /前往查看/);
+  });
+
+  it('单指标 detail 保持原样一行', () => {
+    const content = buildWecomAlertContent({
+      type: 'stock_low',
+      severity: 'medium',
+      title: '库存紧张',
+      detail: '紧张房型数 <= 3,当前 2 间',
+    });
+    assert.match(content, /📊 紧张房型数 <= 3,当前 2 间/);
+    assert.doesNotMatch(content, /\n　 /, '单指标不应拆出缩进行');
+  });
+
+  it('text 消息不使用 markdown 语法(无 ** 加粗、无 --- 分割线)', () => {
+    const content = buildWecomAlertContent({
+      type: 'price_change',
+      severity: 'high',
+      title: '价格波动提醒',
+      detail: '汉庭·郑州测试店 / 价格变动幅度 >= 5 / 当前值 12.4%',
+      actionUrl: '/hotel/WYN123',
+    });
+    assert.doesNotMatch(content, /\*\*/, 'text 消息不渲染 markdown,不应有 **');
+    assert.doesNotMatch(content, /\n---\n/, 'text 消息不应有 markdown 分割线');
   });
 });

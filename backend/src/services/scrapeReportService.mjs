@@ -8,6 +8,7 @@ import OperationLog from '../models/OperationLog.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { sendWecomBotMarkdown, sendWecomBotText, parseMentionMobiles, frontendUrl } from './wecomBotService.mjs';
+import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
 
 // 播报频率三档
 export const SCRAPE_NOTIFY_MODES = ['every', 'daily', 'alerts_only'];
@@ -42,9 +43,10 @@ function defaultDeps() {
     sendText: async (key, content, mobileList) =>
       sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
     // aibot 长连接主动推送：走连接池 sendMessage（连接不在/已死时返回 ok:false，不抛异常）
+    // 出站前过 formatForAibot:长连接 markdown 渲染弱,去掉 **加粗**/--- 分割线/列表符,防错乱
     sendViaAibot: async (botId, chatid, content) => {
       const { sendAibotMarkdown } = await import('../aibot/outbound.mjs');
-      return sendAibotMarkdown({ botId, chatid }, { content });
+      return sendAibotMarkdown({ botId, chatid }, { content: formatForAibot(content) });
     },
     // aibot 失败时回落 webhook：查同绑定的 webhookKey
     findBindingWebhookKey: async (userId, hotelId) => {
@@ -134,26 +136,26 @@ function diffText(cur, prev) {
   return `（${sign}${pct}%）`;
 }
 
-// 构建采集播报 markdown（供测试直接调用）
+// 构建采集播报正文：结构化行 → 按通道方言渲染
+// viaChannel: 'aibot'(长连接,无 ** 加粗、— 分割线、· 列表) | 'webhook'(markdown 全支持)
 export function buildScrapeReportContent({ hotelName, date, record, prevRecord, monitor, dailyAdviceLine, viaChannel }) {
-  const lines = [];
-  lines.push(`**📊 ${hotelName} 采集播报**`);
-  lines.push(`🕐 ${date}`);
-  lines.push('');
-  lines.push('**【本店房价】**');
-  lines.push(
+  const ch = viaChannel || 'webhook';
+  const mainSections = [];
+
+  // —— 本店房价 ——
+  const priceLines = [
     `- 最低 ${fmtPrice(record.minPrice)}${diffText(record.minPrice, prevRecord?.minPrice)} ｜ 均价 ${fmtPrice(
       record.avgPrice,
     )} ｜ 最高 ${fmtPrice(record.maxPrice)}`,
-  );
-  lines.push(`- 售罄率 ${fmtPct(record.soldOutRate)}${diffText(record.soldOutRate, prevRecord?.soldOutRate)}`);
+    `- 售罄率 ${fmtPct(record.soldOutRate)}${diffText(record.soldOutRate, prevRecord?.soldOutRate)}`,
+  ];
 
   // 库存概览
   const rooms = Array.isArray(record.rooms) ? record.rooms : [];
   if (rooms.length) {
     const tight = rooms.filter((r) => r.status === '紧张' || r.status === '售罄');
     if (tight.length) {
-      lines.push(
+      priceLines.push(
         `- 紧张房型：${tight
           .slice(0, 5)
           .map((r) => `${r.name}(${r.status}${r.stock != null ? `/${r.stock}间` : ''})`)
@@ -161,55 +163,52 @@ export function buildScrapeReportContent({ hotelName, date, record, prevRecord, 
       );
     }
   }
+  mainSections.push({ title: '本店房价', lines: priceLines });
 
-  // 竞对比较
+  // —— 竞对比较 ——
   const competitors = (monitor?.competitorHotels || []).filter((c) => c && c.hotelId);
   const nearby = Array.isArray(record.nearby) ? record.nearby : [];
   const withPrice = nearby.filter((n) => n.minPrice != null && Number(n.minPrice) > 0);
   if (withPrice.length) {
-    lines.push('');
-    lines.push('**【竞对比较】**');
+    const compLines = [];
     const sorted = [...withPrice].sort((a, b) => Number(a.minPrice) - Number(b.minPrice));
     const myPrice = Number(record.minPrice) || 0;
     for (const n of sorted.slice(0, 5)) {
       const gap = myPrice ? ((myPrice - Number(n.minPrice)) / Number(n.minPrice)) * 100 : 0;
       const rel = gap > 3 ? `高 ${gap.toFixed(0)}%` : gap < -3 ? `低 ${Math.abs(gap).toFixed(0)}%` : '基本持平';
-      lines.push(`- ${n.name || '竞对'}：${fmtPrice(n.minPrice)}（本店${rel}）`);
+      compLines.push(`- ${n.name || '竞对'}：${fmtPrice(n.minPrice)}（本店${rel}）`);
     }
     if (myPrice && sorted.length) {
       const avgComp = sorted.reduce((s, n) => s + Number(n.minPrice), 0) / sorted.length;
       const diff = ((myPrice - avgComp) / avgComp) * 100;
-      lines.push(
+      compLines.push(
         `- 小结：本店最低价${diff > 3 ? `高于` : diff < -3 ? `低于` : `接近`}竞圈均价 ${Math.abs(diff).toFixed(0)}%`,
       );
     }
+    mainSections.push({ title: '竞对比较', lines: compLines });
   } else if (competitors.length) {
-    lines.push('');
-    lines.push('**【竞对比较】**');
-    lines.push('- 本轮竞对价格暂未采集到，稍后补采后更新');
+    mainSections.push({ title: '竞对比较', lines: ['- 本轮竞对价格暂未采集到，稍后补采后更新'] });
   }
 
-  // 尾附 AI 建议推荐（按通道区分引导：aibot 可直接回复；webhook 需 @机器人）
+  // —— 尾部 AI 引导(按通道分方言) ——
+  let tail = null;
   if (dailyAdviceLine) {
-    lines.push('');
-    lines.push('---');
-    lines.push(`🤖 ${dailyAdviceLine}`);
-  } else if (viaChannel === 'aibot') {
-    lines.push('');
-    lines.push('---');
-    lines.push('🤖 需要 AI 定价建议？直接回复「建议」即可生成');
-  } else if (viaChannel === 'webhook') {
-    lines.push('');
-    lines.push('---');
-    lines.push('🤖 需要 AI 定价建议？在群里 @机器人 发送：建议');
-    lines.push(`📱 手机端查看：${frontendUrl('/decision')}`);
+    tail = [`🤖 ${dailyAdviceLine}`];
+  } else if (ch === 'aibot') {
+    tail = ['🤖 需要 AI 定价建议？直接回复「建议」即可生成'];
+  } else if (ch === 'webhook') {
+    tail = ['🤖 需要 AI 定价建议？在群里 @机器人 发送：建议', `📱 手机端查看：${frontendUrl('/decision')}`];
   } else {
-    lines.push('');
-    lines.push('---');
-    lines.push('🤖 需要 AI 定价建议？回复「建议」即可生成');
+    tail = ['🤖 需要 AI 定价建议？回复「建议」即可生成'];
   }
 
-  return lines.join('\n');
+  return renderForChannel({
+    main: `📊 ${hotelName} 采集播报`,
+    meta: [`🕐 ${date}`],
+    sections: mainSections,
+    tail,
+    channel: ch,
+  });
 }
 
 // 播报主入口：每次采集落库后 fire-and-forget 调用

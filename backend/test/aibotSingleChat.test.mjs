@@ -29,4 +29,80 @@ describe('单聊 deps 契约', () => {
     const r = await deps.findIdentity('bot1', 'zhangsan');
     assert.equal(r, null);
   });
+
+  it('findIdentity 命中路径:botId 解析为 botRef 后查身份', async () => {
+    const identityDoc = { _id: 'id-1', userId: 'u1', status: 'active' };
+    const models = {
+      ...stubModels,
+      AibotBot: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'bot-ref' }) }) }) },
+      AibotIdentity: {
+        findOne: (q) => ({ lean: async () => (String(q.botRef) === 'bot-ref' ? identityDoc : null) }),
+      },
+    };
+    const deps = buildDbDepsFromModels(models);
+    const r = await deps.findIdentity('bot1', 'zhangsan');
+    assert.equal(r, identityDoc);
+  });
+
+  it('activateIdentity 清空口令哈希与过期时间(防口令重放)', async () => {
+    const updates = [];
+    const models = {
+      ...stubModels,
+      AibotIdentity: {
+        ...stubModels.AibotIdentity,
+        updateOne: async (filter, op) => { updates.push({ filter, op }); return { modifiedCount: 1 }; },
+      },
+    };
+    const deps = buildDbDepsFromModels(models);
+    const ok = await deps.activateIdentity('id-1', 'zhangsan');
+    assert.equal(ok, true);
+    assert.equal(updates.length, 1);
+    assert.equal(String(updates[0].filter._id), 'id-1');
+    assert.equal(updates[0].op.$set.status, 'active');
+    assert.equal(updates[0].op.$set.wecomUserid, 'zhangsan');
+    assert.equal(updates[0].op.$set.identityCodeHash, '', '口令哈希必须被清空');
+    assert.equal(updates[0].op.$set.identityCodeExpireAt, null);
+    assert.ok(updates[0].op.$set.boundAt instanceof Date);
+  });
+
+  it('listAllHotelsOverview:告警数降序,同值按 addedAt 升序,映射价格/售罄率', async () => {
+    const hotels = [
+      { hotelId: 'h1', name: '甲店', addedAt: new Date('2026-10-01') },
+      { hotelId: 'h2', name: '乙店', addedAt: new Date('2026-10-02') },
+      { hotelId: 'h3', name: '丙店', addedAt: new Date('2026-10-03') },
+    ];
+    const alertCounts = { h1: 0, h2: 2, h3: 2 };
+    const models = {
+      ...stubModels,
+      MonitorList: { find: () => ({ sort: () => ({ lean: async () => hotels }) }) },
+      ScrapeRecord: {
+        findOne: () => ({ sort: () => ({ lean: async () => ({ minPrice: 328, soldOutRate: 12 }) }) }),
+      },
+      Alert: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [] }) }) }), countDocuments: async (q) => alertCounts[q.hotelId] },
+    };
+    const deps = buildDbDepsFromModels(models);
+    const rows = await deps.listAllHotelsOverview('u1');
+    assert.equal(rows.length, 3);
+    // 告警降序:h2/h3(2 条)在前,h1(0 条)在后;同值 2 条按 addedAt 升序(h2 早于 h3)
+    assert.equal(rows[0].hotelId, 'h2');
+    assert.equal(rows[1].hotelId, 'h3');
+    assert.equal(rows[2].hotelId, 'h1');
+    assert.equal(rows[0].minPrice, 328);
+    assert.equal(rows[0].soldOutRate, 12);
+    assert.equal(rows[0].alertCount, 2);
+  });
+
+  it('listAllHotelsOverview:今日告警按北京时间日界统计', async () => {
+    let seenGte = null;
+    const models = {
+      ...stubModels,
+      MonitorList: { find: () => ({ sort: () => ({ lean: async () => [{ hotelId: 'h1', name: '甲店', addedAt: new Date() }] }) }) },
+      Alert: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [] }) }) }), countDocuments: async (q) => { seenGte = q.sentAt?.$gte; return 0; } },
+    };
+    const deps = buildDbDepsFromModels(models);
+    await deps.listAllHotelsOverview('u1');
+    // shanghaiDayStart 的特征:UTC 小时为 16(北京 0 点 = UTC 前日 16 点)
+    assert.equal(seenGte.getUTCHours(), 16);
+    assert.equal(seenGte.getUTCMinutes(), 0);
+  });
 });

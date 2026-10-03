@@ -7,6 +7,7 @@
 import mongoose from 'mongoose';
 import { handleAibotCommand, HANDLER_NO_REPLY, helpText } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
+import { shanghaiDayStart } from '../services/scrapeReportService.mjs';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
 //   主采形态(nearby/futurePrices/raw 存在)与竞对补采形态(仅 rooms 价格)。
@@ -230,8 +231,8 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
     // 排序:告警数降序,其次保持添加时间升序(稳定排序)。
     listAllHotelsOverview: async (userId) => {
       const hotels = await MonitorList.find({ userId, isActive: true }).sort({ addedAt: 1 }).lean();
-      const dayStart = new Date();
-      dayStart.setHours(0, 0, 0, 0);
+      // 「今日」按北京时间(Asia/Shanghai)算,与日报/采集播报口径一致
+      const dayStart = shanghaiDayStart();
       const rows = [];
       for (const h of hotels) {
         const rec = await ScrapeRecord.findOne({ userId, hotelId: h.hotelId, rooms: { $exists: true, $ne: [] } })
@@ -243,9 +244,11 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
           minPrice: rec?.minPrice ?? null,
           soldOutRate: rec?.soldOutRate ?? null,
           alertCount,
+          addedAt: h.addedAt,
         });
       }
-      return rows.slice().sort((a, b) => b.alertCount - a.alertCount);
+      // 告警降序;同值时按 addedAt 升序(显式比较,不依赖 sort 稳定性)
+      return rows.slice().sort((a, b) => b.alertCount - a.alertCount || a.addedAt - b.addedAt);
     },
     // 身份最近活跃时间回写(尽力而为,失败不影响主流程)
     touchIdentity: async (identityId) => {

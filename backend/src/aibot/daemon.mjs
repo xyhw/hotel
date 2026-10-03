@@ -35,7 +35,8 @@ async function loadModels() {
   const MonitorList = mongoose.models.MonitorList || (await import('../models/MonitorList.mjs')).default;
   const AibotBot = mongoose.models.AibotBot || (await import('../models/AibotBot.mjs')).default;
   const AibotBinding = mongoose.models.AibotBinding || (await import('../models/AibotBinding.mjs')).default;
-  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding };
+  const AibotIdentity = mongoose.models.AibotIdentity || (await import('../models/AibotIdentity.mjs')).default;
+  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity };
 }
 
 async function buildDbDeps() {
@@ -47,7 +48,7 @@ async function buildDbDeps() {
 // 数据作用域铁律:所有查询必须带 userId —— 群内查询的数据归属 = 绑定归属账号。
 // 生产上同一 hotelId 常被多账号同时监控(各账号独立采集),不带 userId 会随机
 // 拿到别人的采集/告警/建议(数据串号)。
-export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding }) {
+export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity }) {
   return {
     // 按口令找 pending 绑定:口令哈希是查询键
     findPendingByCode: async (code) => {
@@ -199,6 +200,56 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
         });
       }
       return rows;
+    },
+    // ---- 单聊身份（人视角）----
+    // 按机器人 + 企微成员 userid 查身份映射。
+    // 数据隔离:单聊所有查询最终都用 identity.userId 限定。
+    findIdentity: async (botId, wecomUserid) => {
+      // botId 是企微侧 id,需先解析成 AibotBot._id 再比 botRef
+      const bot = botId ? await AibotBot.findOne({ botId }).select('_id').lean() : null;
+      if (!bot) return null;
+      return AibotIdentity.findOne({ botRef: bot._id, wecomUserid }).lean();
+    },
+    // 配对成功:写入 wecomUserid 并置 active(口令单次消费,清空哈希)
+    activateIdentity: async (identityId, wecomUserid) => {
+      await AibotIdentity.updateOne(
+        { _id: identityId },
+        {
+          $set: {
+            wecomUserid,
+            status: 'active',
+            boundAt: new Date(),
+            identityCodeHash: '',
+            identityCodeExpireAt: null,
+          },
+        },
+      );
+      return true;
+    },
+    // 单聊「全部门店概览」:该账号全部监控店 + 最新价 + 今日告警数。
+    // 排序:告警数降序,其次保持添加时间升序(稳定排序)。
+    listAllHotelsOverview: async (userId) => {
+      const hotels = await MonitorList.find({ userId, isActive: true }).sort({ addedAt: 1 }).lean();
+      const dayStart = new Date();
+      dayStart.setHours(0, 0, 0, 0);
+      const rows = [];
+      for (const h of hotels) {
+        const rec = await ScrapeRecord.findOne({ userId, hotelId: h.hotelId, rooms: { $exists: true, $ne: [] } })
+          .sort({ scrapedAt: -1 }).lean();
+        const alertCount = await Alert.countDocuments({ userId, hotelId: h.hotelId, sentAt: { $gte: dayStart } });
+        rows.push({
+          hotelId: h.hotelId,
+          hotelName: h.name || h.hotelId,
+          minPrice: rec?.minPrice ?? null,
+          soldOutRate: rec?.soldOutRate ?? null,
+          alertCount,
+        });
+      }
+      return rows.slice().sort((a, b) => b.alertCount - a.alertCount);
+    },
+    // 身份最近活跃时间回写(尽力而为,失败不影响主流程)
+    touchIdentity: async (identityId) => {
+      await AibotIdentity.updateOne({ _id: identityId }, { $set: { lastMsgAt: new Date() } }).catch(() => {});
     },
     isBindingCodeValid,
   };

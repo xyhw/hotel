@@ -16,6 +16,7 @@ const identitySchema = new mongoose.Schema({
   label: { type: String, default: '' },
   status: { type: String, enum: ['pending', 'active'], default: 'pending', index: true },
   // 配对令牌:pending 态有效;哈希存储,15 分钟过期(复用 bindingCode 模式)
+  // select:false 为秘密字段;配对查询必须显式 .select('+identityCodeHash +identityCodeExpireAt')
   identityCodeHash: { type: String, default: '', select: false },
   identityCodeExpireAt: { type: Date, default: null, select: false },
   boundAt: { type: Date, default: null },

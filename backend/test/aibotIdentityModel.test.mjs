@@ -6,7 +6,9 @@ import AibotIdentity from '../src/models/AibotIdentity.mjs';
 
 describe('AibotIdentity 模型', () => {
   before(async () => {
-    await mongoose.connect(process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27018/hotelradar_test');
+    // 专属测试库:避免与共享库 hotelradar_test(其他文件会 dropDatabase)互相踩踏
+    const uri = process.env.MONGO_TEST_URI_AIBOT || 'mongodb://127.0.0.1:27018/hotelradar_test_aibot_identity';
+    await mongoose.connect(uri);
     await AibotIdentity.syncIndexes();
   });
   after(async () => {
@@ -57,5 +59,21 @@ describe('AibotIdentity 模型', () => {
     const a = await AibotIdentity.create({ userId: new mongoose.Types.ObjectId(), botRef, wecomUserid: '' });
     const b = await AibotIdentity.create({ userId: new mongoose.Types.ObjectId(), botRef, wecomUserid: '' });
     assert.notEqual(String(a._id), String(b._id));
+  });
+
+  it('isActive 按 status 判定', async () => {
+    const pending = await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      botRef: new mongoose.Types.ObjectId(),
+      wecomUserid: 'p1',
+    });
+    const active = await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      botRef: new mongoose.Types.ObjectId(),
+      wecomUserid: 'a1',
+      status: 'active',
+    });
+    assert.equal(pending.isActive(), false);
+    assert.equal(active.isActive(), true);
   });
 });

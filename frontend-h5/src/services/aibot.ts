@@ -104,3 +104,27 @@ export async function testBindingWebhook(id: string): Promise<{ ok: boolean; mes
 export async function deleteBinding(id: string): Promise<void> {
   await http.delete(`/api/aibot/bindings/${id}`)
 }
+
+// ---- 单聊身份配对（人视角）----
+export async function generateIdentityCode(botId: string): Promise<{ code: string; expireAt: string }> {
+  const res = await http.post('/api/aibot/identity/code', { botId })
+  return res.data
+}
+
+export interface AibotIdentityInfo {
+  id: string
+  botRef: string
+  wecomUserid: string
+  label: string
+  status: 'pending' | 'active'
+  boundAt: string | null
+}
+
+export async function getIdentities(): Promise<{ identities: AibotIdentityInfo[] }> {
+  const res = await http.get('/api/aibot/identities')
+  return res.data
+}
+
+export async function deleteIdentity(id: string): Promise<void> {
+  await http.delete(`/api/aibot/identities/${id}`)
+}

@@ -118,10 +118,14 @@ describe('aibot daemon 接线契约', () => {
     const client = pool.get('bot-drop');
     // 池归一化后事件名为不带前缀的 disconnected_event
     client.emitFrame('event.disconnected_event', { body: { msgtype: 'event' } });
+    // 断言必须在同一个轮询条件里:lastError 与池移除是同一次帧处理中的两步,
+    // 只等 lastError 会在两者之间抢跑(全量串行时因事件循环负载偶发失败)。
     await waitFor(async () => {
       const b = await AibotBot.findOne({ botId: 'bot-drop' }).lean();
-      return String(b?.lastError || '').includes('连接断开');
-    }, { what: 'lastError 回写' });
+      return String(b?.lastError || '').includes('连接断开') && pool.has('bot-drop') === false;
+    }, { what: 'lastError 回写 且 池已移除' });
+    const botDoc = await AibotBot.findOne({ botId: 'bot-drop' }).lean();
+    assert.match(String(botDoc?.lastError), /连接断开/, '断线应回写 lastError 便于排障');
     assert.equal(pool.has('bot-drop'), false, '断线后应主动从池移除,让下轮 syncBots 立即重建');
   });
 

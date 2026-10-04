@@ -76,6 +76,46 @@
         </template>
       </div>
     </div>
+
+    <!-- 单聊配对（人视角）：直接与机器人 1 对 1 私聊查询名下全部门店 -->
+    <div v-if="bots.length || hasSharedBot" class="card single-pair-card">
+      <div class="section-group">
+        <div class="section-title">单聊配对 · 个人助手</div>
+        <div class="section-hint">配对后直接在企业微信私聊机器人，可查询你名下所有门店的实时价格、告警与 AI 建议</div>
+
+        <div v-if="identityActive" class="identity-active-box">
+          <div class="identity-status-line">
+            <span class="identity-badge">✓ 已配对</span>
+            <span class="identity-meta">企微账号：{{ identityActive.wecomUserid || '已关联' }}</span>
+          </div>
+          <div class="identity-desc">你已可以直接在企微私聊机器人发送「全部门店」「告警」「建议」等指令。</div>
+          <div class="notify-ops">
+            <van-button size="mini" plain type="danger" @click="handleUnpairIdentity">解除配对</van-button>
+          </div>
+        </div>
+
+        <div v-else class="identity-pair-box">
+          <div class="identity-desc">
+            第一步：在上方确认已添加企业微信机器人<br />
+            第二步：点击下方生成配对口令，并把口令私聊发送给机器人即可完成绑定
+          </div>
+          <div v-if="pairCodeState.code" class="pair-code-display">
+            <div class="pair-code-val">{{ pairCodeState.code }}</div>
+            <div class="pair-code-expire">有效至 {{ pairCodeExpiryText }}，过期需重新生成</div>
+            <div class="pair-code-actions">
+              <van-button size="small" type="primary" @click="copyPairCode">复制口令</van-button>
+              <van-button size="small" plain @click="handleGenPairCode">重新生成</van-button>
+            </div>
+          </div>
+          <div v-else class="notify-ops">
+            <van-button size="small" type="primary" :loading="pairCodeLoading" @click="handleGenPairCode">
+              生成配对口令
+            </van-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="section-group">
         <div class="section-title">消息通知 · 一店一群</div>
@@ -230,8 +270,12 @@ import {
   testBindingWebhook,
   updateBindingWebhook,
   updateBot,
+  generateIdentityCode,
+  getIdentities,
+  deleteIdentity,
   type AibotBotInfo,
   type HotelBindingRow,
+  type AibotIdentityInfo,
 } from '../services/aibot'
 
 // 角色分流:BotID/Secret 是组织级凭证(daemon 建长连接),仅管理员可管理;
@@ -256,6 +300,67 @@ const webhookVisible = ref(false)
 const webhookSaving = ref(false)
 const webhookTesting = ref(false)
 const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', webhookKey: '', bound: false, masked: '' })
+
+// ---- 单聊配对（人视角）----
+const identities = ref<AibotIdentityInfo[]>([])
+const identityActive = computed(() => identities.value.find((i) => i.status === 'active') || null)
+const pairCodeLoading = ref(false)
+const pairCodeState = reactive({ code: '', expireAt: '' })
+const pairCodeExpiryText = computed(() => {
+  if (!pairCodeState.expireAt) return '15 分钟'
+  const d = new Date(pairCodeState.expireAt)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+})
+
+async function handleGenPairCode() {
+  const targetBot = sharedBots.value[0] || bots.value[0]
+  if (!targetBot) {
+    showToast('暂无可用机器人，请先联系管理员配置')
+    return
+  }
+  pairCodeLoading.value = true
+  try {
+    const res = await generateIdentityCode(targetBot.botId)
+    pairCodeState.code = res.code
+    pairCodeState.expireAt = res.expireAt
+    showToast('口令已生成，请在企微私聊发给机器人')
+  } catch (e: any) {
+    showToast(e.message || '生成口令失败')
+  } finally {
+    pairCodeLoading.value = false
+  }
+}
+
+async function copyPairCode() {
+  const success = await copyToClipboard(pairCodeState.code)
+  if (success) {
+    showToast({ message: '口令已复制，直接发给机器人即可', duration: 2000 })
+  } else {
+    showToast({ message: `请手动复制：${pairCodeState.code}`, duration: 3500 })
+  }
+}
+
+async function handleUnpairIdentity() {
+  if (!identityActive.value) return
+  try {
+    await showConfirmDialog({
+      title: '解除单聊配对',
+      message: '解除后私聊机器人将无法查询名下门店，确认解除？',
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteIdentity(identityActive.value.id)
+    showToast('已解除配对')
+    pairCodeState.code = ''
+    pairCodeState.expireAt = ''
+    await load()
+  } catch (e: any) {
+    showToast(e.message || '解除失败')
+  }
+}
 
 // 共享机器人:全站共享(存量) + 本组分配的(多企微隔离)
 const sharedBots = computed(() => bots.value.filter((b) => b.shared || (b as any).groupName))
@@ -324,6 +429,14 @@ async function load() {
     bots.value = botList
     hotelRows.value = hotels
     hasSharedBot.value = shared
+
+    // 单聊身份加载
+    if (bots.value.length || hasSharedBot.value) {
+      const idRes = await getIdentities().catch(() => ({ identities: [] }))
+      identities.value = idRes.identities || []
+    } else {
+      identities.value = []
+    }
   } catch (e: any) {
     showToast(e.message || '加载失败')
     bots.value = []
@@ -810,5 +923,80 @@ onMounted(load)
   width: 240px;
   height: 240px;
   display: block;
+}
+
+/* 单聊配对卡片样式 */
+.single-pair-card {
+  border-left: 3px solid #1989fa;
+}
+
+.identity-active-box {
+  background: #f6ffed;
+  border: 1px solid #b7eb8f;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 8px;
+}
+
+.identity-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.identity-badge {
+  font-weight: 700;
+  font-size: 13px;
+  color: #389e0d;
+}
+
+.identity-meta {
+  font-size: 12px;
+  color: #4e5969;
+}
+
+.identity-desc {
+  font-size: 12px;
+  color: #555;
+  line-height: 1.6;
+  margin-top: 6px;
+}
+
+.identity-pair-box {
+  background: #fafbfc;
+  border: 1px solid #eef0f3;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 8px;
+}
+
+.pair-code-display {
+  margin-top: 10px;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid #d9e8ff;
+  border-radius: 6px;
+  text-align: center;
+}
+
+.pair-code-val {
+  font-family: 'SF Mono', Menlo, monospace;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: #1989fa;
+}
+
+.pair-code-expire {
+  font-size: 11px;
+  color: #8a919f;
+  margin-top: 4px;
+}
+
+.pair-code-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 10px;
 }
 </style>

@@ -311,3 +311,68 @@ describe('单聊序号下钻（简版）', () => {
     }
   });
 });
+
+describe('单聊序号下钻 v2（列表编号 + 序号+功能）', () => {
+  const twoHotels = [
+    { hotelId: 'h1', hotelName: '店A', minPrice: 300, soldOutRate: 10, alertCount: 0 },
+    { hotelId: 'h2', hotelName: '店B', minPrice: 400, soldOutRate: 0, alertCount: 2 },
+  ];
+  // 与菜单一致的 listUserHotels 顺序(addedAt 升序:店A在前)
+  function drillDeps(over = {}) {
+    return depsWithActive({
+      listAllHotelsOverview: async () => twoHotels,
+      listUserHotels: async () => [{ hotelId: 'h1', hotelName: '店A' }, { hotelId: 'h2', hotelName: '店B' }],
+      getOverview: async (_u, hid) => ({ hotelId: hid, minPrice: hid === 'h2' ? 400 : 300, roomCount: 5, alertCount: hid === 'h2' ? 2 : 0 }),
+      getTodayPrice: async (_u, hid) => ({ hotelId: hid, minPrice: hid === 'h2' ? 420 : 320, rooms: [{ name: '大床房', price: hid === 'h2' ? 420 : 320, status: '正常' }] }),
+      getAdvice: async (_u, hid) => ({ hotelId: hid, summary: hid === 'h2' ? '店B-跟随竞对小幅提价' : '店A-保持现价' }),
+      ...over,
+    });
+  }
+
+  it('「全部门店」列表行带 1./2. 序号', async () => {
+    const menu = await handleSingleChat(singleFrame('全部门店', 'wecom-d1'), drillDeps());
+    assert.match(menu.content, /1\.\s*店A/);
+    assert.match(menu.content, /2\.\s*店B/);
+  });
+
+  it('「2 价格」→ 查第 2 家店(店B),而非第一家', async () => {
+    const deps = drillDeps();
+    await handleSingleChat(singleFrame('全部门店', 'wecom-d2'), deps);
+    const out = await handleSingleChat(singleFrame('2 价格', 'wecom-d2'), deps);
+    assert.match(out.content, /店B/);
+    assert.match(out.content, /420/);
+  });
+
+  it('「建议 2」(功能+序号) → 第 2 家店的建议', async () => {
+    const deps = drillDeps();
+    await handleSingleChat(singleFrame('全部门店', 'wecom-d3'), deps);
+    const out = await handleSingleChat(singleFrame('建议 2', 'wecom-d3'), deps);
+    assert.match(out.content, /店B-跟随竞对小幅提价/);
+  });
+
+  it('回「2」选中后,裸「价格」也查店B(当前门店上下文)', async () => {
+    const deps = drillDeps();
+    await handleSingleChat(singleFrame('全部门店', 'wecom-d4'), deps);
+    await handleSingleChat(singleFrame('2', 'wecom-d4'), deps);
+    const out = await handleSingleChat(singleFrame('价格', 'wecom-d4'), deps);
+    assert.match(out.content, /店B/);
+  });
+
+  it('「9 价格」越界 → 明确提示且不设置当前门店', async () => {
+    const deps = drillDeps();
+    await handleSingleChat(singleFrame('全部门店', 'wecom-d5'), deps);
+    const out = await handleSingleChat(singleFrame('9 价格', 'wecom-d5'), deps);
+    assert.match(out.content, /超出范围/);
+    const after = await handleSingleChat(singleFrame('价格', 'wecom-d5'), deps);
+    assert.match(after.content, /店A/, '越界不应设置当前门店');
+  });
+
+  it('「2 zzqq」不可识别功能词 → 落回正常解析且不设置当前门店', async () => {
+    const deps = drillDeps();
+    await handleSingleChat(singleFrame('全部门店', 'wecom-d6'), deps);
+    const out = await handleSingleChat(singleFrame('2 zzqq', 'wecom-d6'), deps);
+    assert.ok(out && typeof out.content === 'string');
+    const after = await handleSingleChat(singleFrame('价格', 'wecom-d6'), deps);
+    assert.match(after.content, /店A/);
+  });
+});

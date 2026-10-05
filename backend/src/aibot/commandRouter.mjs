@@ -713,7 +713,7 @@ function rememberSingleMenu(botId, wecomUserid, rows) {
     const keys = [...singleSession.keys()].slice(0, Math.ceil(SINGLE_SESSION_MAX * 0.1));
     for (const k of keys) singleSession.delete(k);
   }
-  singleSession.set(`${botId}:${wecomUserid}`, { rows, ts: Date.now() });
+  singleSession.set(`${botId}:${wecomUserid}`, { rows, ts: Date.now(), current: null });
 }
 
 function takeSingleMenu(botId, wecomUserid) {
@@ -724,7 +724,54 @@ function takeSingleMenu(botId, wecomUserid) {
     singleSession.delete(key);
     return null;
   }
-  return s.rows;
+  return s;
+}
+
+// 拆「序号+功能」输入:支持「3」「3 价格」「价格3」三种形态,拆出序号与剩余功能词
+function splitDrillNumber(text) {
+  const t = String(text || '').trim();
+  let m = t.match(/^(\d{1,2})\s*(.*)$/);
+  if (m) return { n: Number(m[1]), rest: (m[2] || '').trim() };
+  // 功能词在前、序号在后(仅当结尾是 1~2 位数字,避免误伤「未来7天」这类词)
+  m = t.match(/^(.*\S)\s*(\d{1,2})$/);
+  if (m) return { n: Number(m[2]), rest: (m[1] || '').trim() };
+  return null;
+}
+
+// 单店查询分发:按 intent 调对应 deps 并渲染,返回文案;非单店意图返回 null
+async function runSingleHotelIntent(intent, identity, deps, target) {
+  switch (intent) {
+    case 'price':
+    case 'stock': {
+      const p = await deps.getTodayPrice(identity.userId, target.hotelId);
+      return fmtPriceBlock(p, target);
+    }
+    case 'future': {
+      const f = typeof deps.getFuturePrices === 'function'
+        ? await deps.getFuturePrices(identity.userId, target.hotelId, 7) : null;
+      return fmtFutureBlock(f, target, 7);
+    }
+    case 'competitor': {
+      const c = await deps.getCompetitorCompare(identity.userId, target.hotelId);
+      return fmtCompetitorBlock(c, target);
+    }
+    case 'advice': {
+      const a = typeof deps.getAdvice === 'function'
+        ? await deps.getAdvice(identity.userId, target.hotelId) : null;
+      return fmtAdviceBlock(a, target);
+    }
+    case 'alerts': {
+      const alerts = await deps.getRecentAlerts(identity.userId, target.hotelId, 5);
+      return fmtAlertsBlock(alerts, target);
+    }
+    case 'overview': {
+      const o = typeof deps.getOverview === 'function'
+        ? await deps.getOverview(identity.userId, target.hotelId) : null;
+      return fmtOverviewBlock(o, target);
+    }
+    default:
+      return null;
+  }
 }
 
 // 单聊命令派生帮助文案(人视角)
@@ -735,6 +782,7 @@ function singleHelpText() {
     '📊 **查询**',
     '- 全部门店 —— 一次看所有门店今日情况',
     '- 概览 / 价格 / 未来 / 库存 / 竞对 —— 单店明细',
+    '- 看完列表后，回复序号或「序号+功能」可查指定门店（如「2」「2 价格」）',
     '- 告警 —— 最近预警',
     '- 建议 —— AI 定价建议',
     '- 我的酒店 —— 门店列表',
@@ -801,29 +849,38 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     const rows = (await deps.listAllHotelsOverview(identity.userId)) || [];
     if (!rows.length) return { kind: 'reply', content: '你还没有监控中的门店。' };
     const lines = [`**📊 我的门店概览**（${rows.length} 家）`];
-    for (const r of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
       const price = r.minPrice != null ? `¥${Math.round(r.minPrice)}` : '—';
       const sold = r.soldOutRate != null ? ` ｜ 售罄率 ${Math.round(r.soldOutRate)}%` : '';
       const alert = r.alertCount > 0 ? ` ｜ 🔴 ${r.alertCount} 条告警` : ' ｜ —';
-      lines.push(`- ${r.hotelName || r.hotelId}：最低 ${price}${sold}${alert}`);
+      lines.push(`${i + 1}. ${r.hotelName || r.hotelId}：最低 ${price}${sold}${alert}`);
     }
-    lines.push('', '💡 回复序号可查看单店详情');
+    lines.push('', '💡 回复序号可查单店详情，也可「序号+功能」直查（如「2」「2 价格」「2告警」）');
     rememberSingleMenu(frameInfo?.botId, wecomUserid,
       rows.map((r) => ({ hotelId: r.hotelId, hotelName: r.hotelName || r.hotelId })));
     return { kind: 'reply', content: lines.join('\n') };
   }
 
-  // 简版下钻:纯数字(1~2 位)优先命中上一次「全部门店」列表
-  if (/^\d{1,2}$/.test(text)) {
-    const rows = takeSingleMenu(frameInfo?.botId, wecomUserid);
-    const idx = Number(text) - 1;
-    if (rows && idx >= 0 && idx < rows.length) {
-      const picked = rows[idx];
-      const ov = typeof deps.getOverview === 'function'
-        ? await deps.getOverview(identity.userId, picked.hotelId) : null;
-      return { kind: 'reply', content: fmtOverviewBlock(ov, picked) };
+  // 简版下钻:「3」「3 价格」「价格3」命中上一次「全部门店」列表;
+  // 会话记住「当前选中门店」,后续裸功能词(如「价格」)也查这家
+  const sess = takeSingleMenu(frameInfo?.botId, wecomUserid);
+  const drill = splitDrillNumber(text);
+  if (drill && sess) {
+    const idx = drill.n - 1;
+    if (idx >= sess.rows.length) {
+      return { kind: 'reply', content: `序号超出范围（共 ${sess.rows.length} 家），回复「全部门店」可重新查看。` };
     }
-    // 无上下文/越界:落回正常解析,不报错
+    const picked = sess.rows[idx];
+    const targetCtx = { hotelName: picked.hotelName || picked.hotelId, hotelId: picked.hotelId };
+    const restIntent = drill.rest ? parseIntent(drill.rest).intent : 'overview';
+    const block = await runSingleHotelIntent(restIntent, identity, deps, targetCtx);
+    if (block != null) {
+      sess.current = idx;
+      sess.ts = Date.now(); // 命中续期:会话内继续聊不中断
+      return { kind: 'reply', content: block };
+    }
+    // 功能词不可识别:落回正常解析,且不设置当前门店
   }
 
   const { intent } = parseIntent(text);
@@ -858,48 +915,21 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     return { kind: 'reply', content: '该指令需在门店群里使用（@机器人 发送）。' };
   }
 
-  // 其余单店查询:用该账号名下第一家酒店作为默认查询目标
+  // 其余单店查询:会话已选中门店优先,否则用账号名下第一家
   const hotels = typeof deps.listUserHotels === 'function'
     ? await deps.listUserHotels(identity.userId) : [];
   if (!hotels || !hotels.length) {
     return { kind: 'reply', content: '你还没有监控中的门店，请先在 App 添加酒店。' };
   }
-  const target = hotels[0];
+  let target = hotels[0];
+  const picked = sess?.current != null ? sess.rows[sess.current] : null;
+  if (picked) {
+    target = { hotelName: picked.hotelName || picked.hotelId, hotelId: picked.hotelId };
+  }
   const targetCtx = { hotelName: target.hotelName || target.hotelId, hotelId: target.hotelId };
 
-  switch (intent) {
-    case 'price':
-    case 'stock': {
-      const p = await deps.getTodayPrice(identity.userId, target.hotelId);
-      return { kind: 'reply', content: fmtPriceBlock(p, targetCtx) };
-    }
-    case 'future': {
-      const f = typeof deps.getFuturePrices === 'function'
-        ? await deps.getFuturePrices(identity.userId, target.hotelId, 7) : null;
-      return { kind: 'reply', content: fmtFutureBlock(f, targetCtx, 7) };
-    }
-    case 'competitor': {
-      const c = await deps.getCompetitorCompare(identity.userId, target.hotelId);
-      return { kind: 'reply', content: fmtCompetitorBlock(c, targetCtx) };
-    }
-    case 'advice': {
-      const a = typeof deps.getAdvice === 'function'
-        ? await deps.getAdvice(identity.userId, target.hotelId) : null;
-      return { kind: 'reply', content: fmtAdviceBlock(a, targetCtx) };
-    }
-    case 'alerts': {
-      const alerts = await deps.getRecentAlerts(identity.userId, target.hotelId, 5);
-      return { kind: 'reply', content: fmtAlertsBlock(alerts, targetCtx) };
-    }
-    case 'myhotels': {
-      return { kind: 'reply', content: fmtMyHotels(hotels) };
-    }
-    case 'overview': {
-      const o = typeof deps.getOverview === 'function'
-        ? await deps.getOverview(identity.userId, target.hotelId) : null;
-      return { kind: 'reply', content: fmtOverviewBlock(o, targetCtx) };
-    }
-    default:
-      return { kind: 'reply', content: singleHelpText() };
-  }
+  const block = await runSingleHotelIntent(intent, identity, deps, targetCtx);
+  if (block != null) return { kind: 'reply', content: block };
+  if (intent === 'myhotels') return { kind: 'reply', content: fmtMyHotels(hotels) };
+  return { kind: 'reply', content: singleHelpText() };
 }

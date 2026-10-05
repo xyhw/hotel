@@ -57,6 +57,38 @@ async function visibleBotFilter(userId) {
   };
 }
 
+// 可交互机器人判定（与「可见」区分开）：
+//   R1 自有且 active
+//   R2 所属组织组（UserGroup.userIds 含该用户）引用的 botRef 且 active
+//   R3 shared 且 active —— 仅当 R1/R2 都没有任何可用时兜底
+// 返回按 R1 > R2 > R3 排序的 lean 文档数组；全系统（绑定/配对/指令）共用此判定。
+// 与 visibleBotFilter 的区别：「可见」只为 UI 展示（含全量 shared），
+// 「可交互」决定能否真的用它收发消息，因此必须收紧——shared 不得盖过自有，
+// 否则有自有机器人的用户会被诱导绑定到共享机器人（消息串组织）。
+export async function interactableBotsFor(user) {
+  const userId = user?._id;
+  if (!userId) return [];
+
+  // R1：自有 active
+  const own = await AibotBot.find({ userId, status: 'active' }).sort({ createdAt: 1 }).lean();
+
+  // R2：所属组织组引用的 botRef（排除自己的，避免与 R1 重复）
+  const groups = await UserGroup.find({ userIds: userId }).select('botRef').lean();
+  const groupBotIds = groups.map((g) => g.botRef).filter(Boolean);
+  const groupBots = groupBotIds.length
+    ? await AibotBot.find({ _id: { $in: groupBotIds }, status: 'active', userId: { $ne: userId } })
+        .sort({ createdAt: 1 })
+        .lean()
+    : [];
+
+  // R1 与 R2 是「优先级」关系（R1 排前，自动选机取第一台），不是互斥：
+  // 组机器人本就该给组内成员共用。互斥只体现在 R3 —— shared 仅在二者皆空时兜底。
+  if (own.length || groupBots.length) return [...own, ...groupBots];
+
+  // R3：仅当自身与组织组都没有可用时，shared 才兜底
+  return AibotBot.find({ shared: true, status: 'active' }).sort({ createdAt: 1 }).lean();
+}
+
 // 批量为机器人列表附带 groupName
 async function attachGroupNames(bots) {
   const botIds = bots.map((b) => b._id);
@@ -248,25 +280,15 @@ router.post('/bindings', authenticate, async (req, res, next) => {
       return res.status(409).json({ error: '该酒店已配置通知群,请先解绑后再绑定' });
     }
 
-    // 选定机器人:显式传入(必须可见) > 自己第一台 active > 本组第一台 active > 全站共享第一台 active
-    const filter = await visibleBotFilter(req.user._id);
+    // 选定机器人：统一走可交互判定（R1 自有 > R2 组织组 > R3 shared 兜底）——
+    // 显式指定必须落在可交互集合内，自动选机直接用排序后的第一台。
+    const allowed = await interactableBotsFor(req.user);
     let bot = null;
     if (botId) {
-      bot = await AibotBot.findOne({ _id: botId, ...filter });
-      if (!bot) return res.status(400).json({ error: '指定的机器人不存在或无权使用' });
+      bot = allowed.find((b) => String(b._id) === String(botId));
+      if (!bot) return res.status(400).json({ error: '指定的机器人不存在或无权交互' });
     } else {
-      // 优先级:自己 > 本组 > 全站共享
-      const ownBot = await AibotBot.findOne({ userId: req.user._id, status: 'active' }).sort({ createdAt: 1 });
-      if (ownBot) {
-        bot = ownBot;
-      } else {
-        const myGroups = await UserGroup.find({ userIds: req.user._id }).select('botRef').lean();
-        const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
-        const groupBot = groupBotIds.length
-          ? await AibotBot.findOne({ _id: { $in: groupBotIds }, status: 'active' }).sort({ createdAt: 1 })
-          : null;
-        bot = groupBot || (await AibotBot.findOne({ shared: true, status: 'active' }).sort({ createdAt: 1 }));
-      }
+      bot = allowed[0] || null;
     }
     if (!bot) {
       return res.status(400).json({ error: '暂无可用机器人:请先添加机器人,或联系管理员启用组织共享机器人' });

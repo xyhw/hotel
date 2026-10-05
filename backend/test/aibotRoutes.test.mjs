@@ -16,6 +16,7 @@ import User from '../src/models/User.mjs';
 import AibotBot from '../src/models/AibotBot.mjs';
 import AibotBinding from '../src/models/AibotBinding.mjs';
 import MonitorList from '../src/models/MonitorList.mjs';
+import UserGroup from '../src/models/UserGroup.mjs';
 import { hashBindingCode } from '../src/aibot/bindingCode.mjs';
 import { setWecomBotFetchForTest, resetWecomBotRateStateForTest } from '../src/services/wecomBotService.mjs';
 
@@ -478,5 +479,90 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     assert.equal(blocked.status, 409, '共享机器人有绑定在用不得删');
     await api('DELETE', `/api/aibot/bindings/${bindRes.body.binding.id}`, { token: tokenFor(member) });
     assert.equal((await api('DELETE', `/api/aibot/bots/${created.body.bot.id}`, { token: tokenFor(admin) })).status, 200);
+  });
+
+  describe('POST /bindings 可交互选机（R1 own > R2 组织组 > R3 shared）', () => {
+    it('R1+R2 并存：自有排在组机器人前，但组机器人仍可交互（优先级≠排斥）', async () => {
+      const user = await createTestUser();
+      await addHotel(user, 'H-R1', '选机测试·R1');
+      const ownBot = await AibotBot.create({ botId: 'own-r1', botSecret: SECRET, userId: user._id, status: 'active' });
+      const owner = await createTestUser();
+      const groupBot = await AibotBot.create({ botId: 'grp-r1', botSecret: SECRET, userId: owner._id, status: 'active' });
+      await UserGroup.create({ name: '组织R1', botRef: groupBot._id, userIds: [user._id], createdBy: user._id });
+
+      // 显式指定组机器人：落在可交互集合内 → 允许（组机器人本就是给组内成员共用的）
+      const res = await api('POST', '/api/aibot/bindings', {
+        token: tokenFor(user), body: { hotelId: 'H-R1', botId: String(groupBot._id) },
+      });
+      assert.equal(res.status, 201, 'R2 组机器人对组内成员始终可交互');
+      const b = await AibotBinding.findOne({ userId: user._id, hotelId: 'H-R1' }).lean();
+      assert.equal(String(b.botRef), String(groupBot._id), '显式指定应被采用（不因有自有机器人而拒绝）');
+      assert.notEqual(String(b.botRef), String(ownBot._id));
+    });
+
+    it('R2：无自有、在组织组内 → 组机器人可显式指定', async () => {
+      const user = await createTestUser();
+      await addHotel(user, 'H-R2', '选机测试·R2');
+      const owner = await createTestUser();
+      const groupBot = await AibotBot.create({ botId: 'grp-r2', botSecret: SECRET, userId: owner._id, status: 'active' });
+      await UserGroup.create({ name: '组织R2', botRef: groupBot._id, userIds: [user._id], createdBy: user._id });
+
+      const res = await api('POST', '/api/aibot/bindings', {
+        token: tokenFor(user), body: { hotelId: 'H-R2', botId: String(groupBot._id), chatid: 'chat-r2' },
+      });
+      assert.equal(res.status, 201);
+      const b = await AibotBinding.findOne({ userId: user._id, hotelId: 'H-R2' }).lean();
+      assert.equal(String(b.botRef), String(groupBot._id));
+    });
+
+    it('R3：无自有、不在任何组 → 仅 shared 可用，他人非共享机器人 → 400', async () => {
+      const user = await createTestUser();
+      await addHotel(user, 'H-R3', '选机测试·R3');
+      const owner = await createTestUser();
+      const sharedBot = await AibotBot.create({ botId: 'shr-r3', botSecret: SECRET, userId: owner._id, shared: true, status: 'active' });
+      const otherBot = await AibotBot.create({ botId: 'oth-r3', botSecret: SECRET, userId: owner._id, status: 'active' });
+
+      const bad = await api('POST', '/api/aibot/bindings', {
+        token: tokenFor(user), body: { hotelId: 'H-R3', botId: String(otherBot._id) },
+      });
+      assert.equal(bad.status, 400, '他人非共享机器人不可交互');
+
+      const ok = await api('POST', '/api/aibot/bindings', {
+        token: tokenFor(user), body: { hotelId: 'H-R3', botId: String(sharedBot._id) },
+      });
+      assert.equal(ok.status, 201, 'shared 兜底可用');
+    });
+
+    it('R3 边界：有自有机器人时，shared 不再兜底（指定 shared → 400）', async () => {
+      const user = await createTestUser();
+      await addHotel(user, 'H-R3B', '选机测试·R3边界');
+      const owner = await createTestUser();
+      const sharedBot = await AibotBot.create({ botId: 'shr-r3b', botSecret: SECRET, userId: owner._id, shared: true, status: 'active' });
+      await AibotBot.create({ botId: 'own-r3b', botSecret: SECRET, userId: user._id, status: 'active' });
+
+      const res = await api('POST', '/api/aibot/bindings', {
+        token: tokenFor(user), body: { hotelId: 'H-R3B', botId: String(sharedBot._id) },
+      });
+      assert.equal(res.status, 400, 'R1 存在时 shared 不参与交互集合');
+    });
+
+    it('自动选机：own > group > shared（不传 botId 时选 own）', async () => {
+      const user = await createTestUser();
+      await addHotel(user, 'H-AUTO', '选机测试·自动');
+      const owner = await createTestUser();
+      const sharedBot = await AibotBot.create({ botId: 'shr-auto', botSecret: SECRET, userId: owner._id, shared: true, status: 'active' });
+      const groupBot = await AibotBot.create({ botId: 'grp-auto', botSecret: SECRET, userId: owner._id, status: 'active' });
+      await UserGroup.create({ name: '组织AUTO', botRef: groupBot._id, userIds: [user._id], createdBy: user._id });
+      const ownBot = await AibotBot.create({ botId: 'own-auto', botSecret: SECRET, userId: user._id, status: 'active' });
+
+      const res = await api('POST', '/api/aibot/bindings', {
+        token: tokenFor(user), body: { hotelId: 'H-AUTO', chatid: 'c-auto' },
+      });
+      assert.equal(res.status, 201);
+      const binding = await AibotBinding.findOne({ userId: user._id, hotelId: 'H-AUTO' }).lean();
+      assert.equal(String(binding.botRef), String(ownBot._id), '自动选机应选自有机器人');
+      assert.notEqual(String(binding.botRef), String(sharedBot._id));
+      assert.notEqual(String(binding.botRef), String(groupBot._id));
+    });
   });
 });

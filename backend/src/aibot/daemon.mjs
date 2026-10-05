@@ -116,9 +116,15 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       const rec = await ScrapeRecord.findOne({ userId, hotelId, rooms: { $exists: true, $ne: [] } })
         .sort({ scrapedAt: -1 }).lean();
       if (!rec || !recordHasRooms(rec)) return null;
+      // 昨日参照:今日 0 点前最近一条,供价格点评对比(缺数据则不点评涨跌)
+      const dayStart = new Date();
+      dayStart.setHours(0, 0, 0, 0);
+      const prev = await ScrapeRecord.findOne({ userId, hotelId, scrapedAt: { $lt: dayStart } })
+        .sort({ scrapedAt: -1 }).lean();
       return {
         hotelName: rec.hotelName || hotelId,
         minPrice: rec.minPrice,
+        prevMinPrice: prev?.minPrice ?? null,
         rooms: (rec.rooms || []).map((r) => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status })),
       };
     },
@@ -136,9 +142,13 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       // 严重度排序:库里的字母序不等于业务优先级,必须在内存里按权重挑
       const rank = { high: 3, medium: 2, low: 1 };
       const top = alerts.slice().sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0))[0] || null;
+      // 价格动势参照:今日最新 vs 昨日末采(供概览点评)
+      const prevRec = await ScrapeRecord.findOne({ userId, hotelId, scrapedAt: { $lt: dayStart } })
+        .sort({ scrapedAt: -1 }).lean();
       return {
         hotelName: rec.hotelName || hotelId,
         minPrice: rec.minPrice,
+        prevMinPrice: prevRec?.minPrice ?? null,
         roomCount: rooms.length,
         tightCount: rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length,
         soldOutCount: rooms.filter((r) => r.status === '售罄').length,

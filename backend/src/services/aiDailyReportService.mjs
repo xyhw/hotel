@@ -232,10 +232,13 @@ export async function generateUserDigest(userId, deps = defaultDeps()) {
 
     const dateLabel = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
     const lines = [`**📊 全门店日报（${dateLabel}）**`, ''];
+    // 异常点名:高售罄率 / 无数据的店单独拉出来,用户一眼看哪里要动手
+    const abnormal = [];
     for (const m of monitors) {
       const rec = await deps.findLatestRecord(m.hotelId);
       if (!rec) {
         lines.push(`- ${m.hotelName || m.hotelId}：今日暂无采集数据`);
+        abnormal.push(`${m.hotelName || m.hotelId}（无采集数据）`);
         continue;
       }
       const price = rec.minPrice ?? rec.price ?? null;
@@ -243,8 +246,14 @@ export async function generateUserDigest(userId, deps = defaultDeps()) {
         ? `${Math.round(rec.soldOutRate)}%`
         : '—';
       lines.push(`- ${m.hotelName || m.hotelId}：最低价 ${price == null ? '—' : `¥${price}`}｜售罄 ${rate}`);
+      if (typeof rec.soldOutRate === 'number' && rec.soldOutRate >= 50) {
+        abnormal.push(`${m.hotelName || m.hotelId}（售罄率 ${Math.round(rec.soldOutRate)}%）`);
+      }
     }
-    lines.push('', '💡 私聊回复「全部门店」可查看各店详情。');
+    if (abnormal.length) {
+      lines.push('', `⚠️ 重点留意：${abnormal.join('、')}，建议尽快确认房量与价格`);
+    }
+    lines.push('', '💡 你可以：回复「全部门店」逐店下钻，或回复「建议」看 AI 调价参考');
 
     const r = await deps.sendAibotUserMsg(
       { botId: identity.botId, userid: identity.wecomUserid },

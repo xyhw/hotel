@@ -84,17 +84,38 @@ function defaultPushDeps() {
   };
 }
 
-async function pushSingleNotification(user, rule, value, latest, prev, deps) {
-  if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return null;
-  const identity = await deps.findActiveIdentity(user?._id);
-  if (!identity?.botId || !identity.wecomUserid) return null;
-  const content = wecomBot.buildWecomAlertContent({
+// 单聊腿文案 = 群腿同源数据 + 个人化引导:严重度分级解读 + 可执行的下一步。
+// text 无 markdown 语法(企微单聊长连接同 text 语义),保持纯文本。
+// pushSingleNotification(兑底腿)与 pushSingleSupplement(双推腿)共用。
+const SEVERITY_HINT = {
+  high: '高严重度：建议立即处理',
+  medium: '中严重度：今天内关注一下',
+  low: '低严重度：可按节奏跟进',
+};
+
+function buildSingleAlertContent(rule, value, latest, prev, severity) {
+  const base = wecomBot.buildWecomAlertContent({
     type: resolveAlertType(rule.metric),
-    severity: ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium',
+    severity,
     title: rule?.name || '监控告警',
     detail: buildAlertDetailText(rule, value, latest, prev),
     actionUrl: `/hotel/${latest?.hotelId || ''}`,
   });
+  const hotelName = latest?.hotelName || latest?.hotelId || '该门店';
+  return [
+    base,
+    '',
+    `💡 ${SEVERITY_HINT[severity]}。`,
+    `💡 你可以：直接回复「概览」看「${hotelName}」今日整体情况`,
+  ].join('\n');
+}
+
+async function pushSingleNotification(user, rule, value, latest, prev, deps) {
+  if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return null;
+  const identity = await deps.findActiveIdentity(user?._id);
+  if (!identity?.botId || !identity.wecomUserid) return null;
+  const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
+  const content = buildSingleAlertContent(rule, value, latest, prev, severity);
   const result = await deps.sendAibotUserMsg(
     { botId: identity.botId, userid: identity.wecomUserid },
     { content },
@@ -102,10 +123,13 @@ async function pushSingleNotification(user, rule, value, latest, prev, deps) {
   return result?.ok === true ? { success: true, channel: 'single_fallback' } : null;
 }
 
-async function pushSingleSupplement(user, deps, content) {
+async function pushSingleSupplement(user, rule, value, latest, prev, deps) {
   if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return;
   const identity = await deps.findActiveIdentity(user?._id);
   if (!identity?.botId || !identity.wecomUserid) return;
+  // 双推腿也用单聊专属文案(不是群文案原样转发):单聊场景要引导回复指令
+  const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
+  const content = buildSingleAlertContent(rule, value, latest, prev, severity);
   const result = await deps.sendAibotUserMsg(
     { botId: identity.botId, userid: identity.wecomUserid },
     { content },
@@ -157,7 +181,7 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     }
     if (wecomOk) {
       if ((user?.alertPushMode || 'group') === 'both') {
-        await pushSingleSupplement(user, deps, content);
+        await pushSingleSupplement(user, rule, value, latest, prev, deps);
       }
       return { success: true };
     }
@@ -177,7 +201,7 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
 
   if (aibotOk) {
     if ((user?.alertPushMode || 'group') === 'both') {
-      await pushSingleSupplement(user, deps, content);
+      await pushSingleSupplement(user, rule, value, latest, prev, deps);
     }
     // webhookKey 存在但 webhook 失败、卡片兑底成功 → partial(主通道异常已兑底)
     return { success: true, partial: pushCtx.webhookKey ? true : undefined, error: errors.length ? errors.join('; ') : undefined };

@@ -411,26 +411,38 @@ router.delete('/bindings/:id', authenticate, async (req, res, next) => {
   }
 });
 
-// ---- 单聊身份配对（人视角）----
-// 生成配对口令:用户在 H5 生成,在企微私聊机器人时发送。
+// 当前用户可交互机器人安全视图（不返回原始 botId 或 Secret）
+router.get('/identity/bots', authenticate, async (req, res, next) => {
+  try {
+    const allowed = await interactableBotsFor(req.user);
+    res.json({ bots: allowed.map((bot) => formatBot(bot, req.user)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 生成配对口令：用户在 H5 生成，在企微私聊机器人时发送。
 router.post('/identity/code', authenticate, async (req, res, next) => {
   try {
-    const { botId } = req.body || {};
-    if (!botId) return res.status(400).json({ error: '请选择机器人' });
-    const bot = await AibotBot.findOne({ botId }).select('_id').lean();
-    if (!bot) return res.status(404).json({ error: '机器人不存在' });
+    const allowed = await interactableBotsFor(req.user);
+    if (!allowed.length) return res.status(400).json({ error: '暂无可用的机器人，请先添加或联系管理员' });
+
+    // H5 使用安全视图中的 Mongo _id；兼容旧版 botId 入参，但也必须属于可交互集合。
+    const requestedId = req.body?.id || req.body?.botId;
+    const bot = requestedId
+      ? allowed.find((item) => String(item._id) === String(requestedId)
+          || String(item.botId) === String(requestedId))
+      : allowed[0];
+    if (!bot) return res.status(404).json({ error: '指定的机器人不存在或无权交互' });
 
     const code = generateBindingCode();
     const hash = hashBindingCode(code);
     const expireAt = new Date(Date.now() + BINDING_CODE_TTL_MS);
 
-    // 该账号在该机器人下的身份:pending 存在则复用,active 则拒绝(已配对)
-    const existing = await AibotIdentity.findOne({
-      userId: req.user._id,
-      botRef: bot._id,
-    }).select('+identityCodeHash +identityCodeExpireAt');
-
-    if (existing && existing.status === 'active') {
+    // 同一账号与机器人下身份：pending 更新口令哈希，active 拒绝重复配对。
+    const existing = await AibotIdentity.findOne({ userId: req.user._id, botRef: bot._id })
+      .select('+identityCodeHash +identityCodeExpireAt');
+    if (existing?.status === 'active') {
       return res.status(409).json({ error: '你的企微账号已配对，如需更换请先解绑' });
     }
     if (existing) {

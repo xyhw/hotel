@@ -17,6 +17,7 @@ import AibotBot from '../src/models/AibotBot.mjs';
 import AibotBinding from '../src/models/AibotBinding.mjs';
 import MonitorList from '../src/models/MonitorList.mjs';
 import UserGroup from '../src/models/UserGroup.mjs';
+import AibotIdentity from '../src/models/AibotIdentity.mjs';
 import { hashBindingCode } from '../src/aibot/bindingCode.mjs';
 import { setWecomBotFetchForTest, resetWecomBotRateStateForTest } from '../src/services/wecomBotService.mjs';
 
@@ -563,6 +564,75 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
       assert.equal(String(binding.botRef), String(ownBot._id), '自动选机应选自有机器人');
       assert.notEqual(String(binding.botRef), String(sharedBot._id));
       assert.notEqual(String(binding.botRef), String(groupBot._id));
+    });
+  });
+
+  describe('GET /identity/bots + POST /identity/code 安全视图', () => {
+    it('identity/bots 仅返回可交互机器人的安全视图，不泄漏原始凭证', async () => {
+      const user = await createTestUser();
+      const bot = await AibotBot.create({ botId: 'raw-identity-secret', botSecret: SECRET, userId: user._id, status: 'active' });
+      const res = await api('GET', '/api/aibot/identity/bots', { token: tokenFor(user) });
+      assert.equal(res.status, 200);
+      assert.ok(Array.isArray(res.body.bots));
+      const row = res.body.bots.find((b) => b.id === String(bot._id));
+      assert.ok(row, '应包含自有机器人');
+      assert.equal(row.botId, undefined, '不得返回原始 botId');
+      assert.equal(row.botSecret, undefined, '不得返回 botSecret');
+      assert.ok(row.botIdMasked, '安全视图应提供脱敏 botId');
+    });
+
+    it('identity/code 使用可交互机器人的 Mongo _id 生成口令', async () => {
+      const user = await createTestUser();
+      const bot = await AibotBot.create({ botId: 'raw-identity-code', botSecret: SECRET, userId: user._id, status: 'active' });
+      const res = await api('POST', '/api/aibot/identity/code', {
+        token: tokenFor(user), body: { id: String(bot._id) },
+      });
+      assert.equal(res.status, 200);
+      assert.ok(res.body.code);
+      assert.ok(res.body.expireAt);
+      const identity = await AibotIdentity.findOne({ userId: user._id, botRef: bot._id })
+        .select('+identityCodeHash +identityCodeExpireAt');
+      assert.ok(identity, '应创建 pending identity');
+      assert.equal(identity.status, 'pending');
+      assert.notEqual(identity.identityCodeHash, res.body.code, '数据库只存口令哈希');
+    });
+
+    it('identity/code 不传 id 时自动选第一台可交互机器人', async () => {
+      const user = await createTestUser();
+      const bot = await AibotBot.create({ botId: 'raw-identity-auto', botSecret: SECRET, userId: user._id, status: 'active' });
+      const res = await api('POST', '/api/aibot/identity/code', { token: tokenFor(user), body: {} });
+      assert.equal(res.status, 200);
+      const identity = await AibotIdentity.findOne({ userId: user._id, botRef: bot._id });
+      assert.ok(identity);
+    });
+
+    it('identity/code 拒绝用户不可交互的他人机器人', async () => {
+      const user = await createTestUser();
+      const owner = await createTestUser();
+      const bot = await AibotBot.create({ botId: 'raw-identity-other', botSecret: SECRET, userId: owner._id, status: 'active' });
+      const res = await api('POST', '/api/aibot/identity/code', {
+        token: tokenFor(user), body: { id: String(bot._id) },
+      });
+      assert.equal(res.status, 404);
+      assert.equal(await AibotIdentity.countDocuments({ userId: user._id }), 0);
+    });
+
+    it('identity/code 无可交互机器人返回 400', async () => {
+      const user = await createTestUser();
+      // 前置路由用例已创建 shared 机器人；本用例临时停用测试库中的 shared 候选以构造空集合。
+      await AibotBot.updateMany({ shared: true, status: 'active' }, { $set: { status: 'invalid' } });
+      const res = await api('POST', '/api/aibot/identity/code', { token: tokenFor(user), body: {} });
+      assert.equal(res.status, 400);
+    });
+
+    it('identity/code 保持 active 身份防重配对的 409 语义', async () => {
+      const user = await createTestUser();
+      const bot = await AibotBot.create({ botId: 'raw-identity-active', botSecret: SECRET, userId: user._id, status: 'active' });
+      await AibotIdentity.create({ userId: user._id, botRef: bot._id, wecomUserid: 'wx-user', status: 'active' });
+      const res = await api('POST', '/api/aibot/identity/code', {
+        token: tokenFor(user), body: { id: String(bot._id) },
+      });
+      assert.equal(res.status, 409);
     });
   });
 });

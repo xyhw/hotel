@@ -8,6 +8,7 @@ import mongoose from 'mongoose';
 import { handleAibotCommand, HANDLER_NO_REPLY, helpText } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
 import { shanghaiDayStart } from '../services/scrapeReportService.mjs';
+import { startBridge } from './bridge.mjs';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
 //   主采形态(nearby/futurePrices/raw 存在)与竞对补采形态(仅 rooms 价格)。
@@ -272,6 +273,7 @@ export function createDaemon({ pool, models } = {}) {
   let started = false;
   let unhook = null;
   let syncTimer = null;
+  let bridgeServer = null; // 推送桥 HTTP 服务（daemon 内唯一持有长连接，故由它提供）
 
   // deps 惰性解析:daemon 独立进程启动时 mongoose.models.* 尚未注册,
   // 首次用到时动态 import 模型并构建 deps;解析后缓存复用。
@@ -387,12 +389,23 @@ export function createDaemon({ pool, models } = {}) {
         syncBots().catch(() => {});
       }, BOT_SYNC_INTERVAL_MS);
       console.log('[aibot] 守护进程已启动(机器人同步周期 15s)');
+      // 推送桥：backend 经 127.0.0.1 HTTP 委托本进程长连接推送（群/单聊）。
+      // 启动失败不影响长连接与收消息主功能，仅记错误。
+      try {
+        bridgeServer = await startBridge({ pool });
+      } catch (err) {
+        console.error('[aibot] 推送桥启动失败（长连接与收消息不受影响）:', err.message);
+      }
     },
     async stop() {
       started = false;
       if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
       unhook?.();
       await pool.stop();
+      if (bridgeServer) {
+        await new Promise((r) => bridgeServer.close(r));
+        bridgeServer = null;
+      }
     },
     syncBots, // 创建/删除机器人后可手动触发(跨进程场景主要靠周期同步)
     onFrame, // 测试直接注入帧

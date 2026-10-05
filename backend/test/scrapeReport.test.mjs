@@ -57,13 +57,14 @@ describe('采集播报:通道优先级', () => {
         chatid: 'wr-chat-1',
         webhookKey: 'binding-key',
         hotelName: '某店',
-        bot: { _id: 'botdoc1', name: 'B' },
+        bot: { _id: 'botdoc1', botId: 'raw-bot-1', name: 'B' },
       }),
     };
     const ch = await resolveReportChannel(user, 'h1', deps);
     assert.equal(ch.kind, 'aibot');
     assert.equal(ch.chatid, 'wr-chat-1');
-    assert.equal(ch.botId, 'botdoc1');
+    // G3：连接键必须是原始 botId（企微凭证），不是 Mongo _id
+    assert.equal(ch.botId, 'raw-bot-1');
   });
 
   it('长连接绑定无 chatid 时回落 webhook', async () => {
@@ -100,6 +101,32 @@ describe('采集播报:通道优先级', () => {
     assert.equal(ch.kind, 'user');
     assert.equal(ch.key, 'user-key');
   });
+
+  it('G3 守护：bot 未 populate 时由 botRef 反查原始 botId（不得把 Mongo _id 当连接键）', async () => {
+    const user = { _id: 'u1' };
+    const asked = [];
+    const deps = {
+      // 真实数据形状：binding.botRef 存的是 AibotBot 的 Mongo _id，不是企微原始 botId
+      findActiveBindingByHotel: async () => ({ chatid: 'wr-chat-9', hotelName: '某店', botRef: 'mongo-id-9' }),
+      resolveRawBotId: async (binding) => { asked.push(binding.botRef); return 'raw-bot-9'; },
+    };
+    const ch = await resolveReportChannel(user, 'h1', deps);
+    assert.equal(ch.kind, 'aibot');
+    assert.equal(ch.botId, 'raw-bot-9', '必须是原始 botId');
+    assert.notEqual(ch.botId, 'mongo-id-9', '绝不能把 botRef(_id) 当连接键');
+    assert.deepEqual(asked, ['mongo-id-9'], '应由 botRef 反查');
+  });
+
+  it('G3 守护：botRef 存在但反查不到（机器人已删）→ botId 为 null，不冒充 _id', async () => {
+    const user = { _id: 'u1' };
+    const deps = {
+      findActiveBindingByHotel: async () => ({ chatid: 'wr-chat-8', hotelName: '某店', botRef: 'mongo-id-8' }),
+      resolveRawBotId: async () => null,
+    };
+    const ch = await resolveReportChannel(user, 'h1', deps);
+    assert.equal(ch.kind, 'aibot');
+    assert.equal(ch.botId, null);
+  });
 });
 
 describe('采集播报:长连接发送与错误落库', () => {
@@ -109,7 +136,7 @@ describe('采集播报:长连接发送与错误落库', () => {
     const deps = {
       findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true }),
       findActiveBindingByHotel: async () => ({
-        chatid: 'wr-chat-2', hotelName: '某店', bot: { _id: 'botdoc1', name: 'B' },
+        chatid: 'wr-chat-2', hotelName: '某店', bot: { _id: 'botdoc1', botId: 'raw-bot-1', name: 'B' },
       }),
       findRecord: async () => ({ _id: 'r1', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
       findPrevRecord: async () => null,
@@ -135,7 +162,7 @@ describe('采集播报:长连接发送与错误落库', () => {
     const deps = {
       findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true }),
       findActiveBindingByHotel: async () => ({
-        chatid: 'wr-chat-3', webhookKey: 'wb-key-3', hotelName: '某店', bot: { _id: 'botdoc1', name: 'B' },
+        chatid: 'wr-chat-3', webhookKey: 'wb-key-3', hotelName: '某店', bot: { _id: 'botdoc1', botId: 'raw-bot-1', name: 'B' },
       }),
       findRecord: async () => ({ _id: 'r2', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
       findPrevRecord: async () => null,
@@ -160,7 +187,7 @@ describe('采集播报:长连接发送与错误落库', () => {
     const queried = [];
     const deps = {
       findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true }),
-      findActiveBindingByHotel: async () => ({ chatid: 'wr-chat-4', hotelName: '某店', bot: { _id: 'b1' } }),
+      findActiveBindingByHotel: async () => ({ chatid: 'wr-chat-4', hotelName: '某店', bot: { _id: 'b1', botId: 'raw-b1' } }),
       findRecord: async (id) => { queried.push(id); return { _id: id, hotelName: '某店', scrapedAt: new Date(), minPrice: 1, rooms: [], nearby: [] }; },
       findPrevRecord: async () => null,
       findMonitor: async () => null,

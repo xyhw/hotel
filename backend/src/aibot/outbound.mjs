@@ -1,10 +1,45 @@
 // src/aibot/outbound.mjs
-// aibot 出站:把告警内容通过连接池主动推送到群(aibot_send_msg / sendMessage)。
-// 生产路径由 alertService 的 defaultPushDeps 调用;连接不存在/未激活时返回 ok:false,不抛异常。
+// aibot 出站：backend 进程不持有长连接（企微长连接单例，自建会互踢），
+// 一律经 daemon 推送桥（127.0.0.1 HTTP）委托持有连接的守护进程发送；
+// 桥不可达/发送失败时返回 ok:false，由调用方回落 webhook，不抛异常。
 
-import { getAibotPool } from './connectionPool.mjs';
+const BRIDGE_TIMEOUT_MS = 5000;
 
-// markdown 主动推送 payload(aibot_send_msg:chat_type 2=群聊)
+// 每次调用读 env：测试可动态注入随机端口
+function bridgePort() {
+  return process.env.AIBOT_BRIDGE_PORT || '3011';
+}
+
+// 桥统一发送：botId = 机器人原始凭证（WS 连接键）；target = chatid(群) 或 userid(单聊)
+export async function sendViaBridge(botId, target, content) {
+  if (!botId || !target || !content) {
+    return { ok: false, error: '推送目标不完整（缺 botId/target/content）' };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), BRIDGE_TIMEOUT_MS);
+  try {
+    const res = await fetch(`http://127.0.0.1:${bridgePort()}/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: process.env.AIBOT_BRIDGE_TOKEN || '',
+        botId,
+        target,
+        content,
+      }),
+      signal: ctrl.signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (data && typeof data.ok === 'boolean') return data;
+    return { ok: false, error: `bridge 响应异常(HTTP ${res.status})` };
+  } catch (err) {
+    return { ok: false, error: `bridge 不可达: ${err.message}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// markdown 主动推送 payload（aibot_send_msg: chat_type 2=群聊）——保留导出，兼容既有调用方
 export function buildAlertCardPayload(binding, alert) {
   return {
     chatid: binding.chatid,
@@ -14,47 +49,26 @@ export function buildAlertCardPayload(binding, alert) {
   };
 }
 
-export async function sendAibotAlertCard(binding, alert, { pool = getAibotPool() } = {}) {
+// 告警卡片兜底腿（alertService 调用；第一参兼容 binding 与 pushCtx 两种形态）
+export async function sendAibotAlertCard(binding, alert) {
   if (binding?.status !== 'active' || !binding?.chatid) {
     return { ok: false, error: '绑定未激活(群未绑定或状态非 active)' };
   }
-  const client = pool.get(binding.botId);
-  if (!client) {
-    return { ok: false, error: `机器人 ${binding.botId} 连接未建立` };
-  }
-  // 存活检查:client 在池里但已被踢/断线时,sendMessage 也会失败且不易归因,先给明确错误。
-  if (client.alive === false) {
-    return { ok: false, error: `机器人 ${binding.botId} 连接已失效(等待守护进程自动重建)` };
-  }
-  const payload = buildAlertCardPayload(binding, alert);
-  let res;
-  try {
-    res = await client.sendMessage(payload.chatid, { msgtype: payload.msgtype, markdown: payload.markdown });
-  } catch (err) {
-    return { ok: false, error: `aibot 推送异常: ${err.message}` };
-  }
-  if (res?.errcode === 0) return { ok: true };
-  return { ok: false, error: `aibot 推送失败(errcode=${res?.errcode}): ${res?.errmsg || '未知错误'}` };
+  return sendViaBridge(binding.botId, binding.chatid, alert?.content);
 }
 
-// 通用 markdown 主动推送（采集播报/AI日报用；按 botId+chatid 定位，不依赖告警绑定结构）
-export async function sendAibotMarkdown(target, { content }, { pool = getAibotPool() } = {}) {
+// 通用 markdown 主动推送（采集播报/AI 日报用；按 botId + chatid 定位，不依赖告警绑定结构）
+export async function sendAibotMarkdown(target, { content } = {}) {
   if (!target?.botId || !target?.chatid) {
-    return { ok: false, error: '推送目标不完整(缺 botId 或 chatid)' };
+    return { ok: false, error: '推送目标不完整（缺 botId 或 chatid）' };
   }
-  const client = pool.get(target.botId);
-  if (!client) {
-    return { ok: false, error: `机器人 ${target.botId} 连接未建立` };
+  return sendViaBridge(target.botId, target.chatid, content);
+}
+
+// 单聊主动推送：target = { botId, userid }。sendMessage 单聊填用户 userid。
+export async function sendAibotUserMsg(target, { content } = {}) {
+  if (!target?.botId || !target?.userid) {
+    return { ok: false, error: '单聊推送目标不完整（缺 botId 或 userid）' };
   }
-  if (client.alive === false) {
-    return { ok: false, error: `机器人 ${target.botId} 连接已失效(等待守护进程自动重建)` };
-  }
-  let res;
-  try {
-    res = await client.sendMessage(target.chatid, { msgtype: 'markdown', markdown: { content } });
-  } catch (err) {
-    return { ok: false, error: `aibot 推送异常: ${err.message}` };
-  }
-  if (res?.errcode === 0) return { ok: true };
-  return { ok: false, error: `aibot 推送失败(errcode=${res?.errcode}): ${res?.errmsg || '未知错误'}` };
+  return sendViaBridge(target.botId, target.userid, content);
 }

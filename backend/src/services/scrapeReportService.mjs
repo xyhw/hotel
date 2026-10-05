@@ -48,6 +48,14 @@ function defaultDeps() {
       const { sendAibotMarkdown } = await import('../aibot/outbound.mjs');
       return sendAibotMarkdown({ botId, chatid }, { content: formatForAibot(content) });
     },
+    // G3 修正：botRef 存的是 Mongo _id，而连接键/桥需要原始 botId（企微凭证）——由 botRef 反查
+    resolveRawBotId: async (binding) => {
+      const { default: AibotBot } = await import('../models/AibotBot.mjs');
+      const id = binding?.bot?._id || binding?.botRef;
+      if (!id) return null;
+      const bot = await AibotBot.findById(id).select('botId').lean();
+      return bot?.botId || null;
+    },
     // aibot 失败时回落 webhook：查同绑定的 webhookKey
     findBindingWebhookKey: async (userId, hotelId) => {
       const b = await AibotBinding.findOne({ userId, hotelId, status: 'active' })
@@ -89,9 +97,14 @@ export async function resolveReportChannel(user, hotelId, deps = {}) {
   // 通道1（优先）：群绑定且绑定了长连接机器人（有 chatid 可主动推+可被回复）
   const binding = await d.findActiveBindingByHotel(user._id, hotelId);
   if (binding && binding.chatid) {
+    // 连接键必须是原始 botId（企微凭证）；binding.botRef 存 Mongo _id，不能直接当连接键（G3）
+    // binding.bot 已 populate 时直接取 bot.botId；否则由 botRef 反查（部分注入 deps 时兜底）。
+    const rawBotId = binding.bot?.botId
+      || (typeof d.resolveRawBotId === 'function' ? await d.resolveRawBotId(binding) : null)
+      || null;
     return {
       kind: 'aibot',
-      botId: binding.bot?._id || binding.botRef || null,
+      botId: rawBotId,
       chatid: binding.chatid,
       botName: binding.bot?.name || '',
       hotelName: binding.hotelName || '',

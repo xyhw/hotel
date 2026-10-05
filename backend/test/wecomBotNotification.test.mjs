@@ -71,7 +71,8 @@ describe('pushAlertNotification 通道分流', () => {
     const deps = { findActiveBindingByHotel: async () => null };
     const res = await pushAlertNotification(user, PRICE_RULE, 8.5, LATEST, null, deps);
     assert.equal(res.success, false);
-    assert.equal(res.skipped, 'no_aibot_binding');
+    // T5 起无任何可用通道(无群绑定/无身份/无 webhook)统一 skipped=no_channel
+    assert.equal(res.skipped, 'no_channel');
     assert.equal(wecomCalls.length, 0);
   });
 

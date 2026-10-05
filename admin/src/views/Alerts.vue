@@ -222,7 +222,6 @@
         <el-form-item label="通知方式">
           <el-select v-model="ruleForm.notifyMode" style="width:160px">
             <el-option label="即时" value="immediate" />
-            <el-option label="摘要" value="digest" />
             <el-option label="静默" value="silent" />
           </el-select>
         </el-form-item>

@@ -20,7 +20,10 @@ const alertRuleSchema = new mongoose.Schema({
       'consecutive_soldout_3d',
       'weekend_surge_pct',
       'competitor_price_below_mine',
-      'competitor_soldout_chance'
+      'competitor_soldout_chance',
+      'competitor_price_increase',
+      'competitor_price_decrease',
+      'competitor_stock_release'
     ],
     required: true,
   },
@@ -29,7 +32,7 @@ const alertRuleSchema = new mongoose.Schema({
   thresholdMax: { type: Number, default: null },
   severity: { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
   cooldownMinutes: { type: Number, default: 60 },
-  notifyMode: { type: String, enum: ['immediate', 'digest', 'silent'], default: 'immediate' },
+  notifyMode: { type: String, enum: ['immediate', 'silent'], default: 'immediate' },
   actionSuggestion: { type: String, default: '' },
 }, { timestamps: true });
 

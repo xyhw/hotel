@@ -7,10 +7,11 @@ import dayjs from 'dayjs';
 import * as wecomBot from './wecomBotService.mjs';
 import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
 import MonitorList from '../models/MonitorList.mjs';
-import { buildCompareAlertSignals } from './compareService.mjs';
+import { buildCompareAlertSignals, buildCompetitorAlertSignals } from './compareService.mjs';
 
 const ALERT_TYPE_BY_METRIC = {
   price_change_pct: 'price_change',
+  min_price: 'price_change',
   sold_out_rate: 'sold_out',
   consecutive_soldout_3d: 'sold_out',
   min_stock: 'stock_low',
@@ -18,6 +19,9 @@ const ALERT_TYPE_BY_METRIC = {
   weekend_surge_pct: 'weekend_surge',
   competitor_price_below_mine: 'competitor_price',
   competitor_soldout_chance: 'competitor_opportunity',
+  competitor_price_increase: 'competitor_price',
+  competitor_price_decrease: 'competitor_price',
+  competitor_stock_release: 'competitor_opportunity',
 };
 
 function roundAlertValue(n) {
@@ -106,7 +110,9 @@ function buildSingleAlertContent(rule, value, latest, prev, severity) {
     base,
     '',
     `💡 ${SEVERITY_HINT[severity]}。`,
-    `💡 这么做：直接回复「概览」看「${hotelName}」今天整体情况，或回「建议」拿调价参考`,
+    rule?.actionSuggestion
+      ? `💡 这么做：${rule.actionSuggestion}`
+      : `💡 这么做：直接回复「概览」看「${hotelName}」今天整体情况，或回「建议」拿调价参考`,
   ].join('\n');
 }
 
@@ -140,7 +146,7 @@ async function pushSingleSupplement(user, rule, value, latest, prev, deps) {
 // 智能机器人分支(企微群通知):群 webhook 主腿、机器人卡片兜底。
 async function pushViaAibot(user, rule, value, latest, prev, deps) {
   const binding = await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
-  if (!binding) {
+  if (binding === null || binding === undefined) {
     const single = await pushSingleNotification(user, rule, value, latest, prev, deps);
     if (single) return single;
     if (user?.wecomBotKey) return pushViaWecomBot(user, rule, value, latest, prev);
@@ -193,7 +199,7 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     const r = await deps.sendAibotAlertCard(pushCtx, { content, type, severity, ruleName: rule?.name, latest });
     aibotOk = r?.ok === true;
     if (!aibotOk) errors.push(`aibot: ${r?.error || '发送失败'}`);
-  } else if (!bot) {
+  } else if (bot === null || bot === undefined) {
     errors.push('aibot: 机器人不可用(未配置或已删除)');
   } else {
     errors.push('aibot: 群未激活(pending)');
@@ -237,11 +243,28 @@ async function pushViaWecomBot(user, rule, value, latest, prev) {
 }
 
 // 告警详情文案:由规则与新旧值拼出人类可读的一行描述
+function formatAlertOperator(rule) {
+  const threshold = formatAlertMetricValue(rule.metric, rule.threshold);
+  const thresholdMax = formatAlertMetricValue(rule.metric, rule.thresholdMax);
+  switch (rule.operator) {
+    case 'gt': return `高于 ${threshold}`;
+    case 'gte': return `达到或超过 ${threshold}`;
+    case 'lt': return `低于 ${threshold}`;
+    case 'lte': return `不高于 ${threshold}`;
+    case 'eq': return `等于 ${threshold}`;
+    case 'between': return `介于 ${threshold} 至 ${thresholdMax}`;
+    default: return '符合设定条件';
+  }
+}
+
 function buildAlertDetailText(rule, value, latest, prev) {
+  if (latest?.alertDetailText) {
+    return [latest.alertDetailText, rule?.actionSuggestion ? `💡 这么做：${rule.actionSuggestion}` : ''].filter(Boolean).join('\n');
+  }
   const hotelName = latest?.hotelName || '';
   const formatted = formatAlertMetricValue(rule.metric, value);
   const metricLabel = ALERT_METRIC_LABELS[rule.metric] || rule.metric || '指标';
-  const parts = [hotelName, `${metricLabel} ${rule.operator} ${rule.threshold}`.trim(), `当前值 ${formatted}`];
+  const parts = [hotelName, `${metricLabel} ${formatAlertOperator(rule)}`, `当前值 ${formatted}`];
   const minPrice = Number(latest?.minPrice || 0);
   if (minPrice > 0) parts.push(`最低价 ¥${minPrice}`);
   const prevPrice = Number(prev?.minPrice || 0);
@@ -308,7 +331,7 @@ export function buildMetricValue(metric, ctx) {
       return Number(latest?.soldOutRate || 0);
     case 'min_stock': {
       const rooms = latest?.rooms || [];
-      const stocks = rooms.map(r => Number(r.stock || 0));
+      const stocks = rooms.map((r) => Number(r.stock || 0)).filter((stock) => stock > 0);
       if (!stocks.length) return null;
       return Math.min(...stocks);
     }
@@ -365,6 +388,110 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
   const nearby = Array.isArray(myLatest.nearby) ? myLatest.nearby : [];
   if (!nearby.length) return;
 
+  const previousNearbyRecord = await ScrapeRecord.findOne({
+    userId, hotelId: String(hotelId), date: { $lt: myLatest.date },
+    nearby: { $exists: true, $ne: [] },
+  }).sort({ date: -1, scrapedAt: -1 }).lean();
+  const historyStart = dayjs(myLatest.date).subtract(14, 'day').format('YYYY-MM-DD');
+  const historyRecords = await ScrapeRecord.find({
+    userId, hotelId: String(hotelId), date: { $gte: historyStart, $lt: myLatest.date },
+    nearby: { $exists: true, $ne: [] },
+  }).select({ date: 1, nearby: 1 }).sort({ date: 1, scrapedAt: 1 }).lean();
+  const historyByName = new Map();
+  for (const record of historyRecords) {
+    for (const item of Array.isArray(record.nearby) ? record.nearby : []) {
+      if (!item?.name || !(Number(item.minPrice) > 0)) continue;
+      const rows = historyByName.get(item.name) || [];
+      rows.push({ date: record.date, price: Number(item.minPrice) });
+      historyByName.set(item.name, rows);
+    }
+  }
+  const previousNearby = Array.isArray(previousNearbyRecord?.nearby) ? previousNearbyRecord.nearby : [];
+  const currentStockRecords = [];
+  const previousStockRecords = [];
+  for (const n of nearby) {
+    const compId = String(n.hotelId || n.providerHotelId || '');
+    if (!compId) continue;
+    const [current, previous] = await Promise.all([
+      ScrapeRecord.findOne({ userId, hotelId: compId }).sort({ scrapedAt: -1 }).lean(),
+      ScrapeRecord.findOne({ userId, hotelId: compId, date: { $lt: myLatest.date } }).sort({ date: -1, scrapedAt: -1 }).lean(),
+    ]);
+    if (current) currentStockRecords.push({ name: n.name || current.hotelName, hotelId: compId, soldOutRate: current.soldOutRate });
+    if (previous) previousStockRecords.push({ name: n.name || previous.hotelName, hotelId: compId, soldOutRate: previous.soldOutRate });
+  }
+  const marketSignals = buildCompetitorAlertSignals(nearby, previousNearby, currentStockRecords, previousStockRecords);
+  const marketRules = await AlertRule.find({
+    userId, enabled: true,
+    metric: { $in: ['competitor_price_increase', 'competitor_price_decrease', 'competitor_soldout_chance', 'competitor_stock_release'] },
+    $or: [{ scope: 'global' }, { scope: 'hotel', hotelId }],
+  }).lean();
+  for (const rule of marketRules) {
+    for (const signal of marketSignals) {
+      let value = 0;
+      if (rule.metric === 'competitor_price_increase') value = Math.max(0, Number(signal.priceDiff || 0));
+      else if (rule.metric === 'competitor_price_decrease') value = Math.max(0, -Number(signal.priceDiff || 0));
+      else if (rule.metric === 'competitor_soldout_chance') value = Number(signal.soldOutRate ?? 0);
+      else if (rule.metric === 'competitor_stock_release' && signal.stockReleased) value = 1;
+      if (!value || !evaluateRule(rule, value)) continue;
+      const since = new Date(Date.now() - Math.max(1, Number(rule.cooldownMinutes || 60)) * 60000);
+      const exists = await Alert.findOne({
+        userId, hotelId, ruleId: rule._id, 'basis.competitorName': signal.name,
+        $or: [{ sentAt: { $gte: since } }, { lastSeenAt: { $gte: since } }],
+      });
+      if (exists) continue;
+      const direction = signal.priceDiff > 0 ? '涨价' : '降价';
+      let detail;
+      if (rule.metric === 'competitor_stock_release') {
+        detail = `竞对「${signal.name}」售罄率从 ${signal.previousSoldOutRate}% 降至 ${signal.soldOutRate}%，可能新增可售房量。`;
+      } else if (rule.metric === 'competitor_soldout_chance') {
+        detail = `竞对「${signal.name}」售罄率已达 ${signal.soldOutRate}%，接近满房。`;
+      } else {
+        detail = `竞对「${signal.name}」${direction} ¥${Math.abs(signal.priceDiff)}，今日 ¥${signal.currentPrice}，昨日 ¥${signal.previousPrice}。`;
+        const history = historyByName.get(signal.name) || [];
+        const sevenDayStart = dayjs(myLatest.date).subtract(7, 'day').format('YYYY-MM-DD');
+        const lastSevenDays = history.filter((row) => row.date >= sevenDayStart);
+        if (lastSevenDays.length) {
+          const prices = lastSevenDays.map((row) => row.price);
+          const min = Math.min(...prices);
+          const max = Math.max(...prices);
+          const outOfRange = signal.currentPrice < min || signal.currentPrice > max;
+          const rangeLabel = signal.currentPrice < min ? '低于' : '高于';
+          detail += `\n${outOfRange ? `⚠️ ${rangeLabel}` : '处于'}近7天价格区间 ¥${min}~¥${max}${outOfRange ? '，属于大动作' : '，属于常规波动'}。`;
+        }
+        const weekAgo = dayjs(myLatest.date).subtract(7, 'day').format('YYYY-MM-DD');
+        const sameDay = history.slice().reverse().find((row) => row.date === weekAgo);
+        if (sameDay) detail += `上周同日 ¥${sameDay.price}。`;
+      }
+      const { alert: created, isNew } = await recordOrAggregateAlert({
+        userId, hotelId, hotelName: latest?.hotelName || myLatest.hotelName || '',
+        type: resolveAlertType(rule.metric), ruleId: rule._id, scrapeRecordId: myLatest._id || null,
+        ruleName: rule.name, title: `${latest?.hotelName || myLatest.hotelName || ''} · ${rule.name}`,
+        detail, severity: rule.severity || 'medium',
+        basis: {
+          metric: rule.metric, value, operator: rule.operator, threshold: rule.threshold,
+          competitorHotelId: signal.hotelId, competitorName: signal.name,
+          previousPrice: signal.previousPrice, currentPrice: signal.currentPrice,
+          priceDiff: signal.priceDiff, previousSoldOutRate: signal.previousSoldOutRate,
+          soldOutRate: signal.soldOutRate, eventDate: myLatest.date || null,
+          eventSlot: myLatest.scrapedAt || null, eventScope: 'today',
+        },
+        actionSuggestion: rule.actionSuggestion || '',
+        actionUrl: signal.hotelId ? `/circle/competitor/${signal.hotelId}` : '/circle',
+        sentAt: new Date(),
+      });
+      const pushLatest = { ...latest, alertDetailText: detail };
+      if (isNew && rule.notifyMode !== 'silent') {
+        Promise.resolve().then(() => pushAlertNotification(user, rule, value, pushLatest, myLatest))
+          .then(async (res) => {
+            if (res?.success === true) await Alert.findByIdAndUpdate(created._id, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '' });
+            else if (res?.skipped) await Alert.findByIdAndUpdate(created._id, { pushStatus: 'skipped', pushSkipped: res.skipped, pushError: '' });
+          }).catch(async (err) => {
+            await Alert.findByIdAndUpdate(created._id, { pushStatus: 'failed', pushError: String(err?.message || err).slice(0, 500) }).catch(() => {});
+          });
+      }
+    }
+  }
+
   // 竞对房型数据：各竞对最新独立 ScrapeRecord
   const compRecords = [];
   for (const n of nearby) {
@@ -393,17 +520,15 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
   const rules = await AlertRule.find({
     userId,
     enabled: true,
-    metric: { $in: ['competitor_price_below_mine', 'competitor_soldout_chance'] },
+    metric: { $in: ['competitor_price_below_mine'] },
     $or: [{ scope: 'global' }, { scope: 'hotel', hotelId }],
   }).lean();
 
   for (const rule of rules) {
     for (const sig of signals) {
-      // 价格低于我：对方对标房型比我便宜 pct = -gapPct
-      // 机会提醒：竞对售罄率达阈值且我价更低
-      const value = rule.metric === 'competitor_price_below_mine'
-        ? (sig.gapPct < 0 ? -sig.gapPct : 0)
-        : (sig.soldOutRate != null && sig.myPrice > 0 && sig.compPrice > sig.myPrice ? sig.soldOutRate : 0);
+      // 价格低于我：竞对同类房型价格差额达到绝对金额阈值。
+      let value = 0;
+      if (rule.metric === 'competitor_price_below_mine' && sig.gapPct < 0) value = Math.max(0, Math.round((sig.myPrice - sig.compPrice) * 10) / 10);
       if (!value || !evaluateRule(rule, Number(value))) continue;
 
       const cooldown = Math.max(1, Number(rule.cooldownMinutes || 60));
@@ -411,18 +536,16 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
       const exists = await Alert.findOne({
         userId, hotelId, ruleId: rule._id,
         'basis.competitorHotelId': sig.competitorHotelId,
-        sentAt: { $gte: since },
+        $or: [
+          { sentAt: { $gte: since } },
+          { lastSeenAt: { $gte: since } },
+        ],
       });
       if (exists) continue;
 
       const hotelName = latest?.hotelName || myLatest.hotelName || '';
       const gapYuan = Math.round((sig.myPrice - sig.compPrice) * 10) / 10;
-      const gapPctTxt = sig.myPrice > 0
-        ? Math.round((gapYuan / sig.myPrice) * 1000) / 10
-        : 0;
-      const detail = rule.metric === 'competitor_price_below_mine'
-        ? `竞对「${sig.competitorName}」${sig.roomName} ¥${sig.compPrice}，低于你 ¥${sig.myPrice} 约 ${gapPctTxt}%`
-        : `竞对「${sig.competitorName}」售罄率 ${sig.soldOutRate}%，你最低价低于它 ¥${gapYuan} —— 满房机会`;
+      const detail = `竞对「${sig.competitorName}」${sig.roomName} ¥${sig.compPrice}，比你低 ¥${gapYuan}。`;
 
       const { alert: created, isNew } = await recordOrAggregateAlert({
         userId,
@@ -460,8 +583,9 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
       // 仅新告警触发推送通道（避免同一天重复推送打扰用户）
       if (isNew && rule.notifyMode !== 'silent') {
         const alertId = created._id;
+        const pushLatest = { ...latest, alertDetailText: detail };
         Promise.resolve()
-          .then(() => pushAlertNotification(user, rule, Number(value), latest, myLatest))
+          .then(() => pushAlertNotification(user, rule, Number(value), pushLatest, myLatest))
           .then(async (res) => {
             if (res?.success === true) {
               await Alert.findByIdAndUpdate(alertId, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '' });
@@ -489,7 +613,7 @@ export async function checkAlerts(userId, hotelId, latest) {
   const prev = await ScrapeRecord.findOne(
     { userId, hotelId, date: yesterday },
     { minPrice: 1, soldOutRate: 1 }
-  );
+  ).sort({ scrapedAt: -1 });
 
   const since3 = dayjs().subtract(3, 'day').format('YYYY-MM-DD');
   const recent3 = await ScrapeRecord.find(
@@ -519,7 +643,10 @@ export async function checkAlerts(userId, hotelId, latest) {
       userId,
       hotelId,
       ruleId: rule._id,
-      sentAt: { $gte: since },
+      $or: [
+        { sentAt: { $gte: since } },
+        { lastSeenAt: { $gte: since } },
+      ],
     });
     if (exists) continue;
 
@@ -535,11 +662,8 @@ export async function checkAlerts(userId, hotelId, latest) {
 
     const metricLabel = metricLabelMap[rule.metric] || rule.metric;
     const displayVal = formatAlertMetricValue(rule.metric, value);
-    const thresholdText = formatAlertMetricValue(rule.metric, rule.threshold);
-    const thresholdMaxText = formatAlertMetricValue(rule.metric, rule.thresholdMax);
-
     const title = `${latest.hotelName} · ${rule.name}`;
-    const detail = `${metricLabel} 当前值 ${displayVal}，命中规则 ${rule.operator} ${thresholdText}${rule.operator === 'between' ? ` ~ ${thresholdMaxText}` : ''}`;
+    const detail = `${metricLabel} 当前值 ${displayVal}，${formatAlertOperator(rule)}`;
 
     const { alert: created, isNew } = await recordOrAggregateAlert({
       userId,

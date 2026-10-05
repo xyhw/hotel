@@ -206,7 +206,29 @@ export function buildStockCompare(myLatest, compRecords = [], options = {}) {
   return { rows };
 }
 
+export function buildCompetitorAlertSignals(currentNearby = [], previousNearby = [], currentRecords = [], previousRecords = []) {
+  const previousPrices = new Map(previousNearby.filter((n) => n?.name && Number(n.minPrice) > 0).map((n) => [n.name, Number(n.minPrice)]));
+  const previousStock = new Map(previousRecords.filter((r) => r?.name && r.soldOutRate != null && Number.isFinite(Number(r.soldOutRate))).map((r) => [r.name, Number(r.soldOutRate)]));
+  const currentStock = new Map(currentRecords.filter((r) => r?.name && r.soldOutRate != null && Number.isFinite(Number(r.soldOutRate))).map((r) => [r.name, Number(r.soldOutRate)]));
+  return currentNearby.filter((n) => n?.name && Number(n.minPrice) > 0).map((n) => {
+    const oldPrice = previousPrices.get(n.name);
+    const oldSoldOutRate = previousStock.get(n.name);
+    const soldOutRate = currentStock.get(n.name);
+    return {
+      name: n.name,
+      hotelId: String(n.hotelId || n.providerHotelId || ''),
+      currentPrice: Number(n.minPrice),
+      previousPrice: oldPrice ?? null,
+      priceDiff: oldPrice == null ? null : Number(n.minPrice) - oldPrice,
+      soldOutRate: soldOutRate ?? null,
+      previousSoldOutRate: oldSoldOutRate ?? null,
+      stockReleased: oldSoldOutRate != null && soldOutRate != null && oldSoldOutRate >= 70 && soldOutRate <= 40,
+    };
+  });
+}
+
 // 对比预警信号：逐竞对取对标房型，算价差与我方机会（无 IO，供单测）
+
 // myLatest: 主店最新记录（minPrice + rooms）；compRecords: 竞对独立 ScrapeRecord 列表
 export function buildCompareAlertSignals(myLatest, compRecords, _options = {}) {
   const myRooms = Array.isArray(myLatest?.rooms) ? myLatest.rooms.filter(r => Number(r.minPrice) > 0) : []

@@ -33,7 +33,7 @@ function pickRulePayload(body = {}) {
     thresholdMax: body.thresholdMax === null || body.thresholdMax === undefined ? null : Number(body.thresholdMax),
     severity: ['low', 'medium', 'high'].includes(body.severity) ? body.severity : 'medium',
     cooldownMinutes: Math.max(1, Number(body.cooldownMinutes || 60)),
-    notifyMode: ['immediate', 'digest', 'silent'].includes(body.notifyMode) ? body.notifyMode : 'immediate',
+    notifyMode: body.notifyMode === 'silent' ? 'silent' : 'immediate',
     actionSuggestion: body.actionSuggestion || '',
   };
 }

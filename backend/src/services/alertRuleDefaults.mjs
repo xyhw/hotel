@@ -9,91 +9,97 @@ const DEFAULT_RULE_SPEC = {
   hotelId: '',
   metric: 'price_change_pct',
   operator: 'gte',
-  threshold: 5,
+  threshold: 10,
   thresholdMax: null,
   severity: 'medium',
   cooldownMinutes: 180,
   notifyMode: 'immediate',
-  actionSuggestion: '建议核对竞品与本店价格策略，必要时进行小幅调价。',
+  actionSuggestion: '本店价格较昨日波动明显，建议核对渠道价与定价策略。',
 };
 
 const SYSTEM_RULE_SPECS = [
   {
     isSystem: true,
-    name: '库存紧张（内置）',
-    metric: 'low_stock_count',
-    operator: 'gte',
-    threshold: 1,
-    thresholdMax: null,
-    severity: 'high',
-    cooldownMinutes: 120,
-    notifyMode: 'immediate',
-    actionSuggestion: '建议检查房态与放房策略，必要时调整渠道库存。',
-    enabled: true,
-    scope: 'global',
-    hotelId: '',
-  },
-  {
-    isSystem: true,
-    name: '连续3天售罄率≥90%（内置）',
-    metric: 'consecutive_soldout_3d',
-    operator: 'gte',
-    threshold: 1,
-    thresholdMax: null,
-    severity: 'high',
-    cooldownMinutes: 360,
-    notifyMode: 'immediate',
-    actionSuggestion: '建议提前提价并拉长预售窗口，优化收益。',
-    enabled: true,
-    scope: 'global',
-    hotelId: '',
-  },
-  {
-    isSystem: true,
-    name: '周末涨价≥10%（内置）',
-    metric: 'weekend_surge_pct',
+    name: '对手涨价了（内置）',
+    metric: 'competitor_price_increase',
     operator: 'gte',
     threshold: 10,
     thresholdMax: null,
     severity: 'medium',
     cooldownMinutes: 360,
     notifyMode: 'immediate',
-    actionSuggestion: '建议检查周末定价梯度与库存控制，避免错失收益。',
+    actionSuggestion: '商圈需求可能升温，建议检查本店价格与预订节奏，必要时跟涨或承接溢出客流。',
     enabled: true,
     scope: 'global',
     hotelId: '',
   },
   {
     isSystem: true,
-    name: '竞对价格低于我 5%（内置）',
-    metric: 'competitor_price_below_mine',
+    name: '对手降价了（内置）',
+    metric: 'competitor_price_decrease',
     operator: 'gte',
-    threshold: 5,
+    threshold: 10,
     thresholdMax: null,
     severity: 'medium',
     cooldownMinutes: 360,
     notifyMode: 'immediate',
-    actionSuggestion: '竞对对标房型已明显低于你，建议复核价格梯度或突出差异化卖点。',
+    actionSuggestion: '先观察预订量与对手价格变化，避免因短期促销盲目跟价。',
     enabled: true,
     scope: 'global',
     hotelId: '',
   },
   {
     isSystem: true,
-    name: '竞对高售罄机会（内置）',
+    name: '对手快满房（内置）',
     metric: 'competitor_soldout_chance',
     operator: 'gte',
     threshold: 80,
     thresholdMax: null,
+    severity: 'high',
+    cooldownMinutes: 360,
+    notifyMode: 'immediate',
+    actionSuggestion: '对手接近满房，建议立即复核本店可售房量与价格，承接可能外溢的订单。',
+    enabled: true,
+    scope: 'global',
+    hotelId: '',
+  },
+  {
+    isSystem: true,
+    name: '对手便宜过你（内置）',
+    metric: 'competitor_price_below_mine',
+    operator: 'gte',
+    threshold: 30,
+    thresholdMax: null,
     severity: 'medium',
     cooldownMinutes: 360,
     notifyMode: 'immediate',
-    actionSuggestion: '竞对即将满房且你的价格更低，这是接客窗口，可适当收窄折扣。',
+    actionSuggestion: '对手价格明显更低，建议核对房型与权益差异，不要仅凭价格盲目跟进。',
+    enabled: true,
+    scope: 'global',
+    hotelId: '',
+  },
+  {
+    isSystem: true,
+    name: '对手放房了（内置）',
+    metric: 'competitor_stock_release',
+    operator: 'eq',
+    threshold: 1,
+    thresholdMax: null,
+    severity: 'high',
+    cooldownMinutes: 360,
+    notifyMode: 'immediate',
+    actionSuggestion: '对手售罄率明显回落，可能新增可售房量，建议检查本店转化与价格竞争力。',
     enabled: true,
     scope: 'global',
     hotelId: '',
   },
 ];
+
+const RETIRED_SYSTEM_METRICS = [
+  'sold_out_rate', 'min_stock', 'low_stock_count',
+  'consecutive_soldout_3d', 'weekend_surge_pct',
+];
+
 
 function matchDefaultRule(rule) {
   return (
@@ -105,10 +111,14 @@ function matchDefaultRule(rule) {
 }
 
 export async function ensureSystemRules(userId) {
+  await AlertRule.updateMany(
+    { userId, isSystem: true, metric: { $in: RETIRED_SYSTEM_METRICS } },
+    { $set: { enabled: false } }
+  );
   for (const spec of SYSTEM_RULE_SPECS) {
     await AlertRule.findOneAndUpdate(
       { userId, isSystem: true, metric: spec.metric, scope: spec.scope },
-      { $setOnInsert: { userId, ...spec } },
+      { $set: { ...spec, userId } },
       { upsert: true, new: true }
     );
   }

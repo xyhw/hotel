@@ -53,9 +53,9 @@ describe('v2 M3 alert and compare signal contracts', () => {
     assert.equal(a.roomName, '高级大床房', '房型精确匹配');
     assert.equal(a.myPrice, 309);
     assert.equal(a.compPrice, 289);
-    // gapPct = (289-309)/309 ≈ -6.47
-    assert.ok(a.gapPct < 0, '对方更便宜应为负');
-    assert.ok(a.gapPct <= -5, '价差应达默认阈值 5%');
+    // 价差百分比仍用于展示；告警触发另按绝对金额计算。
+    assert.equal(a.gapPct, -6.5, '价差百分比仅作为展示数据');
+    assert.equal(Math.round((a.myPrice - a.compPrice) * 10) / 10, 20, '触发口径为金额差 ¥20');
     assert.equal(a.soldOutRate, 20);
 
     const b = signals.find((s) => s.competitorHotelId === 'compB');
@@ -69,6 +69,52 @@ describe('v2 M3 alert and compare signal contracts', () => {
     const mod = await import('../src/services/compareService.mjs');
     assert.deepEqual(mod.buildCompareAlertSignals({ minPrice: 300, rooms: [] }, []), []);
     assert.deepEqual(mod.buildCompareAlertSignals({ minPrice: 300 }, [{ hotelId: 'x', rooms: [] }]), []);
+  });
+
+  test('buildCompetitorAlertSignals detects amount changes and inventory release', async () => {
+    const mod = await import('../src/services/compareService.mjs');
+    const signals = mod.buildCompetitorAlertSignals(
+      [{ name: '竞对A', minPrice: 290 }, { name: '竞对B', minPrice: 330 }],
+      [{ name: '竞对A', minPrice: 300 }, { name: '竞对B', minPrice: 300 }],
+      [{ name: '竞对A', soldOutRate: 20 }, { name: '竞对B', soldOutRate: 40 }],
+      [{ name: '竞对A', soldOutRate: 85 }, { name: '竞对B', soldOutRate: 75 }],
+    );
+    assert.deepEqual(signals.map(({ name, priceDiff, stockReleased }) => ({ name, priceDiff, stockReleased })), [
+      { name: '竞对A', priceDiff: -10, stockReleased: true },
+      { name: '竞对B', priceDiff: 30, stockReleased: true },
+    ]);
+  });
+
+  test('missing competitor stock rates do not create a false release signal', async () => {
+    const mod = await import('../src/services/compareService.mjs');
+    const signals = mod.buildCompetitorAlertSignals(
+      [{ name: '竞对A', minPrice: 290 }],
+      [{ name: '竞对A', minPrice: 300 }],
+      [{ name: '竞对A', soldOutRate: null }],
+      [{ name: '竞对A', soldOutRate: 80 }],
+    );
+    assert.equal(signals[0].stockReleased, false);
+    assert.equal(signals[0].soldOutRate, null);
+  });
+
+  test('digest notification mode is absent from editor, API, and schema', () => {
+    const model = read('../src/models/AlertRule.mjs');
+    const route = read('../src/routes/alerts.mjs');
+    const editor = read('../../admin/src/views/Alerts.vue');
+    assert.ok(!model.includes("enum: ['immediate', 'digest', 'silent']"));
+    assert.ok(!route.includes("['immediate', 'digest', 'silent']"));
+    assert.ok(!editor.includes('value="digest"'));
+  });
+
+  test('competitor defaults replace hotel inventory rules with actionable market signals', () => {
+    const src = read('../src/services/alertRuleDefaults.mjs');
+    assert.ok(src.includes('competitor_price_increase'));
+    assert.ok(src.includes('competitor_price_decrease'));
+    assert.ok(src.includes('competitor_stock_release'));
+    assert.ok(!src.includes("metric: 'low_stock_count'"));
+    assert.ok(src.includes("threshold: 10"), '竞对涨跌阈值应从 ¥10 起步');
+    assert.ok(src.includes("threshold: 30"), '竞对便宜阈值应为 ¥30');
+    assert.ok(!src.includes("notifyMode: 'digest'"));
   });
 
   test('extractSignalsFromCompare detects collective drop and opportunities', async () => {
@@ -111,6 +157,10 @@ describe('v2 M3 alert and compare signal contracts', () => {
     const m = /export async function checkCompareAlerts\([\s\S]*?\n\}/.exec(alertSrc);
     assert.ok(m, 'checkCompareAlerts 实体存在');
     assert.ok(!/\buser\.plan === 'free'/.test(m[0]), '对比预警不得按 free 整段排除');
+    assert.ok(alertSrc.includes('historyByName'), '涨跌告警需查询竞对历史价格');
+    assert.ok(alertSrc.includes('近7天价格区间'), '涨跌告警详情需包含近7天区间判断');
+    assert.ok(alertSrc.includes('上周同日'), '涨跌告警详情需包含上周同日价格');
+    assert.ok(alertSrc.includes('这么做：'), '告警详情需追加行动建议');
   });
 
   test('DecisionHub exposes compare trigger options', () => {

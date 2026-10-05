@@ -15,7 +15,7 @@ describe('alert service helpers', () => {
     assert.equal(resolveAlertType('low_stock_count'), 'stock_low');
     assert.equal(resolveAlertType('min_stock'), 'stock_low');
     assert.equal(resolveAlertType('weekend_surge_pct'), 'weekend_surge');
-    assert.equal(resolveAlertType('min_price'), 'custom');
+    assert.equal(resolveAlertType('min_price'), 'price_change');
   });
 
   it('formats percentage metrics without scaling them twice', () => {
@@ -24,6 +24,27 @@ describe('alert service helpers', () => {
     assert.equal(formatAlertMetricValue('weekend_surge_pct', -7.5), '-7.5%');
     assert.equal(formatAlertMetricValue('low_stock_count', 2), '2');
     assert.equal(formatAlertMetricValue('min_price', 388), '388');
+  });
+
+  it('ignores sold-out room types when calculating minimum stock', () => {
+    const latest = { rooms: [{ stock: 0 }, { stock: 3 }, { stock: 5 }] };
+    assert.equal(buildMetricValue('min_stock', { latest }), 3);
+    assert.equal(buildMetricValue('min_stock', { latest: { rooms: [{ stock: 0 }] } }), null);
+  });
+
+  it('formats rule operators as readable Chinese in single-chat details', async () => {
+    const { pushAlertNotification } = await import('../src/services/alertService.mjs');
+    let content = '';
+    await pushAlertNotification({ _id: 'operator-test' }, {
+      metric: 'price_change_pct', name: '价格告警', severity: 'medium', operator: 'gte', threshold: 5,
+    }, 6, { hotelId: 'H1', hotelName: '测试酒店', minPrice: 300 }, { minPrice: 280 }, {
+      findActiveBindingByHotel: async () => null,
+      findActiveIdentity: async () => ({ botId: 'raw-bot', wecomUserid: 'wx-user' }),
+      sendAibotUserMsg: async (_target, payload) => { content = payload.content; return { ok: true }; },
+      sendWecomBotText: async () => ({ success: false }),
+    });
+    assert.match(content, /达到或超过/);
+    assert.doesNotMatch(content, /gte/);
   });
 
   describe('consecutive_soldout_3d metric', () => {

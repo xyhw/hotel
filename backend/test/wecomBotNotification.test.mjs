@@ -108,7 +108,7 @@ describe('pushAlertNotification 通道分流', () => {
     assert.equal(res.errorType, 'invalid_key');
   });
 
-  it('无 metric 映射的自定义规则:企微通道仍发送 custom 系统告警文案', async () => {
+  it('min_price 映射为价格告警文案', async () => {
     const user = {
       pushChannel: 'wecom_bot',
       wecomBotKey: '693a91f6-1111-2222-3333-444455556666',
@@ -116,7 +116,8 @@ describe('pushAlertNotification 通道分流', () => {
     const rule = { metric: 'min_price', operator: 'lte', threshold: 300, severity: 'medium', name: '低价提醒' };
     const res = await pushAlertNotification(user, rule, 280, LATEST, null);
     assert.equal(res.success, true);
-    assert.match(wecomCalls[0].body.text.content, /系统告警/);
+    assert.match(wecomCalls[0].body.text.content, /价格告警/);
+    assert.doesNotMatch(wecomCalls[0].body.text.content, /系统告警/);
   });
 });
 

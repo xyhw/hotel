@@ -171,6 +171,15 @@ export const INTENTS = [
     implemented: true,
   },
   {
+    key: 'alert_setting',
+    group: 'setting',
+    label: '告警设置',
+    usage: '告警设置',
+    aliases: ['告警设置', '通知设置', '双通知', '仅群通知', '仅群推送', '双推'],
+    desc: '查看或切换告警通知模式（单聊专属）',
+    implemented: true,
+  },
+  {
     key: 'help',
     group: 'setting',
     label: '帮助',
@@ -220,6 +229,7 @@ export function buildAliasMap() {
 }
 
 const HELP_TITLE = '🤖 HotelRadar 机器人';
+
 // 现在帮助菜单是 Markdown 版式,标题行自带加粗,HELP_TITLE 仅作内部标识
 const HELP_FOOTER = '💡 完整说明见 App「我的 → 智能机器人与群通知」';
 

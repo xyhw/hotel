@@ -176,6 +176,29 @@ describe('单聊指令集（已配对）', () => {
     }
   });
 
+  it('告警设置查询与双通知/仅群切换持久化', async () => {
+    let mode = 'group';
+    const deps = depsWithActive({
+      getAlertPushMode: async () => mode,
+      setAlertPushMode: async (_userId, next) => { mode = next; },
+    });
+    const shown = await handleSingleChat(singleFrame('告警设置'), deps);
+    assert.match(shown.content, /仅群通知/);
+    const both = await handleSingleChat(singleFrame('双通知'), deps);
+    assert.match(both.content, /已开启/);
+    assert.equal(mode, 'both');
+    const group = await handleSingleChat(singleFrame('仅群通知'), deps);
+    assert.match(group.content, /仅群通知/);
+    assert.equal(mode, 'group');
+  });
+
+  it('群聊发送告警设置提示在私聊处理', async () => {
+    const out = await handleAibotCommand({
+      botId: 'bot-1', frame: { body: { chattype: 'group', chatid: 'g1', text: { content: '@HotelRadar 告警设置' } } },
+    }, { findActiveByChatid: async () => null });
+    assert.match(out.content, /私聊机器人/);
+  });
+
   it('全部门店概览:走 listAllHotelsOverview 并逐店一行', async () => {
     const deps = depsWithActive({
       listAllHotelsOverview: async () => ([

@@ -482,6 +482,17 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     assert.equal((await api('DELETE', `/api/aibot/bots/${created.body.bot.id}`, { token: tokenFor(admin) })).status, 200);
   });
 
+  it('告警通知模式 GET/PATCH 持久化并校验输入', async () => {
+    const user = await createTestUser();
+    const get = await api('GET', '/api/aibot/alert-mode', { token: tokenFor(user) });
+    assert.equal(get.status, 200);
+    assert.equal(get.body.mode, 'group');
+    const patch = await api('PATCH', '/api/aibot/alert-mode', { token: tokenFor(user), body: { mode: 'both' } });
+    assert.equal(patch.status, 200);
+    assert.equal((await api('GET', '/api/aibot/alert-mode', { token: tokenFor(user) })).body.mode, 'both');
+    assert.equal((await api('PATCH', '/api/aibot/alert-mode', { token: tokenFor(user), body: { mode: 'single' } })).status, 400);
+  });
+
   describe('POST /bindings 可交互选机（R1 own > R2 组织组 > R3 shared）', () => {
     it('R1+R2 并存：自有排在组机器人前，但组机器人仍可交互（优先级≠排斥）', async () => {
       const user = await createTestUser();

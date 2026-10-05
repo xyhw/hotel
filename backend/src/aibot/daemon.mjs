@@ -38,7 +38,8 @@ async function loadModels() {
   const AibotBot = mongoose.models.AibotBot || (await import('../models/AibotBot.mjs')).default;
   const AibotBinding = mongoose.models.AibotBinding || (await import('../models/AibotBinding.mjs')).default;
   const AibotIdentity = mongoose.models.AibotIdentity || (await import('../models/AibotIdentity.mjs')).default;
-  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity };
+  const User = mongoose.models.User || (await import('../models/User.mjs')).default;
+  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User };
 }
 
 async function buildDbDeps() {
@@ -50,7 +51,7 @@ async function buildDbDeps() {
 // 数据作用域铁律:所有查询必须带 userId —— 群内查询的数据归属 = 绑定归属账号。
 // 生产上同一 hotelId 常被多账号同时监控(各账号独立采集),不带 userId 会随机
 // 拿到别人的采集/告警/建议(数据串号)。
-export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity }) {
+export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User }) {
   return {
     // 按口令找 pending 绑定:口令哈希是查询键
     findPendingByCode: async (code) => {
@@ -204,6 +205,13 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       return rows;
     },
     // ---- 单聊身份（人视角）----
+    getAlertPushMode: async (userId) => {
+      const user = await User.findById(userId).select('alertPushMode').lean();
+      return user?.alertPushMode || 'group';
+    },
+    setAlertPushMode: async (userId, mode) => {
+      await User.updateOne({ _id: userId }, { $set: { alertPushMode: mode } });
+    },
     // 按机器人 + 企微成员 userid 查身份映射。
     // 数据隔离:单聊所有查询最终都用 identity.userId 限定。
     findIdentity: async (botId, wecomUserid) => {

@@ -27,6 +27,7 @@ export const HANDLED_INTENT_KEYS = new Set([
   'notify_every',
   'notify_daily',
   'notify_off',
+  'alert_setting',
   'bind',
   'unbind',
   'help',
@@ -476,6 +477,10 @@ export async function handleAibotCommand(frameInfo, deps) {
     // 帮助与绑定指令:任何群可用
     if (cmd === 'help') return { kind: 'reply', content: helpText() };
 
+      if (cmd === 'alert_setting') {
+      return { kind: 'reply', content: '请在企微私聊机器人发送「告警设置」查看或修改通知模式，群聊内不修改账号级设置。' };
+    }
+
     // 未识别的表达:先给「没听懂 + 常见用法」引导。
     // (批次 5 会在这里接 LLM 意图兜底,失败仍回落本文案)
     if (cmd === 'unknown') {
@@ -697,6 +702,7 @@ function singleHelpText() {
     '- 告警 —— 最近预警',
     '- 建议 —— AI 定价建议',
     '- 我的酒店 —— 门店列表',
+    '- 告警设置：查看/切换告警通知模式（双通知 / 仅群通知）',
     '',
     '💡 门店群内可用「绑定 / 切换」等群指令',
   ].join('\n');
@@ -769,6 +775,28 @@ async function handleSingleCommand(frameInfo, deps, identity) {
   }
 
   const { intent } = parseIntent(text);
+
+  if (intent === 'alert_setting') {
+    const normalized = text.replace(/\s+/g, '');
+    if (normalized.includes('双通知') || normalized.includes('双推')) {
+      await deps.setAlertPushMode?.(identity.userId, 'both');
+      return { kind: 'reply', content: '✅ 已开启「群 + 私聊双通知」：告警在群提醒的同时，会私聊你一份。' };
+    }
+    if (normalized.includes('仅群')) {
+      await deps.setAlertPushMode?.(identity.userId, 'group');
+      return { kind: 'reply', content: '✅ 已切换为「仅群通知」：没有群绑定时，告警仍会自动私聊发送。' };
+    }
+    const mode = await deps.getAlertPushMode?.(identity.userId);
+    return { kind: 'reply', content: [
+      '**🔔 告警通知设置**',
+      `当前模式：${mode === 'both' ? '群 + 私聊双通知' : '仅群通知（默认）'}`,
+      '',
+      '- 回复「双通知」：群提醒 + 私聊各一份',
+      '- 回复「仅群通知」：只推群',
+      '',
+      '💡 没有群绑定时，告警会自动私聊发送，不受此设置影响。',
+    ].join('\n') };
+  }
 
   if (intent === 'help' || intent === 'unknown') {
     return { kind: 'reply', content: singleHelpText() };

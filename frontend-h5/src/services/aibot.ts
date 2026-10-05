@@ -105,6 +105,15 @@ export async function deleteBinding(id: string): Promise<void> {
   await http.delete(`/api/aibot/bindings/${id}`)
 }
 
+export async function getAlertPushMode(): Promise<'group' | 'both'> {
+  const res = await http.get('/api/aibot/alert-mode')
+  return res.data.mode
+}
+
+export async function setAlertPushMode(mode: 'group' | 'both'): Promise<void> {
+  await http.patch('/api/aibot/alert-mode', { mode })
+}
+
 // ---- 单聊身份配对（人视角）----
 export async function listIdentityBots(): Promise<AibotBotInfo[]> {
   const res = await http.get('/api/aibot/identity/bots')

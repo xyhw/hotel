@@ -73,6 +73,19 @@ describe('alert service helpers', () => {
       assert.equal(sent[0].target.botId, 'raw-bot');
     });
 
+    it('pushChannel=aibot 无绑定仍单聊兜底', async () => {
+      const { pushAlertNotification } = await import('../src/services/alertService.mjs');
+      const sent = [];
+      const result = await pushAlertNotification({ _id: 'u-no-channel', pushChannel: 'aibot' }, rule, 300, latest, prev, {
+        findActiveBindingByHotel: async () => null,
+        findActiveIdentity: async () => ({ botId: 'raw-bot', wecomUserid: 'wx-user' }),
+        sendAibotUserMsg: async (target, payload) => { sent.push({ target, payload }); return { ok: true }; },
+        sendWecomBotText: async () => ({ success: false }),
+      });
+      assert.equal(result.channel, 'single_fallback');
+      assert.equal(sent.length, 1);
+    });
+
     it('无绑定、无身份、无 webhook 时返回 no_channel', async () => {
       const { pushAlertNotification } = await import('../src/services/alertService.mjs');
       const result = await pushAlertNotification({ _id: 'u2' }, rule, 300, latest, prev, {

@@ -411,6 +411,22 @@ router.delete('/bindings/:id', authenticate, async (req, res, next) => {
   }
 });
 
+// 告警通知模式：供 H5 与单聊指令共享的用户级设置。
+router.get('/alert-mode', authenticate, async (req, res) => {
+  res.json({ mode: req.user.alertPushMode || 'group' });
+});
+
+router.patch('/alert-mode', authenticate, async (req, res, next) => {
+  try {
+    const { mode } = req.body || {};
+    if (!['group', 'both'].includes(mode)) return res.status(400).json({ error: 'mode 仅支持 group / both' });
+    await User.updateOne({ _id: req.user._id }, { $set: { alertPushMode: mode } });
+    res.json({ ok: true, mode });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 当前用户可交互机器人安全视图（不返回原始 botId 或 Secret）
 router.get('/identity/bots', authenticate, async (req, res, next) => {
   try {

@@ -129,6 +129,17 @@
 
     <div class="card">
       <div class="section-group">
+        <div class="section-title">告警通知方式</div>
+        <div class="section-hint">没有群绑定时，告警会自动私聊发送</div>
+        <van-radio-group v-model="alertPushMode" direction="horizontal" @change="saveAlertPushMode">
+          <van-radio name="group">仅群通知</van-radio>
+          <van-radio name="both">群 + 私聊</van-radio>
+        </van-radio-group>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-group">
         <div class="section-title">消息通知 · 一店一群</div>
         <div class="section-hint">每家酒店绑定自己的群，价格告警自动推送到该店群</div>
 
@@ -285,6 +296,8 @@ import {
   listIdentityBots,
   getIdentities,
   deleteIdentity,
+  getAlertPushMode,
+  setAlertPushMode,
   type AibotBotInfo,
   type HotelBindingRow,
   type AibotIdentityInfo,
@@ -314,6 +327,18 @@ const webhookTesting = ref(false)
 const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', webhookKey: '', bound: false, masked: '' })
 
 // ---- 单聊配对（人视角）----
+const alertPushMode = ref<'group' | 'both'>('group')
+
+async function saveAlertPushMode(mode: 'group' | 'both') {
+  try {
+    await setAlertPushMode(mode)
+    showToast(mode === 'both' ? '已开启群 + 私聊双通知' : '已切换为仅群通知')
+  } catch (e: any) {
+    alertPushMode.value = mode === 'both' ? 'group' : 'both'
+    showToast(e.message || '保存告警通知方式失败')
+  }
+}
+
 const identities = ref<AibotIdentityInfo[]>([])
 const identityActive = computed(() => identities.value.find((i) => i.status === 'active') || null)
 const pairCodeLoading = ref(false)
@@ -451,6 +476,7 @@ function fromNow(iso: string) {
 async function load() {
   loading.value = true
   try {
+    alertPushMode.value = await getAlertPushMode().catch(() => 'group')
     const profileRes = await getProfile().catch(() => null)
     isAdmin.value = ['admin', 'super_admin'].includes(String(profileRes?.role || ''))
     const { hotels, bots: botList, hasSharedBot: shared } = await listHotelBindings()

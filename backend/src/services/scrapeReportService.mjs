@@ -249,6 +249,15 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
 
     const mode = user.scrapeNotifyMode || 'every';
 
+    // 区级汇总日报（单聊）：每次主采后 fire-and-forget；服务内部自门控
+    // （14:00 + 当日一次 + 非 alerts_only + 有 active 身份）。
+    // 位置必须在任何 return { skipped } 之前，否则无群门店收不到日报。
+    if (mode !== 'alerts_only') {
+      import('./aiDailyReportService.mjs')
+        .then((m) => m.generateUserDigest(userId))
+        .catch(() => {});
+    }
+
     const channel = await resolveReportChannel(user, hotelId, deps);
     const identity = (typeof deps.findActiveIdentity === 'function' ? await deps.findActiveIdentity(userId) : null) || null;
     // 单聊腿推送条件：仅 every（每采推）；daily 由区级日报 digest 承担；alerts_only 不推。

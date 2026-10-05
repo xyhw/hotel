@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import OperationLog from '../models/OperationLog.mjs';
 import User from '../models/User.mjs';
 import MonitorList from '../models/MonitorList.mjs';
+import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import { resolveReportChannel, shanghaiHour, shanghaiDayStart } from './scrapeReportService.mjs';
 import { sendWecomBotMarkdown, sendWecomBotText } from './wecomBotService.mjs';
 import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
@@ -47,6 +48,23 @@ function defaultDeps() {
       return b?.webhookKey || null;
     },
     now: () => new Date(),
+    // 区级汇总 digest：名下全部门店 + 每店最新采集记录 + 单聊身份
+    listMonitors: async (userId) => MonitorList.find({ userId }).lean(),
+    findLatestRecord: async (hotelId) => ScrapeRecord.findOne({ hotelId }).sort({ scrapedAt: -1 }).lean(),
+    findActiveIdentity: async (userId) => {
+      const { default: AibotIdentity } = await import('../models/AibotIdentity.mjs');
+      const { default: AibotBot } = await import('../models/AibotBot.mjs');
+      const identity = await AibotIdentity.findOne({ userId, status: 'active' })
+        .sort({ updatedAt: -1 }).lean();
+      if (!identity || !identity.botRef || !identity.wecomUserid) return null;
+      const bot = await AibotBot.findById(identity.botRef).select('botId').lean();
+      if (!bot) return null;
+      return { ...identity, botId: bot.botId };
+    },
+    sendAibotUserMsg: async (target, payload) => {
+      const { sendAibotUserMsg } = await import('../aibot/outbound.mjs');
+      return sendAibotUserMsg(target, payload);
+    },
   };
 }
 
@@ -190,4 +208,62 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
   }
 }
 
-export default { generateDailyReport, buildDailyReportContent };
+// 区级汇总日报（单聊）：名下全店一行一店，纯数据渲染不调 LLM。
+// 门控：北京时间 14:00 后 + 当日一次（userId 维度，__digest__ 哨兵隔离）+ 非 alerts_only + 有 active 配对身份。
+export async function generateUserDigest(userId, deps = defaultDeps()) {
+  try {
+    const user = await deps.findUser(userId);
+    if (!user || user.isActive === false) return { skipped: 'no_user' };
+    if ((user.scrapeNotifyMode || 'every') === 'alerts_only') return { skipped: 'alerts_only' };
+
+    const identity = await deps.findActiveIdentity(userId);
+    if (!identity) return { skipped: 'no_identity' };
+
+    const now = deps.now ? deps.now() : new Date();
+    const hour = shanghaiHour(now);
+    if (hour < 14) return { skipped: 'before_1400' };
+
+    const dayStart = shanghaiDayStart(now);
+    const pushed = await deps.countTodayPush(String(userId), '__digest__', dayStart);
+    if (pushed > 0) return { skipped: 'already_pushed' };
+
+    const monitors = await deps.listMonitors(userId);
+    if (!monitors.length) return { skipped: 'no_hotels' };
+
+    const dateLabel = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
+    const lines = [`**📊 全门店日报（${dateLabel}）**`, ''];
+    for (const m of monitors) {
+      const rec = await deps.findLatestRecord(m.hotelId);
+      if (!rec) {
+        lines.push(`- ${m.hotelName || m.hotelId}：今日暂无采集数据`);
+        continue;
+      }
+      const price = rec.minPrice ?? rec.price ?? null;
+      const rate = typeof rec.soldOutRate === 'number'
+        ? `${Math.round(rec.soldOutRate)}%`
+        : '—';
+      lines.push(`- ${m.hotelName || m.hotelId}：最低价 ${price == null ? '—' : `¥${price}`}｜售罄 ${rate}`);
+    }
+    lines.push('', '💡 私聊回复「全部门店」可查看各店详情。');
+
+    const r = await deps.sendAibotUserMsg(
+      { botId: identity.botId, userid: identity.wecomUserid },
+      { content: lines.join('\n') },
+    );
+    if (r?.ok !== true) return { error: r?.error || 'digest 推送失败' };
+
+    await deps.logOp({
+      userId,
+      action: 'ai_daily_report.digest',
+      target: `${userId}:__digest__`,
+      result: 'success',
+      detail: { hotels: monitors.length },
+    });
+    return { success: true, hotels: monitors.length };
+  } catch (e) {
+    console.error('[userDigest]', e.message);
+    return { error: e.message };
+  }
+}
+
+export default { generateDailyReport, generateUserDigest, buildDailyReportContent };

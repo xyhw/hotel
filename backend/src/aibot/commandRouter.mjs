@@ -474,6 +474,16 @@ export async function handleAibotCommand(frameInfo, deps) {
     const { intent: cmd, code, slots } = parseIntent(text);
     const chatid = body.chatid;
 
+    // 群消息记录(二期任务闭环管道):记录发言者 userid + 解析出的 intent,失败不影响回复
+    const groupFromUserid = body.from?.userid || '';
+    if (cmd && cmd !== 'unknown' && groupFromUserid && typeof deps.logGroupMsg === 'function') {
+      try {
+        await deps.logGroupMsg(chatid, groupFromUserid, cmd);
+      } catch (e) {
+        console.warn('[aibot] 群消息记录失败:', e.message);
+      }
+    }
+
     // 帮助与绑定指令:任何群可用
     if (cmd === 'help') return { kind: 'reply', content: helpText() };
 

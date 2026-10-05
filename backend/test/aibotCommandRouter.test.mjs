@@ -256,3 +256,42 @@ describe('handleAibotCommand 群消息路由', () => {
     assert.match(out.content, /配对/);
   });
 });
+
+describe('群消息记录(二期任务闭环管道)', () => {
+  it('群消息记录 chatid + from.userid + intent(概览)', async () => {
+    const logged = [];
+    const deps = makeDeps({ logGroupMsg: async (...a) => { logged.push(a); } });
+    await handleAibotCommand(FRAME('@HotelRadar 概览'), deps);
+    assert.equal(logged.length, 1, '非 unknown 指令应记录一次');
+    assert.equal(logged[0][0], 'CHAT-1', '第一个参数是 chatid');
+    assert.equal(logged[0][1], 'user-1', '第二个参数是发言者 from.userid');
+    assert.equal(logged[0][2], 'overview', '第三个参数是解析出的 intent');
+  });
+
+  it('帮助指令也记录(help 属非 unknown)', async () => {
+    const logged = [];
+    const deps = makeDeps({ logGroupMsg: async (...a) => { logged.push(a); } });
+    await handleAibotCommand(FRAME('@HotelRadar 帮助'), deps);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0][2], 'help');
+  });
+
+  it('unknown intent → 不记录', async () => {
+    const logged = [];
+    const deps = makeDeps({ logGroupMsg: async (...a) => { logged.push(a); } });
+    await handleAibotCommand(FRAME('@HotelRadar 今天天气怎么样'), deps);
+    assert.equal(logged.length, 0, 'unknown 不应记录');
+  });
+
+  it('logGroupMsg 抛错不影响回复', async () => {
+    const deps = makeDeps({ logGroupMsg: async () => { throw new Error('db down'); } });
+    const out = await handleAibotCommand(FRAME('@HotelRadar 帮助'), deps);
+    assert.equal(out.kind, 'reply');
+    assert.match(out.content, /指令|价格/);
+  });
+
+  it('deps 未提供 logGroupMsg 时不报错(兼容旧桩)', async () => {
+    const out = await handleAibotCommand(FRAME('@HotelRadar 帮助'), makeDeps());
+    assert.equal(out.kind, 'reply');
+  });
+});

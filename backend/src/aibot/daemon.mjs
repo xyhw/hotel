@@ -212,6 +212,17 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
     setAlertPushMode: async (userId, mode) => {
       await User.updateOne({ _id: userId }, { $set: { alertPushMode: mode } });
     },
+    // 群消息记录(二期任务闭环管道):userId 可空,仅落 chatid + 发言者 + intent
+    logGroupMsg: async (chatid, fromUserid, intent) => {
+      const { default: OperationLog } = await import('../models/OperationLog.mjs');
+      await OperationLog.create({
+        userId: null,
+        action: 'aibot.group_msg',
+        target: chatid || '',
+        result: 'success',
+        detail: { fromUserid, intent },
+      });
+    },
     // 按机器人 + 企微成员 userid 查身份映射。
     // 数据隔离:单聊所有查询最终都用 identity.userId 限定。
     findIdentity: async (botId, wecomUserid) => {

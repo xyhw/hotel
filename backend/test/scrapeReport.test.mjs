@@ -23,26 +23,91 @@ describe('采集播报:频率档位', () => {
     assert.equal(path.defaultValue, 'every');
   });
 
-  it('alerts_only 档不播报', async () => {
+  it('alerts_only 档：群腿不再被开关拦下（行为变化点）', async () => {
+    const sent = [];
     const deps = {
       findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'alerts_only', isActive: true }),
+      findActiveBindingByHotel: async () => ({ chatid: 'wr-g1', hotelName: '某店', bot: { _id: 'b1', botId: 'raw-b1' } }),
+      findRecord: async () => ({ _id: 'r1', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
+      findPrevRecord: async () => null,
+      findMonitor: async () => null,
+      findActiveIdentity: async () => null,
+      sendViaAibot: async (botId, chatid, content) => { sent.push({ botId, chatid, content }); return { ok: true }; },
+      logOp: async () => {},
+      now: () => new Date(),
     };
-    const r = await fireScrapeReport('u1', 'h1', deps);
-    assert.equal(r.skipped, 'alerts_only');
+    const r = await fireScrapeReport('u1', 'h1', deps, 'r1');
+    assert.equal(r.skipped, undefined, '不应被开关拦下');
+    assert.equal(sent.length, 1, 'alerts_only 下群腿仍应推送');
   });
 
-  it('daily 档不在每次采集时播报', async () => {
+  it('daily 档：群腿推、单聊腿不推', async () => {
+    const aibot = [];
+    const userMsg = [];
     const deps = {
       findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'daily', isActive: true }),
+      findActiveBindingByHotel: async () => ({ chatid: 'wr-g2', hotelName: '某店', bot: { _id: 'b1', botId: 'raw-b1' } }),
+      findRecord: async () => ({ _id: 'r2', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
+      findPrevRecord: async () => null,
+      findMonitor: async () => null,
+      findActiveIdentity: async () => ({ botId: 'raw-b1', wecomUserid: 'wecom-1' }),
+      sendViaAibot: async (botId, chatid) => { aibot.push({ botId, chatid }); return { ok: true }; },
+      sendAibotUserMsg: async (t) => { userMsg.push(t); return { ok: true }; },
+      logOp: async () => {},
+      now: () => new Date(),
     };
-    const r = await fireScrapeReport('u1', 'h1', deps);
-    assert.equal(r.skipped, 'daily_mode');
+    const r = await fireScrapeReport('u1', 'h1', deps, 'r2');
+    assert.equal(aibot.length, 1, 'daily 群腿仍推');
+    assert.equal(userMsg.length, 0, 'daily 模式单聊不推');
+    assert.equal(r.success, true);
   });
 
-  it('无可用通道时跳过', async () => {
+  it('every 档：群腿 + 单聊腿都推', async () => {
+    const aibot = [];
+    const userMsg = [];
     const deps = {
       findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true }),
+      findActiveBindingByHotel: async () => ({ chatid: 'wr-g3', hotelName: '某店', bot: { _id: 'b1', botId: 'raw-b1' } }),
+      findRecord: async () => ({ _id: 'r3', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
+      findPrevRecord: async () => null,
+      findMonitor: async () => null,
+      findActiveIdentity: async () => ({ botId: 'raw-b1', wecomUserid: 'wecom-1' }),
+      sendViaAibot: async (botId, chatid) => { aibot.push({ botId, chatid }); return { ok: true }; },
+      sendAibotUserMsg: async (t, p) => { userMsg.push({ t, p }); return { ok: true }; },
+      logOp: async () => {},
+      now: () => new Date(),
+    };
+    const r = await fireScrapeReport('u1', 'h1', deps, 'r3');
+    assert.equal(aibot.length, 1);
+    assert.equal(userMsg.length, 1);
+    assert.equal(userMsg[0].t.userid, 'wecom-1');
+    assert.equal(r.success, true);
+  });
+
+  it('every 档 + 无群通道 + 有身份 → 单聊腿推（channelKind=single_only）', async () => {
+    const userMsg = [];
+    const deps = {
+      findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true, wecomBotKey: '' }),
       findActiveBindingByHotel: async () => null,
+      findRecord: async () => ({ _id: 'r4', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
+      findPrevRecord: async () => null,
+      findMonitor: async () => null,
+      findActiveIdentity: async () => ({ botId: 'raw-b1', wecomUserid: 'wecom-1' }),
+      sendAibotUserMsg: async (t, p) => { userMsg.push({ t, p }); return { ok: true }; },
+      logOp: async () => {},
+      now: () => new Date(),
+    };
+    const r = await fireScrapeReport('u1', 'h1', deps, 'r4');
+    assert.equal(r.success, true);
+    assert.equal(r.channelKind, 'single_only');
+    assert.equal(userMsg.length, 1);
+  });
+
+  it('无群通道 + 无身份 → skipped no_channel', async () => {
+    const deps = {
+      findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true, wecomBotKey: '' }),
+      findActiveBindingByHotel: async () => null,
+      findActiveIdentity: async () => null,
     };
     const r = await fireScrapeReport('u1', 'h1', deps);
     assert.equal(r.skipped, 'no_channel');

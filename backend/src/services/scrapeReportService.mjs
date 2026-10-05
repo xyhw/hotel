@@ -56,6 +56,21 @@ function defaultDeps() {
       const bot = await AibotBot.findById(id).select('botId').lean();
       return bot?.botId || null;
     },
+    // 单聊腿：active 配对身份（botId 为原始凭证，供桥定位连接）
+    findActiveIdentity: async (userId) => {
+      const { default: AibotIdentity } = await import('../models/AibotIdentity.mjs');
+      const { default: AibotBot } = await import('../models/AibotBot.mjs');
+      const identity = await AibotIdentity.findOne({ userId, status: 'active' })
+        .sort({ updatedAt: -1 }).lean();
+      if (!identity || !identity.botRef || !identity.wecomUserid) return null;
+      const bot = await AibotBot.findById(identity.botRef).select('botId').lean();
+      if (!bot) return null;
+      return { ...identity, botId: bot.botId };
+    },
+    sendAibotUserMsg: async (target, payload) => {
+      const { sendAibotUserMsg } = await import('../aibot/outbound.mjs');
+      return sendAibotUserMsg(target, payload);
+    },
     // aibot 失败时回落 webhook：查同绑定的 webhookKey
     findBindingWebhookKey: async (userId, hotelId) => {
       const b = await AibotBinding.findOne({ userId, hotelId, status: 'active' })
@@ -234,16 +249,12 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
 
     const mode = user.scrapeNotifyMode || 'every';
 
-    // 只看日报 / 仅告警：不在此处播报
-    if (mode === 'alerts_only') return { skipped: 'alerts_only' };
-    if (mode === 'daily') {
-      // 仅当已过北京时间 14:00 且当天未推日报时，由日报链路处理
-      return { skipped: 'daily_mode' };
-    }
-
-    // mode === 'every'：每次采集都播报
     const channel = await resolveReportChannel(user, hotelId, deps);
-    if (!channel) return { skipped: 'no_channel' };
+    const identity = (typeof deps.findActiveIdentity === 'function' ? await deps.findActiveIdentity(userId) : null) || null;
+    // 单聊腿推送条件：仅 every（每采推）；daily 由区级日报 digest 承担；alerts_only 不推。
+    // 群腿（channel）不再受个人频率开关限制 —— 群是团队共享面板，有绑定即每次推。
+    const wantSingle = Boolean(identity && mode === 'every');
+    if (!channel && !wantSingle) return { skipped: 'no_channel' };
 
     // 优先用调用方传入的 recordId（本次落库记录），避免同秒并发取错
     const cur = recordId
@@ -259,9 +270,71 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
     // 通道分支（方案C）：aibot 长连接优先（可被回复）；webhook 回落（不可被回复，文案引导）
     let ok = false;
     let sendError = null;
-    if (channel.kind === 'aibot') {
-      const content = buildScrapeReportContent({
-        hotelName: channel.hotelName || cur.hotelName || '门店',
+    if (channel) {
+      if (channel.kind === 'aibot') {
+        const content = buildScrapeReportContent({
+          hotelName: channel.hotelName || cur.hotelName || '门店',
+          date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+          record: cur,
+          prevRecord: prev,
+          monitor,
+          dailyAdviceLine: null,
+          viaChannel: 'aibot',
+        });
+        const r = await deps.sendViaAibot(channel.botId, channel.chatid, content);
+        ok = r?.ok === true;
+        if (!ok) sendError = r?.error || 'aibot 推送失败';
+        // aibot 失败时回落 webhook（如有）
+        if (!ok && channel.hotelName !== undefined) {
+          const wbKey = await deps.findBindingWebhookKey(userId, hotelId);
+          if (wbKey) {
+            const fbContent = buildScrapeReportContent({
+              hotelName: channel.hotelName || cur.hotelName || '门店',
+              date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+              record: cur,
+              prevRecord: prev,
+              monitor,
+              dailyAdviceLine: null,
+              viaChannel: 'webhook',
+            });
+            const fr = await deps.sendMarkdown(wbKey, fbContent);
+            ok = fr?.success !== false;
+            if (!ok) sendError = fr?.error || sendError;
+          }
+        }
+      } else if (channel.kind === 'binding') {
+        const content = buildScrapeReportContent({
+          hotelName: channel.hotelName || cur.hotelName || '门店',
+          date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+          record: cur,
+          prevRecord: prev,
+          monitor,
+          dailyAdviceLine: null,
+          viaChannel: 'webhook',
+        });
+        const r = await deps.sendMarkdown(channel.key, content);
+        ok = r?.success !== false;
+        if (!ok) sendError = r?.error || 'webhook 推送失败';
+      } else {
+        const content = buildScrapeReportContent({
+          hotelName: cur.hotelName || monitor?.hotelName || '门店',
+          date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
+          record: cur,
+          prevRecord: prev,
+          monitor,
+          dailyAdviceLine: null,
+          viaChannel: 'webhook',
+        });
+        const r = await deps.sendText(channel.key, content, channel.mobileList || []);
+        ok = r?.success !== false;
+        if (!ok) sendError = r?.error || '推送失败';
+      }
+    }
+
+    // 单聊腿：与群腿同源文案，仅 every 模式且已配对时推送
+    if (wantSingle) {
+      const singleContent = buildScrapeReportContent({
+        hotelName: cur.hotelName || monitor?.hotelName || '门店',
         date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
         record: cur,
         prevRecord: prev,
@@ -269,53 +342,12 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
         dailyAdviceLine: null,
         viaChannel: 'aibot',
       });
-      const r = await deps.sendViaAibot(channel.botId, channel.chatid, content);
-      ok = r?.ok === true;
-      if (!ok) sendError = r?.error || 'aibot 推送失败';
-      // aibot 失败时回落 webhook（如有）
-      if (!ok && channel.hotelName !== undefined) {
-        const wbKey = await deps.findBindingWebhookKey(userId, hotelId);
-        if (wbKey) {
-          const fbContent = buildScrapeReportContent({
-            hotelName: channel.hotelName || cur.hotelName || '门店',
-            date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
-            record: cur,
-            prevRecord: prev,
-            monitor,
-            dailyAdviceLine: null,
-            viaChannel: 'webhook',
-          });
-          const fr = await deps.sendMarkdown(wbKey, fbContent);
-          ok = fr?.success !== false;
-          if (!ok) sendError = fr?.error || sendError;
-        }
-      }
-    } else if (channel.kind === 'binding') {
-      const content = buildScrapeReportContent({
-        hotelName: channel.hotelName || cur.hotelName || '门店',
-        date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
-        record: cur,
-        prevRecord: prev,
-        monitor,
-        dailyAdviceLine: null,
-        viaChannel: 'webhook',
-      });
-      const r = await deps.sendMarkdown(channel.key, content);
-      ok = r?.success !== false;
-      if (!ok) sendError = r?.error || 'webhook 推送失败';
-    } else {
-      const content = buildScrapeReportContent({
-        hotelName: cur.hotelName || monitor?.hotelName || '门店',
-        date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
-        record: cur,
-        prevRecord: prev,
-        monitor,
-        dailyAdviceLine: null,
-        viaChannel: 'webhook',
-      });
-      const r = await deps.sendText(channel.key, content, channel.mobileList || []);
-      ok = r?.success !== false;
-      if (!ok) sendError = r?.error || '推送失败';
+      const sr = await deps.sendAibotUserMsg(
+        { botId: identity.botId, userid: identity.wecomUserid },
+        { content: singleContent },
+      );
+      if (sr?.ok === true) ok = true;
+      else if (!ok) sendError = sr?.error || sendError;
     }
 
     await deps.logOp({
@@ -323,10 +355,10 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
       action: 'scrape_report.push',
       target: `${userId}:${hotelId}`,
       result: ok ? 'success' : 'fail',
-      detail: { mode, channelKind: channel.kind, hotelId, ...(sendError ? { error: sendError } : {}) },
+      detail: { mode, channelKind: channel?.kind || 'single_only', hotelId, ...(sendError ? { error: sendError } : {}) },
     });
 
-    return { success: ok, channelKind: channel.kind, ...(sendError ? { error: sendError } : {}) };
+    return { success: ok, channelKind: channel?.kind || 'single_only', ...(sendError ? { error: sendError } : {}) };
   } catch (e) {
     console.error('[scrapeReport]', e.message);
     return { error: e.message };

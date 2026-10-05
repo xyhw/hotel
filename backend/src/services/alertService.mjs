@@ -55,6 +55,18 @@ function defaultPushDeps() {
         : null;
       return { ...b, bot };
     },
+    findActiveIdentity: async (userId) => {
+      const { default: AibotIdentity } = await import('../models/AibotIdentity.mjs');
+      const { default: AibotBot } = await import('../models/AibotBot.mjs');
+      const identity = await AibotIdentity.findOne({ userId, status: 'active' }).sort({ updatedAt: -1 }).lean();
+      if (!identity?.botRef || !identity.wecomUserid) return null;
+      const bot = await AibotBot.findById(identity.botRef).select('botId').lean();
+      return bot ? { ...identity, botId: bot.botId } : null;
+    },
+    sendAibotUserMsg: async (target, payload) => {
+      const { sendAibotUserMsg } = await import('../aibot/outbound.mjs');
+      return sendAibotUserMsg(target, payload);
+    },
     sendAibotAlertCard: async (bindingCtx, payload) => {
       const { sendAibotAlertCard } = await import('./aibot/outbound.mjs');
       return sendAibotAlertCard(bindingCtx, payload);
@@ -72,16 +84,43 @@ function defaultPushDeps() {
   };
 }
 
-// 智能机器人分支(企微群通知):主腿=同群 webhook 消息推送(text+@手机号,告警主通道);
-// 无 webhookKey 或其失败时,aibot 告警卡片腿兑底(已激活群+机器人可用);
-// 两条腿都不可用时回落到用户级 webhook;完全没有可用通道才 skipped。
-// webhook 成功即完成,不补发卡片——避免同群双消息刷屏。
+async function pushSingleNotification(user, rule, value, latest, prev, deps) {
+  if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return null;
+  const identity = await deps.findActiveIdentity(user?._id);
+  if (!identity?.botId || !identity.wecomUserid) return null;
+  const content = wecomBot.buildWecomAlertContent({
+    type: resolveAlertType(rule.metric),
+    severity: ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium',
+    title: rule?.name || '监控告警',
+    detail: buildAlertDetailText(rule, value, latest, prev),
+    actionUrl: `/hotel/${latest?.hotelId || ''}`,
+  });
+  const result = await deps.sendAibotUserMsg(
+    { botId: identity.botId, userid: identity.wecomUserid },
+    { content },
+  );
+  return result?.ok === true ? { success: true, channel: 'single_fallback' } : null;
+}
+
+async function pushSingleSupplement(user, deps, content) {
+  if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return;
+  const identity = await deps.findActiveIdentity(user?._id);
+  if (!identity?.botId || !identity.wecomUserid) return;
+  const result = await deps.sendAibotUserMsg(
+    { botId: identity.botId, userid: identity.wecomUserid },
+    { content },
+  );
+  if (result?.ok !== true) console.warn('[alert] 单聊双推失败:', result?.error || '发送失败');
+}
+
+// 智能机器人分支(企微群通知):群 webhook 主腿、机器人卡片兜底。
 async function pushViaAibot(user, rule, value, latest, prev, deps) {
   const binding = await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
   if (!binding) {
-    // 该酒店没有群绑定:回落用户级 webhook(若配置),避免漏通知
+    const single = await pushSingleNotification(user, rule, value, latest, prev, deps);
+    if (single) return single;
     if (user?.wecomBotKey) return pushViaWecomBot(user, rule, value, latest, prev);
-    return { success: false, skipped: 'no_aibot_binding' };
+    return { success: false, skipped: 'no_channel' };
   }
 
   const type = resolveAlertType(rule.metric);
@@ -116,7 +155,12 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
     if (typeof deps.recordBindingPushError === 'function') {
       await deps.recordBindingPushError(binding._id, wecomOk ? '' : (r?.error || 'webhook 发送失败'));
     }
-    if (wecomOk) return { success: true };
+    if (wecomOk) {
+      if ((user?.alertPushMode || 'group') === 'both') {
+        await pushSingleSupplement(user, deps, content);
+      }
+      return { success: true };
+    }
   }
 
   // 腿2(兑底):无 webhookKey 或其失败时,aibot 告警卡片(仅已激活群 + 机器人可用)
@@ -132,6 +176,9 @@ async function pushViaAibot(user, rule, value, latest, prev, deps) {
   }
 
   if (aibotOk) {
+    if ((user?.alertPushMode || 'group') === 'both') {
+      await pushSingleSupplement(user, deps, content);
+    }
     // webhookKey 存在但 webhook 失败、卡片兑底成功 → partial(主通道异常已兑底)
     return { success: true, partial: pushCtx.webhookKey ? true : undefined, error: errors.length ? errors.join('; ') : undefined };
   }

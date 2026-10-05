@@ -41,6 +41,8 @@ const userSchema = new mongoose.Schema({
   // 采集播报频率:'every'=每次采集后播报(默认), 'daily'=仅每天生成 AI 日报,
   // 'alerts_only'=不播报常规采集,只保留告警通知
   scrapeNotifyMode: { type: String, enum: ['every', 'daily', 'alerts_only'], default: 'every' },
+  // 告警通知模式：group 仅群（默认），both 群 + 私聊双通知。无群时单聊兜底不受此设置影响。
+  alertPushMode: { type: String, enum: ['group', 'both'], default: 'group' },
 
   nickname: { type: String, default: '' },
   avatarUrl: { type: String, default: '' },

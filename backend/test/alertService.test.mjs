@@ -52,4 +52,51 @@ describe('alert service helpers', () => {
       assert.equal(buildMetricValue('consecutive_soldout_3d', { latest, prev: null, recent3 }), 0);
     });
   });
+
+  describe('告警单聊兜底与双通知', () => {
+    const rule = { metric: 'min_price', name: '价格告警', severity: 'high', operator: 'lt', threshold: 320 };
+    const latest = { hotelId: 'H1', hotelName: '测试酒店', minPrice: 300 };
+    const prev = { hotelId: 'H1', minPrice: 350 };
+
+    it('无群绑定时优先单聊兜底', async () => {
+      const { pushAlertNotification } = await import('../src/services/alertService.mjs');
+      const sent = [];
+      const deps = {
+        findActiveBindingByHotel: async () => null,
+        findActiveIdentity: async () => ({ botId: 'raw-bot', wecomUserid: 'wx-user' }),
+        sendAibotUserMsg: async (target, payload) => { sent.push({ target, payload }); return { ok: true }; },
+        sendWecomBotText: async () => ({ success: false }),
+      };
+      const result = await pushAlertNotification({ _id: 'u1' }, rule, 300, latest, prev, deps);
+      assert.equal(result.channel, 'single_fallback');
+      assert.equal(sent[0].target.userid, 'wx-user');
+      assert.equal(sent[0].target.botId, 'raw-bot');
+    });
+
+    it('无绑定、无身份、无 webhook 时返回 no_channel', async () => {
+      const { pushAlertNotification } = await import('../src/services/alertService.mjs');
+      const result = await pushAlertNotification({ _id: 'u2' }, rule, 300, latest, prev, {
+        findActiveBindingByHotel: async () => null,
+        findActiveIdentity: async () => null,
+        sendAibotUserMsg: async () => ({ ok: false }),
+        sendWecomBotText: async () => ({ success: false }),
+      });
+      assert.equal(result.skipped, 'no_channel');
+    });
+
+    it('有群绑定且 both 模式时群推成功后补发单聊', async () => {
+      const { pushAlertNotification } = await import('../src/services/alertService.mjs');
+      const sent = [];
+      const result = await pushAlertNotification({ _id: 'u3', alertPushMode: 'both' }, rule, 300, latest, prev, {
+        findActiveBindingByHotel: async () => ({ _id: 'b1', status: 'active', chatid: 'c1', webhookKey: 'wk', bot: null }),
+        findActiveIdentity: async () => ({ botId: 'raw-bot', wecomUserid: 'wx-user' }),
+        sendAibotUserMsg: async (target, payload) => { sent.push({ target, payload }); return { ok: true }; },
+        sendWecomBotText: async () => ({ success: true }),
+        recordBindingPushError: async () => {},
+      });
+      assert.equal(result.success, true);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].target.userid, 'wx-user');
+    });
+  });
 });

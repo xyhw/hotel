@@ -105,14 +105,14 @@ describe('pushAlertNotification aibot 通道分流', () => {
     assert.equal(wecomCalls.length, 1, 'webhook 兜底必须发出');
   });
 
-  it('pushChannel=aibot 无任何绑定且无用户 webhook:skipped no_aibot_binding', async () => {
+  it('pushChannel=aibot 无任何绑定且无用户 webhook:skipped no_channel', async () => {
     const user = { _id: USER_ID, pushChannel: 'aibot' };
     const deps = {
       findActiveBindingByHotel: async () => null,
     };
     const res = await pushAlertNotification(user, PRICE_RULE, 12.4, LATEST, null, deps);
     assert.equal(res.success, false);
-    assert.equal(res.skipped, 'no_aibot_binding');
+    assert.equal(res.skipped, 'no_channel');
     assert.equal(wecomCalls.length, 0);
     assert.equal(aibotPushes.length, 0);
   });

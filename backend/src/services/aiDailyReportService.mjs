@@ -251,9 +251,9 @@ export async function generateUserDigest(userId, deps = defaultDeps()) {
       }
     }
     if (abnormal.length) {
-      lines.push('', `⚠️ 重点留意：${abnormal.join('、')}，建议尽快确认房量与价格`);
+      lines.push('', `⚠️ 重点跟进：${abnormal.join('、')} —— 卖得太快或没数据，今天先确认这几家的房量和价格`);
     }
-    lines.push('', '💡 你可以：回复「全部门店」逐店下钻，或回复「建议」看 AI 调价参考');
+    lines.push('', '💡 这么做：回复「全部门店」逐店下钻，或回「建议」看 AI 调价参考');
 
     const r = await deps.sendAibotUserMsg(
       { botId: identity.botId, userid: identity.wecomUserid },

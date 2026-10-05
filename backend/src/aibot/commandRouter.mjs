@@ -192,54 +192,102 @@ function roomTable(rooms, limit = 8) {
   );
 }
 
-// ---- 智能点评层(v2) ----
-// 数据 → 解读 → 行动:每段文案先用数据说话,再给一句人话解读,最后给可执行的下一步。
-// 点评按态势分档,不堆形容词:价格带方向、库存带风险、告警带优先级。
+// ---- 收益解读层(v3:驻店收益经理白话版) ----
+// 数据 → 解读 → 行动:每段文案先用数据说话,再给一句白话判断,最后给可执行动作。
+// 口吻纪律:像值班收益经理在群里发的一句人话,不像股评。
+// 判断动词只用三个:该提价 / 该稳住 / 该放量(缺数据时讲事实不给建议)。
+// 金额口径一律绝对差价(¥X),不用百分比。
 
-// 概览点评:价格动势三态(trend: 'up'|'down'|'flat',缺数据时 undefined) + 告警/库存态势
+// 金额差白话:比昨天贵了/便宜了 X 元
+function yuanDiffText(d) {
+  if (d > 0) return `贵了 ¥${d}`;
+  if (d < 0) return `便宜了 ¥${Math.abs(d)}`;
+  return '没变化';
+}
+
+// 售罄率分档(本身就是百分比指标,保留)
+function soldOutBand(rate) {
+  if (rate == null) return null;
+  if (rate >= 60) return 'hot';
+  if (rate >= 30) return 'warm';
+  return 'cool';
+}
+
+// 概览解读:价格动势(昨日对比) + 售罄分档 + 告警/库存态势,串成一句人话
 function smartOverviewComment(o, trend) {
   const parts = [];
-  if (trend === 'up') parts.push('最低价较昨日上行，关注竞对是否跟随');
-  else if (trend === 'down') parts.push('最低价较昨日回落，留意是否需要控价');
-  else if (trend === 'flat') parts.push('价格与昨日持平');
+  const d = o.trendDiff;
+  if (trend === 'up') parts.push(`比昨天贵了 ¥${d},客人还在买`);
+  else if (trend === 'down') parts.push(`比昨天便宜了 ¥${Math.abs(d)}`);
+  else if (trend === 'flat') parts.push('价格跟昨天一样');
+  const band = soldOutBand(o.soldOutRate);
+  if (band === 'hot') parts.push('房子卖得很快，不缺客');
+  else if (band === 'warm') parts.push('卖房速度正常偏快');
+  else if (band != null) parts.push('今天房不紧张');
   const alerts = o.alertCount || 0;
-  if (alerts > 0) {
-    parts.push(alerts >= 3 ? `今日已触发 ${alerts} 条告警，建议优先处理` : `今日有 ${alerts} 条告警，留意一下`);
-  } else {
-    parts.push('今日运行平稳，无告警');
-  }
-  const soldOut = o.soldOutCount || 0;
-  const tight = o.tightCount || 0;
-  if (soldOut > 0) parts.push(`已售罄 ${soldOut} 个房型` + (tight ? `、${tight} 个紧张` : '') + (soldOut >= 3 ? '，库存风险偏高' : ''));
-  else if (tight > 0) parts.push(`${tight} 个房型库存偏紧`);
+  if (alerts > 0) parts.push(alerts >= 3 ? `今天已有 ${alerts} 条告警，先看告警再动价` : `今天有 ${alerts} 条告警，处理完再调价不迟`);
   return parts.join('；');
 }
 
-// 价格点评:对比昨日(有 prev 时),带方向
+// 概览动作:按售罄分档给「该提价/该稳住/该放量」
+function overviewAction(o) {
+  const band = soldOutBand(o.soldOutRate);
+  if (band === 'hot') return '不缺客，低价渠道可以先关掉，好卖的房型价格往上提一提';
+  if (band === 'warm') return '价格先稳住，盯着下午的售罄率，卖快了再提价';
+  return '今天不缺客，维持现价，也可以适当放点折扣拉客';
+}
+
+// 价格解读:昨日对比 + 库存状态
 function smartPriceComment(p, prev) {
   if (prev?.minPrice != null && p?.minPrice != null) {
     const d = Math.round(p.minPrice - prev.minPrice);
-    if (d > 0) return `最低价比昨日上调 ¥${d}`;
-    if (d < 0) return `最低价比昨日下调 ¥${Math.abs(d)}`;
-    return '最低价与昨日持平';
+    const tight = (p.rooms || []).filter((r) => r.status === '紧张' || r.status === '偏少').length;
+    if (d > 0) return `比昨天贵了 ¥${d}${tight ? '，房不多的房型也敢报这个价' : '，价格守得住'}`;
+    if (d < 0) return `比昨天便宜了 ¥${Math.abs(d)}，在主动拉客`; 
+    return '价格跟昨天一样，稳着卖';
   }
   const tight = (p?.rooms || []).filter((r) => r.status === '紧张' || r.status === '偏少').length;
-  if (tight) return `${tight} 个房型库存偏紧，缺房可能推高价格`;
+  if (tight) return `${tight} 个房型只剩几间了，这价格报得保守了`;
   return '';
 }
-// 房态点评:按售罄/紧张比例给风险等级
+
+// 价格动作:与解读呼应(贵了→稳住,便宜了→看库存,房紧→提价)
+function priceAction(p, prev) {
+  if (prev?.minPrice != null && p?.minPrice != null) {
+    const d = Math.round(p.minPrice - prev.minPrice);
+    if (d > 0) return '这个价守得住就别再动，等今天的售罄率出来再决定';
+  }
+  const soldOut = (p?.rooms || []).filter((r) => r.status === '售罄').length;
+  if (soldOut > 0) return '有房型已售罄，其他房型可以试着往上提一提价格';
+  return '回复「建议」让 AI 结合竞对给个参考价';
+}
+
+// 房态解读:售罄/紧张态势白话
 function smartStockComment(p) {
   const rooms = p?.rooms || [];
   if (!rooms.length) return '';
   const soldOut = rooms.filter((r) => r.status === '售罄').length;
   const tight = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
-  if (soldOut >= rooms.length / 2) return '过半房型已售罄，今日有超卖风险';
-  if (soldOut >= 3) return '多个房型售罄，建议关注房量调控';
-  if (tight >= 3) return '多个房型库存偏紧，建议提前管控渠道';
-  if (soldOut + tight === 0) return '各房型库存充裕，销售节奏正常';
+  if (soldOut >= rooms.length / 2) return '一半以上的房型都卖完了，今天是卖方市场';
+  if (soldOut >= 3) return `${soldOut} 个房型卖完了，照这个速度下午还得再空几个`;
+  if (tight >= 3) return `${tight} 个房型只剩几间，照这个速度中午前可能卖完`;
+  if (soldOut + tight === 0) return '房型都还宽裕，暂时不缺客';
   return '';
 }
-// 竞对点评:按我方在竞圈中的位置分档
+
+// 房态动作
+function stockAction(p) {
+  const rooms = p?.rooms || [];
+  const soldOut = rooms.filter((r) => r.status === '售罄').length;
+  const total = rooms.length || 1;
+  if (soldOut >= total / 2) return '别再放折扣了，剩下的房型直接提价卖';
+  if (soldOut + 0 >= 1) return '已售罄的房型关掉低价渠道；剩下的稳价现卖';
+  const tight = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
+  if (tight >= 3) return '房紧的房型别放折扣，其它房型正常卖就行';
+  return '房置充足，想拉客可以适当放点折扣';
+}
+
+// 竞对解读:竞圈区间 + 我方位置,金额口径
 function smartCompetitorComment(c) {
   const rows = c?.rows || [];
   const mine = rows[0]?.mine;
@@ -248,47 +296,88 @@ function smartCompetitorComment(c) {
   if (!comps.length) return '';
   const min = Math.min(...comps);
   const max = Math.max(...comps);
-  if (mine > max) return `本店最低价高于全部竞对，比最贵的高 ¥${Math.round(mine - max)}`;
-  if (mine < min) return `本店最低价低于全部竞对，比最便宜的低 ¥${Math.round(min - mine)}`;
-  return `本店价格处在竞圈中位（¥${Math.round(min)} - ¥${Math.round(max)}）`;
+  if (mine > max) return `周围对手最低卖 ¥${Math.round(min)}，你比最贵的还贵 ¥${Math.round(mine - max)}，客人容易比价流失`;
+  if (mine < min) return `周围对手最低卖 ¥${Math.round(min)}，你比最便宜的还便宜 ¥${Math.round(min - mine)}，客人选你的概率最大`;
+  return `对手价格在 ¥${Math.round(min)} 到 ¥${Math.round(max)} 之间，你夹在中间`;
 }
 
-// 告警点评:按严重度给处理优先级
+// 竞对动作:便宜→可提价试探,贵→需促销/差异,中间→看库存
+function competitorAction(c) {
+  const rows = c?.rows || [];
+  const mine = rows[0]?.mine;
+  if (mine == null || rows.length < 2) return '';
+  const comps = rows.slice(1).filter((r) => r.minPrice != null).map((r) => r.minPrice);
+  if (!comps.length) return '';
+  const min = Math.min(...comps);
+  const max = Math.max(...comps);
+  if (mine < min) return `比对手便宜至少 ¥${Math.round(min - mine)}，如果今天卖得快，可以往上提一提试试水`;
+  if (mine > max) return `比对手贵，先看看是不是牌子/房型差异；卖不动的话适当降一点`;
+  return '价格跟对手差不多，就拼服务和房型库存了';
+}
+
+// 告警解读:多信号合并成一句态势判断
 function smartAlertsComment(alerts) {
-  if (!alerts?.length) return '无告警';
+  if (!alerts?.length) return '没触发任何告警，今天一切正常';
   const high = alerts.filter((a) => a.severity === 'high').length;
-  if (high > 0) return `有 ${high} 条高严重度告警，建议立即处理`;
-  return '均为中低严重度告警，可按节奏跟进';
+  if (high > 0) return `有 ${high} 条需要马上处理的告警，价格或库存正在出状况，先处理再谈调价`;
+  return '都是提醒级别的小问题，按顺序处理就行';
 }
 
-// 价格动势三态:今日 vs 昨日(prevMinPrice 由数据层提供,缺数据返回 undefined)
-function priceTrend(minPrice, prevMinPrice) {
-  if (minPrice == null || prevMinPrice == null) return undefined;
-  const d = Math.round(minPrice) - Math.round(prevMinPrice);
-  if (d > 0) return 'up';
-  if (d < 0) return 'down';
-  return 'flat';
+// 告警处理时限(白话,不带阈值)
+function alertDeadlineText(sev) {
+  if (sev === 'high') return '需马上处理';
+  if (sev === 'medium') return '今天内看完';
+  return '有空再看';
+}
+
+// 未来解读:哪天开始有变化、贵了还是便宜了
+function smartFutureComment(f) {
+  const list = (f?.days || []).filter((d) => d && d.minPrice);
+  if (list.length < 2) return '';
+  const first = list[0].minPrice;
+  const last = list.at(-1).minPrice;
+  const d = Math.round(last - first);
+  const dates = list.length;
+  if (d > 0) return `后面 ${dates} 天最低价整体在往上走，最远那天比第一天贵 ¥${d}`;
+  if (d < 0) return `后面 ${dates} 天最低价在往下走，最远那天比第一天便宜 ¥${Math.abs(d)}`;
+  return `后面 ${dates} 天价格基本没变化，暂时看不出需求起量`;
+}
+
+// 未来动作
+function futureAction(f) {
+  const list = (f?.days || []).filter((d) => d && d.minPrice);
+  if (list.length < 2) return '';
+  const first = list[0].minPrice;
+  const last = list.at(-1).minPrice;
+  if (last - first > 0) return '后面几天在涨价，提前把低价房收到高价位';
+  if (last - first < 0) return '后面几天在降价，提前锁客比降价后再拉客划算';
+  return '远期需求平淡，价格维持现状，等临近再调';
 }
 
 function fmtPriceBlock(p, binding, prev) {
   const hotel = binding?.hotelName || p?.hotelName || '';
   if (!p) {
-    return [`📊 今日价格${hotel ? ` · ${hotel}` : ''}`, '暂无今日价格数据（可能尚未采集）。'].join('\n');
+    return [`💰 今日房价 · ${hotel}`, '今天还没采到价格，稍后再试或先看「概览」。'].join('\n');
   }
-  const rooms = p.rooms || [];
+  const rooms = (p.rooms || []).slice().sort((a, b) => (a.minPrice ?? 0) - (b.minPrice ?? 0));
   const tightCount = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
+  const prevLine = prev?.minPrice != null && p.minPrice != null
+    ? `　比昨天：${yuanDiffText(Math.round(p.minPrice) - Math.round(prev.minPrice))}`
+    : '';
   const summary = [
-    `**最低价 ¥${p.minPrice ?? '-'}**`,
-    `房型 ${rooms.length} 个${tightCount ? ` · 紧张 ${tightCount}` : ''}`,
+    `**最低 ¥${p.minPrice ?? '-'}**${p.avgPrice ? ` · 均价 ¥${Math.round(p.avgPrice)}` : ''}${p.soldOutRate != null ? ` · 售罄率 ${Math.round(p.soldOutRate)}%` : ''}`,
+    `房型 ${rooms.length} 个${tightCount ? `，${tightCount} 个房不多` : ''}`,
+    ...(prevLine ? [prevLine] : []),
   ];
   const detail = roomTable(rooms);
   const comment = smartPriceComment(p, prev);
+  const action = priceAction(p, prev);
   const lines = [
-    `**📊 今日价格** · ${hotel || '本店'}`,
+    `**💰 今日房价** · ${hotel || '本店'}`,
     ...summary,
-    ...(comment ? [`💡 智能点评：${comment}`] : []),
+    ...(comment ? [``, `💡 收益解读：${comment}`] : []),
+    ...(action ? [`💡 这么做：${action}`] : []),
     ...(detail ? ['', detail] : []),
-    ...(detail ? ['', '💡 你可以：回复「建议」获取 AI 调价建议'] : []),
   ];
   return truncateLines(lines.join('\n'));
 }
@@ -300,63 +389,68 @@ function diffText(d) {
   return '持平';
 }
 
-// 竞对:三列表格(店名/价格/差价),Markdown 原生渲染
+// 竞对:四列表格(店名/价格/价差/距离),价差为绝对金额,竞对动势在名字后标注
 function competitorTable(rows) {
   const mine = rows[0]?.mine;
   return table(
-    ['竞对', '价格', '与我价差'],
+    ['对手', '价格', '价差', '距离'],
     rows.map((r) => {
       const price = r.minPrice != null ? `¥${r.minPrice}` : '—';
       let diff = '—';
       if (mine != null && r.minPrice != null) {
         diff = diffText(Math.round(r.minPrice - mine));
       }
-      return [String(r.name || '未命名'), price, diff];
+      const move = r.prevMinPrice != null && r.minPrice != null
+        ? (r.minPrice - r.prevMinPrice > 0 ? ' ↑' : r.minPrice - r.prevMinPrice < 0 ? ' ↓' : '')
+        : '';
+      const dist = r.distance != null ? `${(r.distance / 1000).toFixed(1)}km` : '—';
+      return [String(r.name || '未命名') + move, price, diff, dist];
     }),
   );
 }
 
 function fmtCompetitorBlock(c, binding) {
-  const hotel = binding?.hotelName || '';
+  const hotel = binding?.hotelName || c?.hotelName || '';
   const rows = (c?.rows || []).slice(0, 6);
-  const head = `**📊 竞对比价** · ${hotel || ''}`;
-  if (!rows.length) return `${head}\n暂无竞对比价数据。`;
+  const head = `**⚔️ 竞圈比对** · ${hotel || ''}`;
+  if (!rows.length) return `${head}\n还没采到对手价格。`;
   const mine = rows[0]?.mine;
   const comment = smartCompetitorComment(c);
+  const action = competitorAction(c);
   return truncateLines([
     head,
     ...(mine != null ? [`**我方最低 ¥${mine}**`, ''] : []),
     competitorTable(rows),
-    ...(comment ? ['', `💡 智能点评：${comment}`] : []),
-    '',
-    '💡 你可以：回复「建议」让 AI 结合竞对给出调价参考',
+    ...(comment ? ['', `💡 收益解读：${comment}`] : []),
+    ...(action ? [`💡 这么做：${action}`] : []),
   ].join('\n'));
 }
 
 function fmtAlertsBlock(alerts, binding) {
   const hotel = binding?.hotelName || '';
-  const head = `**🔔 最近告警** · ${hotel || ''}`;
+  const head = `**🔔 告警与处理** · ${hotel || ''}`;
   if (!alerts?.length) {
     return truncateLines([
       head,
       '✅ 最近无告警。',
       '',
-      '💡 智能点评：近期运行平稳，没有触发预警',
-      '💡 你可以：回复「建议」看当前定价是否合理',
+      '💡 收益解读：没触发任何告警，价格和库存都在正常范围',
+      '💡 这么做：回复「概览」看今天整体情况，或「建议」看定价参考',
     ].join('\n'));
   }
   const icon = { high: '🔴', medium: '🟡', low: '🟢' };
   const lines = alerts.slice(0, 5).map((a) => {
     const when = a.sentAt ? `（${relTime(a.sentAt)}）` : '';
-    return `${icon[a.severity] || '⚪'} ${a.title || '告警'}${when}`;
+    const deadline = alertDeadlineText(a.severity);
+    return `${icon[a.severity] || '⚪'} ${a.title || '告警'}${when} — ${deadline}`;
   });
   const comment = smartAlertsComment(alerts);
   return truncateLines([
     head,
     ...lines.map((l) => `- ${l}`),
     '',
-    `💡 智能点评：${comment}`,
-    '💡 你可以：回复「概览」看今日整体情况',
+    `💡 收益解读：${comment}`,
+    '💡 这么做：处理完后回复「概览」，看告警是否已影响整体态势',
   ].join('\n'));
 }
 
@@ -392,70 +486,84 @@ function trendArrow(current, prev) {
 
 function fmtOverviewBlock(o, binding) {
   const hotel = binding?.hotelName || o?.hotelName || '';
-  if (!o) return noData('📊', '今日概览', hotel);
-  const roomLine = `房型 ${o.roomCount ?? 0} 个${o.soldOutCount ? ` · 售罄 ${o.soldOutCount}` : ''}${o.tightCount ? ` · 紧张 ${o.tightCount}` : ''}`;
+  if (!o) return noData('📊', '今日概览', hotel, '今天还没采到数据');
+  const priceLine = [
+    `**最低 ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}**`,
+    o.avgPrice ? `均价 ¥${Math.round(o.avgPrice)}` : '',
+    o.soldOutRate != null ? `售罄率 ${Math.round(o.soldOutRate)}%` : '',
+  ].filter(Boolean).join(' · ');
+  const roomLine = `房型 ${o.roomCount ?? 0} 个${o.soldOutCount ? `，售罄 ${o.soldOutCount}` : ''}${o.tightCount ? `，房不多 ${o.tightCount}` : ''}`;
   const alertLine = o.alertCount > 0 ? `今日告警 ${o.alertCount} 条` : '今日无告警 ✅';
   const sevIcon = { high: '🔴', medium: '🟡', low: '🟢' };
   const topLine = o.alertCount > 0 && o.topAlert
-    ? `${sevIcon[o.topAlert.severity] || '⚪'} ${o.topAlert.title}`
+    ? `${sevIcon[o.topAlert.severity] || '⚪'} 最紧要：${o.topAlert.title}`
     : '';
-  const trend = priceTrend(o.minPrice, o.prevMinPrice);
-  const comment = smartOverviewComment(o, trend);
+  // 价格动势:今日 vs 昨日(缺昨日数据则不点评涨跌)
+  const trendDiff = o.minPrice != null && o.prevMinPrice != null
+    ? Math.round(o.minPrice) - Math.round(o.prevMinPrice) : null;
+  const trend = trendDiff == null ? undefined : (trendDiff > 0 ? 'up' : trendDiff < 0 ? 'down' : 'flat');
+  const comment = smartOverviewComment({ ...o, trendDiff }, trend);
+  const action = overviewAction(o);
   return truncateLines([
-    `**📊 今日概览** · ${hotel || '本店'}`,
-    `**最低价 ${o.minPrice ? `¥${Math.round(o.minPrice)}` : '—'}**`,
+    `**📊 收盘概览** · ${hotel || '本店'}`,
+    priceLine,
     roomLine,
     alertLine,
     ...(topLine ? [topLine] : []),
     '',
-    `💡 智能点评：${comment}`,
-    '💡 你可以：回复「价格」看房型明细，回复「建议」看调价建议',
+    `💡 收益解读：${comment}`,
+    `💡 这么做：${action}`,
   ].join('\n'));
 }
 
 function fmtFutureBlock(f, binding, days) {
   const hotel = binding?.hotelName || f?.hotelName || '';
-  const title = `未来 ${days || 7} 天走势`;
+  const title = `未来 ${days || 7} 天价格`;
   const list = (f?.days || []).filter((d) => d && d.date);
-  if (!list.length) return noData('📈', title, hotel);
+  if (!list.length) return noData('📈', title, hotel, '还没采到远期价格');
   const t = table(
-    ['日期', '价格', '涨跌'],
+    ['日期', '最低', '售罄率', '比前天'],
     list.map((d, i) => {
       const prev = i > 0 ? list[i - 1].minPrice : null;
       const price = d.minPrice ? `¥${Math.round(d.minPrice)}` : '—';
+      const rate = d.soldOutRate != null ? `${Math.round(d.soldOutRate)}%` : '—';
       const arrow = trendArrow(d.minPrice, prev) || '—';
-      return [shortDate(d.date), price, arrow];
+      return [shortDate(d.date), price, rate, arrow];
     }),
   );
+  const comment = smartFutureComment(f);
+  const action = futureAction(f);
   return truncateLines([
     `**📈 ${title}** · ${hotel || '本店'}`,
     t,
     '',
-    '💡 ↑↓ 为相对前一天的变化',
-    '💡 你可以：回复「建议」获取 AI 综合定价建议',
+    ...(comment ? [`💡 收益解读：${comment}`] : []),
+    ...(action ? [`💡 这么做：${action}`] : []),
   ].join('\n'));
 }
 
 function fmtStockBlock(p, binding) {
   const hotel = binding?.hotelName || p?.hotelName || '';
   const rooms = p?.rooms || [];
-  if (!rooms.length) return noData('🏷️', '今日房态', hotel);
+  if (!rooms.length) return noData('🏷️', '今日房态', hotel, '今天还没采到房态');
   const soldOut = rooms.filter((r) => r.status === '售罄').length;
   const tight = rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length;
+  const totalAvail = rooms.reduce((s, r) => s + (r.stock != null && r.status !== '售罄' ? r.stock : 0), 0);
   const summary = [
+    totalAvail > 0 ? `还能卖 ${totalAvail} 间` : '',
     soldOut ? `🔴 售罄 ${soldOut} 个` : '',
-    tight ? `⚠️ 紧张 ${tight} 个` : '',
-    !soldOut && !tight ? '✅ 全部房型库存充足' : '',
-  ].filter(Boolean);
+    tight ? `⚠️ 房不多 ${tight} 个` : '',
+    !soldOut && !tight ? '✅ 各房型都还宽裕' : '',
+  ].filter(Boolean).join(' · ');
   const comment = smartStockComment(p);
+  const action = stockAction(p);
   return truncateLines([
-    `**🏷️ 今日房态** · ${hotel || '本店'}`,
-    ...summary,
-    ...(comment ? [`💡 智能点评：${comment}`] : []),
+    `**🏷️ 库存房态** · ${hotel || '本店'}`,
+    summary,
+    ...(comment ? [`💡 收益解读：${comment}`] : []),
+    ...(action ? [`💡 这么做：${action}`] : []),
     '',
     roomTable(rooms),
-    '',
-    '💡 你可以：回复「价格」看各房型报价明细',
   ].join('\n'), 18);
 }
 
@@ -465,9 +573,67 @@ function stripAdvicePrefix(text) {
   return String(text ?? '').trim().replace(/^建议\s*[：:]\s*/, '');
 }
 
+// AI 建议触发规则翻译:pointAdvice.basis 里的信号 → 常设规则的人话版。
+// 只列触发过的信号,不展示阈值数字(讲事实不给公式)。
+function adviceRuleLines(a) {
+  const basis = a?.basis || {};
+  const signals = a?.reasonSignals || [];
+  const lines = [];
+  if (signals.includes('tightRate') && basis.tightRate != null) {
+    lines.push(`现在有 ${Math.round(basis.tightRate)}% 的房型只剩几间房了`);
+  }
+  if (signals.includes('soldOutAvg') && basis.soldOutAvg != null) {
+    lines.push(`这一周平均每天卖掉 ${Math.round(basis.soldOutAvg)}%，需求热度不低`);
+  }
+  if (signals.includes('nearbyAvg') && basis.nearbyAvg != null) {
+    const gap = basis.gapVsNearby;
+    if (gap != null) {
+      lines.push(gap < 0
+        ? `你的价格比周围对手均价便宜 ¥${Math.round(Math.abs(gap))}`
+        : `你的价格比周围对手均价贵 ¥${Math.round(gap)}`);
+    }
+  }
+  if (signals.includes('volatility') && basis.volatility != null) {
+    lines.push(basis.volatility >= 15 ? '最近价格变动比较大，建议按天盯' : '最近价格很稳，不用天天调');
+  }
+  return lines;
+}
+
+// 数据穿透段:daemon 提供的 insights(跟昨天比/跟上周比/近7天区间/对手动静) → 白话行
+function adviceInsightLines(a) {
+  const ins = a?.insights || {};
+  const lines = [];
+  if (ins.vsYesterday != null) {
+    lines.push(ins.vsYesterday > 0
+      ? `跟昨天比：贵了 ¥${Math.round(ins.vsYesterday)}`
+      : ins.vsYesterday < 0
+        ? `跟昨天比：便宜了 ¥${Math.round(Math.abs(ins.vsYesterday))}`
+        : '跟昨天比：价格没变');
+  }
+  if (ins.vsLastWeek != null) {
+    lines.push(ins.vsLastWeek > 0
+      ? `跟上周同一天比：贵了 ¥${Math.round(ins.vsLastWeek)}`
+      : ins.vsLastWeek < 0
+        ? `跟上周同一天比：便宜了 ¥${Math.round(Math.abs(ins.vsLastWeek))}`
+        : '跟上周同一天比：价格没变');
+  }
+  if (ins.weekRange && ins.weekPosition) {
+    lines.push(`近 7 天最低价在 ¥${ins.weekRange[0]} ~ ¥${ins.weekRange[1]} 之间，今天${ins.weekPosition}`);
+  }
+  if (Array.isArray(ins.competitorMoves) && ins.competitorMoves.length) {
+    const moves = ins.competitorMoves.slice(0, 3).map((m) => {
+      if (m.diff > 0) return `${m.name} 贵了 ¥${Math.round(m.diff)}`;
+      if (m.diff < 0) return `${m.name} 便宜了 ¥${Math.round(Math.abs(m.diff))}`;
+      return `${m.name} 没变`;
+    });
+    lines.push(`对手的动静：${moves.join('，')}`);
+  }
+  return lines;
+}
+
 function fmtAdviceBlock(a, binding) {
   const hotel = binding?.hotelName || a?.hotelName || '';
-  if (!a) return noData('🤖', 'AI 建议', hotel, '尚未生成建议');
+  if (!a) return noData('🤖', 'AI 建议', hotel, '还没生成过建议，回复「概览」触发一次采集');
   // 只输出有内容的段落,避免空标题堆砌
   const sections = [
     ['定价参考', a.summary],
@@ -475,15 +641,20 @@ function fmtAdviceBlock(a, binding) {
     ['库存', a.inventory],
     ['建议动作', stripAdvicePrefix(a.action)],
   ].filter(([, v]) => v != null && String(v).trim() !== '');
-  if (!sections.length) return noData('🤖', 'AI 建议', hotel, '尚未生成建议');
+  if (!sections.length) return noData('🤖', 'AI 建议', hotel, '还没生成过建议');
   const body = sections.map(([label, value]) => `- **${label}**：${String(value).trim()}`);
+
+  const insight = adviceInsightLines(a);
+  const rules = adviceRuleLines(a);
   return truncateLines([
-    `**🤖 AI 建议** · ${hotel || '本店'}`,
+    `**🤖 收益经理建议** · ${hotel || '本店'}`,
     ...body,
+    ...(insight.length ? ['', '**数据穿透**', ...insight.map((l) => `- ${l}`)] : []),
+    ...(rules.length ? ['', '**为什么这么建议**', ...rules.map((l) => `- ${l}`)] : []),
     '',
-    a.generatedAt ? `💡 基于${relTime(a.generatedAt)}的采集数据` : '💡 建议仅供参考',
-    '💡 你可以：回复「竞对」看周边比价，辅助判断建议是否落地',
-  ].join('\n'));
+    a.generatedAt ? `（基于${relTime(a.generatedAt)}的采集数据）` : '（建议仅供参考）',
+    '💡 这么做：按上面方向执行后，回复「竞对」验证对手是否跟进',
+  ].join('\n'), 24);
 }
 
 // ---- 一群多店:当前门店解析 ----

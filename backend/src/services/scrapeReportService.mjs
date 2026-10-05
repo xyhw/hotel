@@ -202,15 +202,19 @@ export function buildScrapeReportContent({ hotelName, date, record, prevRecord, 
     const sorted = [...withPrice].sort((a, b) => Number(a.minPrice) - Number(b.minPrice));
     const myPrice = Number(record.minPrice) || 0;
     for (const n of sorted.slice(0, 5)) {
-      const gap = myPrice ? ((myPrice - Number(n.minPrice)) / Number(n.minPrice)) * 100 : 0;
-      const rel = gap > 3 ? `高 ${gap.toFixed(0)}%` : gap < -3 ? `低 ${Math.abs(gap).toFixed(0)}%` : '基本持平';
-      compLines.push(`- ${n.name || '竞对'}：${fmtPrice(n.minPrice)}（本店${rel}）`);
+      const gap = myPrice ? Math.round(myPrice - Number(n.minPrice)) : null;
+      const rel = gap == null ? '' : gap > 0 ? `，比我们贵 ¥${gap}` : gap < 0 ? `，比我们便宜 ¥${Math.abs(gap)}` : '，价格一样';
+      compLines.push(`- ${n.name || '对手'}：${fmtPrice(n.minPrice)}${rel}`);
     }
     if (myPrice && sorted.length) {
-      const avgComp = sorted.reduce((s, n) => s + Number(n.minPrice), 0) / sorted.length;
-      const diff = ((myPrice - avgComp) / avgComp) * 100;
+      const avgComp = Math.round(sorted.reduce((s, n) => s + Number(n.minPrice), 0) / sorted.length);
+      const diff = Math.round(myPrice) - avgComp;
       compLines.push(
-        `- 小结：本店最低价${diff > 3 ? `高于` : diff < -3 ? `低于` : `接近`}竞圈均价 ${Math.abs(diff).toFixed(0)}%`,
+        diff > 0
+          ? `- 小结：我们比对手平均水平贵 ¥${diff}，客人容易比价流失`
+          : diff < 0
+            ? `- 小结：我们比对手平均水平便宜 ¥${Math.abs(diff)}，价格有竞争力`
+            : `- 小结：我们和对手平均水平持平`,
       );
     }
     mainSections.push({ title: '竞对比较', lines: compLines });

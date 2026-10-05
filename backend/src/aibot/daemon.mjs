@@ -28,6 +28,72 @@ function recordHasNearby(rec) {
 
 // 机器人连接同步周期:创建/删除机器人后最迟一个周期生效(口令 15 分钟 TTL,延迟无感)
 export const BOT_SYNC_INTERVAL_MS = 15 * 1000;
+// ---- AI 建议数据穿透(v3) ----
+// 现场拉历史算四组对比,全部金额口径,缺数据的维度直接不返回:
+//   vsYesterday  昨日末采 vs 今日最新(主形态)
+//   vsLastWeek   7 天前同日末采 vs 今日最新
+//   weekRange    近 7 天每日末采的 min~max
+//   weekPosition 今天处在 7 天区间的位置(贵/便宜/中间,白话由文案层拼)
+//   competitorMoves 同名对手:本条 nearby vs 昨日末采 nearby 的金额差
+// 查询量:最多 5 次 findOne,对单店查询量级可忽略。
+async function buildAdviceInsights(userId, hotelId, todayRec) {
+  const ScrapeRecordModel = mongoose.models.ScrapeRecord || (await import('../models/ScrapeRecord.mjs')).default;
+  const out = {};
+
+  // 上海时区日界(与播报/日报口径一致)
+  const dayStart = shanghaiDayStart();
+  const yesterdayStart = new Date(dayStart.getTime() - 24 * 3600 * 1000);
+  const lastWeekStart = new Date(dayStart.getTime() - 7 * 24 * 3600 * 1000);
+
+  // 昨日末采 / 上周同日末采(主形态:带 rooms)
+  const [yRec, wRec] = await Promise.all([
+    ScrapeRecordModel.findOne({ userId, hotelId, scrapedAt: { $lt: dayStart }, rooms: { $ne: [] } })
+      .sort({ scrapedAt: -1 }).lean(),
+    ScrapeRecordModel.findOne({
+      userId, hotelId,
+      scrapedAt: { $gte: lastWeekStart, $lt: new Date(lastWeekStart.getTime() + 24 * 3600 * 1000) },
+      rooms: { $ne: [] },
+    }).sort({ scrapedAt: -1 }).lean(),
+  ]);
+  const todayMin = todayRec?.minPrice ?? null;
+  if (todayMin != null && yRec?.minPrice != null) out.vsYesterday = Math.round(todayMin) - Math.round(yRec.minPrice);
+  if (todayMin != null && wRec?.minPrice != null) out.vsLastWeek = Math.round(todayMin) - Math.round(wRec.minPrice);
+
+  // 近 7 天区间:每日末采的 minPrice(有数的日才计入;不足 3 天不算区间)
+  const weekRecs = await ScrapeRecordModel.find({ userId, hotelId, scrapedAt: { $gte: new Date(dayStart.getTime() - 6 * 24 * 3600 * 1000) }, minPrice: { $gt: 0 } })
+    .select({ minPrice: 1, scrapedAt: 1 }).sort({ scrapedAt: 1 }).lean();
+  const byDay = new Map();
+  for (const r of weekRecs) {
+    const key = new Date(r.scrapedAt).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
+    byDay.set(key, Math.round(r.minPrice)); // 升序遍历,同日后者覆盖 = 当日末采
+  }
+  const dayVals = [...byDay.values()];
+  if (dayVals.length >= 3 && todayMin != null) {
+    const min = Math.min(...dayVals);
+    const max = Math.max(...dayVals);
+    const mid = (min + max) / 2;
+    out.weekRange = [min, max];
+    out.weekPosition = todayMin > mid ? '偏贵' : todayMin < mid ? '偏便宜' : '居中';
+  }
+
+  // 对手动静:本条 nearby vs 昨日末采 nearby(按 name 配对,仅价差非零者)
+  const curNearby = Array.isArray(todayRec?.nearby) ? todayRec.nearby : [];
+  const prevNearby = Array.isArray(yRec?.nearby) ? yRec.nearby : [];
+  if (curNearby.length && prevNearby.length) {
+    const prevMap = new Map(prevNearby.filter((n) => n.name && n.minPrice > 0).map((n) => [n.name, n.minPrice]));
+    const moves = [];
+    for (const n of curNearby) {
+      if (!n.name || !(n.minPrice > 0)) continue;
+      const prevPrice = prevMap.get(n.name);
+      if (prevPrice == null) continue;
+      const diff = Math.round(n.minPrice - prevPrice);
+      if (diff !== 0) moves.push({ name: n.name, diff });
+    }
+    if (moves.length) out.competitorMoves = moves;
+  }
+  return out;
+}
+
 
 // 数据库依赖实现(注入 commandRouter 的 deps 契约)。
 // 动态 import 惰性解析:daemon 可独立于 backend 主进程启动(单独进程注册模型)。
@@ -124,6 +190,8 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       return {
         hotelName: rec.hotelName || hotelId,
         minPrice: rec.minPrice,
+        avgPrice: rec.avgPrice ?? null,
+        soldOutRate: rec.soldOutRate ?? null,
         prevMinPrice: prev?.minPrice ?? null,
         rooms: (rec.rooms || []).map((r) => ({ name: r.name, minPrice: r.minPrice, stock: r.stock, status: r.status })),
       };
@@ -148,6 +216,8 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       return {
         hotelName: rec.hotelName || hotelId,
         minPrice: rec.minPrice,
+        avgPrice: rec.avgPrice ?? null,
+        soldOutRate: rec.soldOutRate ?? null,
         prevMinPrice: prevRec?.minPrice ?? null,
         roomCount: rooms.length,
         tightCount: rooms.filter((r) => r.status === '紧张' || r.status === '偏少').length,
@@ -164,7 +234,7 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       const list = (rec.futurePrices || []).filter((d) => d && d.date).slice(0, days);
       return {
         hotelName: rec.hotelName || hotelId,
-        days: list.map((d) => ({ date: d.date, minPrice: d.minPrice })),
+        days: list.map((d) => ({ date: d.date, minPrice: d.minPrice, soldOutRate: d.soldOutRate ?? null })),
       };
     },
     // AI 建议:取最近一条「已生成建议」的记录。
@@ -174,6 +244,9 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
         .sort({ scrapedAt: -1 }).lean();
       if (!rec) return null;
       const pa = rec.pointAdvice || {};
+      // v3 数据穿透:机器人现场拉历史算对比(环比/上周比/7天区间/对手动静),全部金额口径。
+      // 缺数据的维度直接不返回,文案层按缺省处理 —— 不编数。
+      const insights = await buildAdviceInsights(userId, hotelId, rec);
       return {
         hotelName: rec.hotelName || hotelId,
         summary: pa.summary || '',
@@ -181,6 +254,9 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
         inventory: pa.inventory || '',
         action: pa.action || '',
         generatedAt: pa.generatedAt || null,
+        basis: pa.basis || null,
+        reasonSignals: Array.isArray(pa.actionData?.reasonSignals) ? pa.actionData.reasonSignals : [],
+        insights,
       };
     },
     // 竞对比价:最新一条带 nearby 的记录(补采形态天然没有,自然跳过)
@@ -188,8 +264,23 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       const rec = await ScrapeRecord.findOne({ userId, hotelId, nearby: { $exists: true, $ne: [] } })
         .sort({ scrapedAt: -1 }).lean();
       if (!rec || !recordHasNearby(rec)) return null;
+      // 对手上一次价格:昨日末采的同名 nearby,配对上才带(文案层标 ↑↓)
+      const dayStart = shanghaiDayStart();
+      const prevRec = await ScrapeRecord.findOne({ userId, hotelId, scrapedAt: { $lt: dayStart }, nearby: { $ne: [] } })
+        .sort({ scrapedAt: -1 }).lean();
+      const prevMap = new Map(
+        ((prevRec?.nearby) || []).filter((n) => n.name && n.minPrice > 0).map((n) => [n.name, n.minPrice]),
+      );
       const nearby = (rec.nearby || []).filter((n) => n.minPrice > 0).slice(0, 6);
-      return { rows: nearby.map((n) => ({ name: n.name, minPrice: n.minPrice, mine: rec.minPrice })) };
+      return {
+        rows: nearby.map((n) => ({
+          name: n.name,
+          minPrice: n.minPrice,
+          mine: rec.minPrice,
+          distance: n.distance ?? null,
+          prevMinPrice: prevMap.get(n.name) ?? null,
+        })),
+      };
     },
     getRecentAlerts: async (userId, hotelId, limit) => Alert.find({ userId, hotelId })
       .sort({ sentAt: -1 }).limit(limit).lean(),

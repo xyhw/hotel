@@ -88,9 +88,9 @@ function defaultPushDeps() {
 // text 无 markdown 语法(企微单聊长连接同 text 语义),保持纯文本。
 // pushSingleNotification(兑底腿)与 pushSingleSupplement(双推腿)共用。
 const SEVERITY_HINT = {
-  high: '高严重度：建议立即处理',
-  medium: '中严重度：今天内关注一下',
-  low: '低严重度：可按节奏跟进',
+  high: '价格或库存正在出状况，建议马上处理',
+  medium: '值得今天看完，不急但别拖',
+  low: '小问题，有空再看就行',
 };
 
 function buildSingleAlertContent(rule, value, latest, prev, severity) {
@@ -106,7 +106,7 @@ function buildSingleAlertContent(rule, value, latest, prev, severity) {
     base,
     '',
     `💡 ${SEVERITY_HINT[severity]}。`,
-    `💡 你可以：直接回复「概览」看「${hotelName}」今日整体情况`,
+    `💡 这么做：直接回复「概览」看「${hotelName}」今天整体情况，或回「建议」拿调价参考`,
   ].join('\n');
 }
 

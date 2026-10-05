@@ -15,9 +15,23 @@ describe('H5 单聊配对入口', () => {
     assert.match(s, /generateIdentityCode|getIdentities|deleteIdentity/);
   });
 
-  it('RobotNotice.vue 含「单聊配对」卡片与口令展示', () => {
+  it('配对目标取安全视图 id，不再传原始 botId', () => {
     const s = read('src/pages/RobotNotice.vue');
-    assert.match(s, /单聊配对/, '缺少单聊配对卡片');
-    assert.match(s, /generateIdentityCode/);
+    assert.doesNotMatch(s, /generateIdentityCode\(\s*targetBot\.botId/);
+    assert.match(s, /generateIdentityCode\(\s*targetBot\.id/);
+  });
+
+  it('配对卡片根据可交互机器人数量呈现三态', () => {
+    const s = read('src/pages/RobotNotice.vue');
+    assert.match(s, /listIdentityBots/);
+    assert.match(s, /identityBots/);
+    assert.match(s, /暂无可交互机器人/);
+    assert.match(s, /identityBots\.length > 1/);
+  });
+
+  it('aibot.ts 提供 identity/bots 数据源，identity/code 入参为安全 id', () => {
+    const s = read('src/services/aibot.ts');
+    assert.match(s, /identity\/bots/);
+    assert.match(s, /\{\s*id\s*\}|\{ id: botDbId \}/);
   });
 });

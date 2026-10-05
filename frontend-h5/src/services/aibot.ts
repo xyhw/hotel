@@ -106,8 +106,14 @@ export async function deleteBinding(id: string): Promise<void> {
 }
 
 // ---- 单聊身份配对（人视角）----
-export async function generateIdentityCode(botId: string): Promise<{ code: string; expireAt: string }> {
-  const res = await http.post('/api/aibot/identity/code', { botId })
+export async function listIdentityBots(): Promise<AibotBotInfo[]> {
+  const res = await http.get('/api/aibot/identity/bots')
+  return res.data.bots as AibotBotInfo[]
+}
+
+// 生成单聊配对口令：参数为机器人安全视图中的 Mongo _id。
+export async function generateIdentityCode(botDbId: string): Promise<{ code: string; expireAt: string }> {
+  const res = await http.post('/api/aibot/identity/code', { id: botDbId })
   return res.data
 }
 

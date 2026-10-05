@@ -78,7 +78,7 @@
     </div>
 
     <!-- 单聊配对（人视角）：直接与机器人 1 对 1 私聊查询名下全部门店 -->
-    <div v-if="bots.length || hasSharedBot" class="card single-pair-card">
+    <div class="card single-pair-card">
       <div class="section-group">
         <div class="section-title">单聊配对 · 个人助手</div>
         <div class="section-hint">配对后直接在企业微信私聊机器人，可查询你名下所有门店的实时价格、告警与 AI 建议</div>
@@ -99,6 +99,17 @@
             第一步：在上方确认已添加企业微信机器人<br />
             第二步：点击下方生成配对口令，并把口令私聊发送给机器人即可完成绑定
           </div>
+          <div v-if="identityBotsLoading" class="section-hint small">正在加载可配对机器人…</div>
+          <div v-else-if="!identityBots.length" class="identity-desc warn">
+            暂无可交互机器人：请先在「机器人管理」添加，或联系管理员启用组织共享机器人。
+          </div>
+          <div v-else-if="identityBots.length > 1" class="pair-bot-select-row">
+            <select v-model="identityBotIndex" class="pair-bot-select">
+              <option v-for="(b, i) in identityBots" :key="b.id" :value="i">
+                {{ b.label || b.botIdMasked || b.id }}
+              </option>
+            </select>
+          </div>
           <div v-if="pairCodeState.code" class="pair-code-display">
             <div class="pair-code-val">{{ pairCodeState.code }}</div>
             <div class="pair-code-expire">有效至 {{ pairCodeExpiryText }}，过期需重新生成</div>
@@ -108,7 +119,7 @@
             </div>
           </div>
           <div v-else class="notify-ops">
-            <van-button size="small" type="primary" :loading="pairCodeLoading" @click="handleGenPairCode">
+            <van-button size="small" type="primary" :loading="pairCodeLoading" :disabled="identityBotsLoading || !identityBots.length" @click="handleGenPairCode">
               生成配对口令
             </van-button>
           </div>
@@ -271,6 +282,7 @@ import {
   updateBindingWebhook,
   updateBot,
   generateIdentityCode,
+  listIdentityBots,
   getIdentities,
   deleteIdentity,
   type AibotBotInfo,
@@ -306,6 +318,10 @@ const identities = ref<AibotIdentityInfo[]>([])
 const identityActive = computed(() => identities.value.find((i) => i.status === 'active') || null)
 const pairCodeLoading = ref(false)
 const pairCodeState = reactive({ code: '', expireAt: '' })
+const identityBots = ref<AibotBotInfo[]>([])
+const identityBotIndex = ref(0)
+const identityBotsLoading = ref(false)
+const pairTargetBot = computed(() => identityBots.value[identityBotIndex.value] || null)
 const pairCodeExpiryText = computed(() => {
   if (!pairCodeState.expireAt) return '15 分钟'
   const d = new Date(pairCodeState.expireAt)
@@ -313,15 +329,27 @@ const pairCodeExpiryText = computed(() => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 })
 
+async function loadIdentityBots() {
+  identityBotsLoading.value = true
+  try {
+    identityBots.value = await listIdentityBots()
+    identityBotIndex.value = 0
+  } catch {
+    identityBots.value = []
+  } finally {
+    identityBotsLoading.value = false
+  }
+}
+
 async function handleGenPairCode() {
-  const targetBot = sharedBots.value[0] || bots.value[0]
+  const targetBot = pairTargetBot.value
   if (!targetBot) {
-    showToast('暂无可用机器人，请先联系管理员配置')
+    showToast('暂无可交互机器人，请先在「机器人管理」添加或联系管理员')
     return
   }
   pairCodeLoading.value = true
   try {
-    const res = await generateIdentityCode(targetBot.botId)
+    const res = await generateIdentityCode(targetBot.id)
     pairCodeState.code = res.code
     pairCodeState.expireAt = res.expireAt
     showToast('口令已生成，请在企微私聊发给机器人')
@@ -431,12 +459,9 @@ async function load() {
     hasSharedBot.value = shared
 
     // 单聊身份加载
-    if (bots.value.length || hasSharedBot.value) {
-      const idRes = await getIdentities().catch(() => ({ identities: [] }))
-      identities.value = idRes.identities || []
-    } else {
-      identities.value = []
-    }
+    const idRes = await getIdentities().catch(() => ({ identities: [] }))
+    identities.value = idRes.identities || []
+    await loadIdentityBots()
   } catch (e: any) {
     showToast(e.message || '加载失败')
     bots.value = []
@@ -647,7 +672,10 @@ async function copyCode() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadIdentityBots()
+})
 </script>
 
 <style scoped>
@@ -682,7 +710,18 @@ onMounted(load)
   padding-left: 4px;
 }
 
-/* 弹窗样式 */
+.identity-desc.warn { color: #b45309; }
+.pair-bot-select-row { margin: 8px 0 4px; }
+.pair-bot-select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 14px;
+}
+
+
 .popup-title {
   font-size: 16px;
   font-weight: 700;

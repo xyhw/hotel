@@ -691,6 +691,32 @@ const GROUP_ONLY_INTENTS = new Set([
   'bind', 'bind_usage', 'unbind', 'chat_hotels', 'switch',
 ]);
 
+// 单聊下钻会话:key = `${botId}:${wecomUserid}` → { rows, ts }
+// 简版实现:进程内 Map + TTL,重启即失效(可接受,重发「全部门店」即可重建)
+const singleSession = new Map();
+const SINGLE_SESSION_TTL_MS = 30 * 60 * 1000;
+const SINGLE_SESSION_MAX = 1000;
+
+function rememberSingleMenu(botId, wecomUserid, rows) {
+  if (singleSession.size >= SINGLE_SESSION_MAX) {
+    // 简单淘汰:删除最早插入的一批,防内存无限增长
+    const keys = [...singleSession.keys()].slice(0, Math.ceil(SINGLE_SESSION_MAX * 0.1));
+    for (const k of keys) singleSession.delete(k);
+  }
+  singleSession.set(`${botId}:${wecomUserid}`, { rows, ts: Date.now() });
+}
+
+function takeSingleMenu(botId, wecomUserid) {
+  const key = `${botId}:${wecomUserid}`;
+  const s = singleSession.get(key);
+  if (!s) return null;
+  if (Date.now() - s.ts > SINGLE_SESSION_TTL_MS) {
+    singleSession.delete(key);
+    return null;
+  }
+  return s.rows;
+}
+
 // 单聊命令派生帮助文案(人视角)
 function singleHelpText() {
   return [
@@ -721,11 +747,11 @@ export async function handleSingleChat(frameInfo, deps) {
     console.error('[aibot] 单聊身份查询失败:', err.message);
   }
   const active = identity && identity.status === 'active' ? identity : null;
-  return handleSingleCommand(frameInfo, deps, active);
+  return handleSingleCommand(frameInfo, deps, active, wecomUserid);
 }
 
 // 单聊指令分发(已配对走人视角指令集,未配对走冷启动引导)
-async function handleSingleCommand(frameInfo, deps, identity) {
+async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') {
   // 未配对:先尝试口令配对,再回落冷启动引导
   if (!identity) {
     const raw = frameInfo?.frame?.body?.text?.content || '';
@@ -771,7 +797,23 @@ async function handleSingleCommand(frameInfo, deps, identity) {
       const alert = r.alertCount > 0 ? ` ｜ 🔴 ${r.alertCount} 条告警` : ' ｜ —';
       lines.push(`- ${r.hotelName || r.hotelId}：最低 ${price}${sold}${alert}`);
     }
+    lines.push('', '💡 回复序号可查看单店详情');
+    rememberSingleMenu(frameInfo?.botId, wecomUserid,
+      rows.map((r) => ({ hotelId: r.hotelId, hotelName: r.hotelName || r.hotelId })));
     return { kind: 'reply', content: lines.join('\n') };
+  }
+
+  // 简版下钻:纯数字(1~2 位)优先命中上一次「全部门店」列表
+  if (/^\d{1,2}$/.test(text)) {
+    const rows = takeSingleMenu(frameInfo?.botId, wecomUserid);
+    const idx = Number(text) - 1;
+    if (rows && idx >= 0 && idx < rows.length) {
+      const picked = rows[idx];
+      const ov = typeof deps.getOverview === 'function'
+        ? await deps.getOverview(identity.userId, picked.hotelId) : null;
+      return { kind: 'reply', content: fmtOverviewBlock(ov, picked) };
+    }
+    // 无上下文/越界:落回正常解析,不报错
   }
 
   const { intent } = parseIntent(text);

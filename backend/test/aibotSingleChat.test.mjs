@@ -262,3 +262,52 @@ describe('identity API 契约', () => {
     assert.ok(paths.some((p) => p === 'DELETE /identities/:id'));
   });
 });
+
+describe('单聊序号下钻（简版）', () => {
+  it('「全部门店」后回「1」→ 返回第 1 家店详情', async () => {
+    const deps = depsWithActive({
+      listAllHotelsOverview: async () => ([
+        { hotelId: 'h1', hotelName: '店A', minPrice: 300, soldOutRate: 10, alertCount: 0 },
+        { hotelId: 'h2', hotelName: '店B', minPrice: 400, soldOutRate: 0, alertCount: 0 },
+      ]),
+      getOverview: async (_uid, hotelId) => ({ hotelId, hotelName: '店A', minPrice: 300, roomCount: 5, alertCount: 0 }),
+    });
+    const menu = await handleSingleChat(singleFrame('全部门店', 'wecom-u1'), deps);
+    assert.match(menu.content, /回复序号/, '列表应提示可回序号下钻');
+    const detail = await handleSingleChat(singleFrame('1', 'wecom-u1'), deps);
+    assert.match(detail.content, /店A/, '应返回第 1 家店详情');
+    assert.match(detail.content, /概览|最低/);
+  });
+
+  it('无上下文时回「1」→ 不报错（走正常解析）', async () => {
+    const out = await handleSingleChat(singleFrame('1', 'wecom-u9'), depsWithActive());
+    assert.ok(out && typeof out.content === 'string');
+  });
+
+  it('越界「99」→ 不报错，走正常解析', async () => {
+    const deps = depsWithActive({
+      listAllHotelsOverview: async () => ([{ hotelId: 'h1', hotelName: '店A', minPrice: 300 }]),
+      getOverview: async () => ({}),
+    });
+    await handleSingleChat(singleFrame('全部门店', 'wecom-u2'), deps);
+    const out = await handleSingleChat(singleFrame('99', 'wecom-u2'), deps);
+    assert.ok(out && typeof out.content === 'string');
+  });
+
+  it('TTL 过期后回序号 → 走正常解析', async () => {
+    const deps = depsWithActive({
+      listAllHotelsOverview: async () => ([{ hotelId: 'h1', hotelName: '店A', minPrice: 300 }]),
+      getOverview: async () => ({}),
+    });
+    await handleSingleChat(singleFrame('全部门店', 'wecom-u3'), deps);
+    const clock = new Date(Date.now() + 31 * 60 * 1000);
+    const realNow = Date.now;
+    Date.now = () => clock.getTime();
+    try {
+      const out = await handleSingleChat(singleFrame('1', 'wecom-u3'), deps);
+      assert.ok(out && typeof out.content === 'string');
+    } finally {
+      Date.now = realNow;
+    }
+  });
+});

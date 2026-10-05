@@ -76,9 +76,16 @@ async function buildAdviceInsights(userId, hotelId, todayRec) {
     out.weekPosition = todayMin > mid ? '偏贵' : todayMin < mid ? '偏便宜' : '居中';
   }
 
-  // 对手动静:本条 nearby vs 昨日末采 nearby(按 name 配对,仅价差非零者)
+  // 对手动静:本条 nearby vs 昨日及以前最近一次非空 nearby 快照(按 name 配对,仅价差非零者)。
+  // 注意:主形态记录可能 nearby 为空(补采形态才带 nearby),须单独按 nearby 非空查询,
+  // 不能复用 yRec(它按 rooms 非空取,主形态,nearby 常为 [])。
   const curNearby = Array.isArray(todayRec?.nearby) ? todayRec.nearby : [];
-  const prevNearby = Array.isArray(yRec?.nearby) ? yRec.nearby : [];
+  let prevNearby = [];
+  if (curNearby.length) {
+    const prevNearbyRec = await ScrapeRecordModel.findOne({ userId, hotelId, scrapedAt: { $lt: dayStart }, nearby: { $exists: true, $ne: [] } })
+      .sort({ scrapedAt: -1 }).lean();
+    prevNearby = Array.isArray(prevNearbyRec?.nearby) ? prevNearbyRec.nearby : [];
+  }
   if (curNearby.length && prevNearby.length) {
     const prevMap = new Map(prevNearby.filter((n) => n.name && n.minPrice > 0).map((n) => [n.name, n.minPrice]));
     const moves = [];

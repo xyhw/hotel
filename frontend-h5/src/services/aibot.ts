@@ -26,6 +26,8 @@ export interface AibotBindingInfo {
   chatid: string
   webhookKeyBound: boolean
   webhookKeyMasked: string
+  alertMode: 'private' | 'both' | null
+  botLabel: string
   codeAlive: boolean
   codeExpireAt: string | null
   activatedAt: string | null
@@ -105,13 +107,18 @@ export async function deleteBinding(id: string): Promise<void> {
   await http.delete(`/api/aibot/bindings/${id}`)
 }
 
-export async function getAlertPushMode(): Promise<'group' | 'both'> {
+export async function getAlertPushMode(): Promise<'private' | 'both'> {
   const res = await http.get('/api/aibot/alert-mode')
   return res.data.mode
 }
 
-export async function setAlertPushMode(mode: 'group' | 'both'): Promise<void> {
+export async function setAlertPushMode(mode: 'private' | 'both'): Promise<void> {
   await http.patch('/api/aibot/alert-mode', { mode })
+}
+
+export async function setBindingAlertMode(id: string, mode: 'private' | 'both' | null): Promise<AibotBindingInfo> {
+  const res = await http.patch(`/api/aibot/bindings/${id}/alert-mode`, { mode })
+  return res.data.binding as AibotBindingInfo
 }
 
 // ---- 单聊身份配对（人视角）----

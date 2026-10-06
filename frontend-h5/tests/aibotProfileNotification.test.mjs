@@ -94,20 +94,34 @@ test('RobotNotice 所有弹窗 teleport 到 body(防被 tabbar 遮挡)', () => {
   assert.equal(popupCount, teleportCount, '每个 van-popup 都必须带 teleport="body"')
 })
 
-test('告警通知独立页:通知配置从账户安全页拆出', () => {
+test('告警通知独立页提供全局企微策略与播报频率', () => {
   const notify = read('../src/pages/NotifySettings.vue')
-  assert.ok(notify.includes('pushNotEnabled'), '应计算「已关闭但仍配 key」状态')
-  assert.ok(notify.includes('告警不会进群'), '必须明示后果,避免用户以为已生效')
-  assert.ok(notify.includes('恢复群推送'), '必须提供一键恢复')
-  assert.ok(notify.includes("saveChannel(null)"), '企微群通知应为默认选项')
-  assert.ok(notify.includes('企微群通知(默认)'), '默认选项应标注「默认」')
-  assert.ok(notify.includes('aibotActiveCount'), '应展示就绪通知群数量')
-  assert.ok(notify.includes('to="/robot-notice"'), '群通知详情应跳转机器人页')
-  // 职责单一:账户安全页不再持有通知逻辑
+  assert.ok(notify.includes('alertPushMode'), '应保存全局告警策略')
+  assert.ok(notify.includes('仅私聊'), '支持仅私聊模式')
+  assert.ok(notify.includes('群 + 私聊'), '支持群聊加私聊模式')
+  assert.ok(notify.includes('告警记录始终保存在应用内'), '应用内记录是基础能力且始终保留')
+  assert.equal((notify.match(/title="通知方式"/g) || []).length, 0, '旧通知方式重复区块应移除')
+  assert.ok(!notify.includes('应用内(关闭群推送)'), '应用内不可作为可选外部通知策略')
+  assert.ok(notify.includes('scrapeNotifyMode'), '应保留采集播报设置')
   const settings = read('../src/pages/Settings.vue')
-  assert.ok(!settings.includes('updateNotificationConfig'), '账户安全页不应再含通知配置逻辑')
-  assert.ok(!settings.includes('saveChannel'), '账户安全页不应再有通知方式切换')
-  assert.ok(settings.includes('账户安全'), '账户安全页应保留账户安全卡片')
+  assert.ok(!settings.includes('updateNotificationConfig'), '账户安全页不应包含通知配置逻辑')
+})
+
+test('逐门店告警策略支持继承、仅私聊与群加私聊', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  assert.ok(src.includes('setBindingAlertMode'), '应持久化逐店策略')
+  assert.ok(src.includes('跟随全局默认'), '门店可以继承全局策略')
+  assert.ok(src.includes('告警通知'), '门店行应显示告警策略')
+  assert.ok(src.includes('先发本店绑定群'), '双通模式说明应明确使用门店 Webhook')
+  assert.ok(src.includes('请先为该门店配置群 Webhook'), '未绑定群时阻止选择群加私聊')
+})
+
+test('机器人名称必填并用于群互动提示', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  assert.ok(src.includes('v-model="botForm.label"'), '机器人名称由配置表单管理')
+  assert.ok(src.includes('required'), '机器人名称标为必填')
+  assert.ok(src.includes('请填写机器人名称'), '保存前校验机器人名称')
+  assert.ok(src.includes('webhookState.botLabel'), '群配置提示使用绑定的机器人名称')
 })
 
 test('机器人凭证管理按角色分流:普通用户只看通知与共享机器人', () => {
@@ -116,7 +130,7 @@ test('机器人凭证管理按角色分流:普通用户只看通知与共享机�
   assert.ok(src.includes('getProfile'), '应从 profile 取角色')
   assert.ok(src.includes('v-if="isAdmin"'), '添加机器人按钮与创建说明应仅管理员可见')
   assert.ok(src.includes('群内交互机器人'), '普通用户无共享机器人时应说明现状而非留白')
-  assert.ok(!src.includes('兜底'), '文案不应暴露「兜底」等开发黑话')
+  assert.ok(src.includes('群不可用时由私聊兜底'), '应说明群通知失败时的私聊保障行为')
   assert.ok(src.includes('告警推送走群通知 · 群内互动走智能机器人'), '副标题应为用户语言,不含开发术语')
 })
 

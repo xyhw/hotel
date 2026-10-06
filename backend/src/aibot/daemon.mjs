@@ -315,7 +315,7 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
     // ---- 单聊身份（人视角）----
     getAlertPushMode: async (userId) => {
       const user = await User.findById(userId).select('alertPushMode').lean();
-      return user?.alertPushMode || 'group';
+      return user?.alertPushMode === 'both' || user?.alertPushMode === 'group' ? 'both' : 'private';
     },
     setAlertPushMode: async (userId, mode) => {
       await User.updateOne({ _id: userId }, { $set: { alertPushMode: mode } });

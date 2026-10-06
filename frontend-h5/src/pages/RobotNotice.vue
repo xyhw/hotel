@@ -71,7 +71,7 @@
         <template v-if="!isAdmin && !sharedBots.length">
           <div class="section-title">群内交互机器人</div>
           <div class="section-hint small">
-            暂无组织共享机器人。告警通知不受影响，直接在下方配置即可；群内 @ 机器人查询需联系管理员开通。
+            暂无组织共享机器人。企微告警私聊需先完成配对；群内互动需联系管理员开通。
           </div>
         </template>
       </div>
@@ -129,17 +129,6 @@
 
     <div class="card">
       <div class="section-group">
-        <div class="section-title">告警通知方式</div>
-        <div class="section-hint">没有群绑定时，告警会自动私聊发送</div>
-        <van-radio-group v-model="alertPushMode" direction="horizontal" @change="saveAlertPushMode">
-          <van-radio name="group">仅群通知</van-radio>
-          <van-radio name="both">群 + 私聊</van-radio>
-        </van-radio-group>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="section-group">
         <div class="section-title">消息通知 · 一店一群</div>
         <div class="section-hint">每家酒店绑定自己的群，价格告警自动推送到该店群</div>
 
@@ -151,14 +140,11 @@
             <van-tag :type="bindingTagType(row)" size="mini">{{ bindingStatusText(row) }}</van-tag>
           </div>
           <div class="dim-line">
-            <span :class="['dim', { ok: notifyReady(row) }]">
-              通知 {{ notifyReady(row) ? '✓' : '未配置' }}
-            </span>
+            <span :class="['dim', { ok: notifyReady(row) }]">群通知 {{ notifyReady(row) ? '✓' : '未配置' }}</span>
             <span class="dim-sep">·</span>
-            <span :class="['dim', { ok: interactReady(row) }]">
-              交互 {{ interactReady(row) ? '✓' : interactText(row) }}
-            </span>
+            <span :class="['dim', { ok: interactReady(row) }]">互动 {{ interactReady(row) ? '✓' : interactText(row) }}</span>
           </div>
+          <van-cell title="告警通知" :value="hotelAlertModeLabel(row)" is-link @click="openHotelAlertMode(row)" />
           <div v-if="row.binding && row.binding.status === 'active' && row.binding.lastMsgAt" class="notify-meta">
             群内最近活跃：{{ fromNow(row.binding.lastMsgAt) }}
           </div>
@@ -194,13 +180,31 @@
       </div>
     </div>
 
+    <van-popup teleport="body" v-model:show="hotelAlertModeVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
+      <div class="popup-title">{{ hotelAlertModeState.hotelName }} · 告警通知</div>
+      <van-radio-group v-model="hotelAlertModeState.mode" @change="saveHotelAlertMode">
+        <van-cell-group inset>
+          <van-cell title="跟随全局默认" clickable @click="saveHotelAlertMode(null)">
+            <template #right-icon><van-radio :name="null" /></template>
+          </van-cell>
+          <van-cell title="仅私聊" clickable @click="saveHotelAlertMode('private')">
+            <template #right-icon><van-radio name="private" /></template>
+          </van-cell>
+          <van-cell title="群 + 私聊" :label="notifyReady(hotelAlertModeState.row) ? '先发本店绑定群，之后私聊；群不可用时由私聊兜底' : '请先配置本店群 Webhook'" :clickable="notifyReady(hotelAlertModeState.row)" @click="notifyReady(hotelAlertModeState.row) && saveHotelAlertMode('both')">
+            <template #right-icon><van-radio name="both" :disabled="!notifyReady(hotelAlertModeState.row)" /></template>
+          </van-cell>
+        </van-cell-group>
+      </van-radio-group>
+    </van-popup>
+
     <!-- 弹窗: 添加/更换机器人 -->
     <van-popup teleport="body" v-model:show="botVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">{{ botForm.id ? '更换机器人凭证' : '添加机器人' }}</div>
       <van-field v-if="!botForm.id" v-model="botForm.botId" label="BotID" placeholder="企微机器人详情页的 Bot ID" />
       <van-field v-model="botForm.botSecret" label="Secret" type="password" placeholder="API 模式长连接 Secret" />
       <van-field v-model="botForm.shareLink" label="分享链接" placeholder="选填，用于生成加机器人二维码" />
-      <van-field v-model="botForm.label" label="备注名" placeholder="选填，如：郑州区机器人" />
+      <van-field v-model="botForm.label" label="机器人名称" placeholder="必填，如：郑州门店助手" required />
+      <div class="helper-text">群告警会提示成员 @ 此名称与系统互动。</div>
       <div v-if="isAdmin" class="helper-text" style="margin-top: 4px">
         添加后可在运营后台「机器人分组」分配给对应企微组织的用户组，按组隔离使用。
       </div>
@@ -223,8 +227,8 @@
         打开本店企微群 → 右上角群设置（「···」）→ 消息推送 → 添加 → 复制 Webhook 地址，
         粘贴到上面输入框即可（完整地址或仅 36 位 Key 都支持）。
       </div>
-      <div class="helper-text" v-if="webhookState.bound">
-        当前已配置：{{ webhookState.masked || '已配置' }}（来自群「消息推送」Webhook，与智能机器人互相独立）
+    <div v-if="webhookState.bound" class="helper-text">
+        当前已配置：{{ webhookState.masked || '已配置' }}（发送到该门店绑定群；群内互动请 @{{ webhookState.botLabel || '机器人' }}）
       </div>
       <div class="popup-actions" :class="{ single: !webhookState.bound }">
         <van-button v-if="webhookState.bound" block type="danger" plain @click="clearWebhook" :loading="webhookSaving">
@@ -250,7 +254,7 @@
         1. 把机器人拉进「{{ codeState.hotelName }}」的企微群<br />
         2. 在群里发送指令：
         <div class="cmd-copy-card" @click="copyCode">
-          <span class="cmd-text">@机器人 绑定 {{ codeState.code }}</span>
+          <span class="cmd-text">@{{ codeState.botLabel || '机器人' }} 绑定 {{ codeState.code }}</span>
           <span class="cmd-btn">复制指令</span>
         </div>
         3. 机器人回复「已绑定」即完成
@@ -281,7 +285,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { showConfirmDialog, showToast } from 'vant'
 import QRCode from 'qrcode'
 import { copyToClipboard } from '../utils/clipboard'
-import { getProfile } from '../services/profile'
+import { getNotificationConfig, getProfile } from '../services/profile'
 import {
   addBot,
   createBinding,
@@ -296,8 +300,7 @@ import {
   listIdentityBots,
   getIdentities,
   deleteIdentity,
-  getAlertPushMode,
-  setAlertPushMode,
+  setBindingAlertMode,
   type AibotBotInfo,
   type HotelBindingRow,
   type AibotIdentityInfo,
@@ -316,7 +319,7 @@ const botVisible = ref(false)
 const botSaving = ref(false)
 const botForm = reactive({ id: '', botId: '', botSecret: '', shareLink: '', label: '' })
 const codeVisible = ref(false)
-const codeState = reactive({ code: '', expireAt: '', hotelName: '' })
+const codeState = reactive({ code: '', expireAt: '', hotelName: '', botLabel: '' })
 const qrVisible = ref(false)
 const qrDataUrl = ref('')
 
@@ -324,18 +327,46 @@ const qrDataUrl = ref('')
 const webhookVisible = ref(false)
 const webhookSaving = ref(false)
 const webhookTesting = ref(false)
-const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', webhookKey: '', bound: false, masked: '' })
+const webhookState = reactive({ bindingId: '', hotelId: '', hotelName: '', botLabel: '', webhookKey: '', bound: false, masked: '' })
 
 // ---- 单聊配对（人视角）----
-const alertPushMode = ref<'group' | 'both'>('group')
+const alertPushMode = ref<'private' | 'both'>('private')
+const hotelAlertModeVisible = ref(false)
+const hotelAlertModeState = reactive<{ row: HotelBindingRow | null; hotelName: string; mode: 'private' | 'both' | null }>({ row: null, hotelName: '', mode: null })
 
-async function saveAlertPushMode(mode: 'group' | 'both') {
+function hotelAlertModeLabel(row: HotelBindingRow) {
+  const mode = row.binding?.alertMode
+  if (!mode) return `跟随全局（${alertPushMode.value === 'both' ? '群 + 私聊' : '仅私聊'}）`
+  return mode === 'both' ? '群 + 私聊' : '仅私聊'
+}
+
+function openHotelAlertMode(row: HotelBindingRow) {
+  hotelAlertModeState.row = row
+  hotelAlertModeState.hotelName = row.hotelName
+  hotelAlertModeState.mode = row.binding?.alertMode || null
+  hotelAlertModeVisible.value = true
+}
+
+async function saveHotelAlertMode(mode: 'private' | 'both' | null) {
+  const row = hotelAlertModeState.row
+  if (!row?.binding) {
+    if (mode === 'both') showToast('请先为该门店配置群 Webhook')
+    return
+  }
+  if (mode === 'both' && !notifyReady(row)) {
+    showToast('请先为该门店配置群 Webhook')
+    return
+  }
+  const previous = hotelAlertModeState.mode
+  hotelAlertModeState.mode = mode
   try {
-    await setAlertPushMode(mode)
-    showToast(mode === 'both' ? '已开启群 + 私聊双通知' : '已切换为仅群通知')
+    const binding = await setBindingAlertMode(row.binding.id, mode)
+    row.binding = binding
+    hotelAlertModeVisible.value = false
+    showToast('门店告警方式已更新')
   } catch (e: any) {
-    alertPushMode.value = mode === 'both' ? 'group' : 'both'
-    showToast(e.message || '保存告警通知方式失败')
+    hotelAlertModeState.mode = previous
+    showToast(e.message || '保存失败')
   }
 }
 
@@ -476,7 +507,8 @@ function fromNow(iso: string) {
 async function load() {
   loading.value = true
   try {
-    alertPushMode.value = await getAlertPushMode().catch(() => 'group')
+    const notificationConfig = await getNotificationConfig().catch(() => ({ alertPushMode: 'private' as const }))
+    alertPushMode.value = notificationConfig.alertPushMode
     const profileRes = await getProfile().catch(() => null)
     isAdmin.value = ['admin', 'super_admin'].includes(String(profileRes?.role || ''))
     const { hotels, bots: botList, hasSharedBot: shared } = await listHotelBindings()
@@ -509,6 +541,7 @@ function openBotEdit(b: AibotBotInfo) {
 }
 
 async function saveBot() {
+  if (!botForm.label.trim()) return showToast('请填写机器人名称')
   if (!botForm.id && !botForm.botId.trim()) return showToast('请填写 BotID')
   if (!botForm.botSecret.trim()) return showToast('请填写 Secret')
   botSaving.value = true
@@ -564,8 +597,8 @@ async function openQr(b: AibotBotInfo) {
   }
 }
 
-function showCode(result: { code: string; expireAt: string }, hotelName: string) {
-  Object.assign(codeState, { code: result.code, expireAt: result.expireAt, hotelName })
+function showCode(result: { code: string; expireAt: string }, hotelName: string, botLabel = '') {
+  Object.assign(codeState, { code: result.code, expireAt: result.expireAt, hotelName, botLabel })
   codeVisible.value = true
 }
 
@@ -575,6 +608,7 @@ async function openWebhook(row: HotelBindingRow) {
     bindingId: row.binding?.id || '',
     hotelId: row.hotelId,
     hotelName: row.hotelName,
+    botLabel: row.binding?.botLabel || bots.value[0]?.label || '机器人',
     webhookKey: '',
     bound: !!row.binding?.webhookKeyBound,
     masked: row.binding?.webhookKeyMasked || '',
@@ -653,7 +687,7 @@ async function clearWebhook() {
 async function startInteract(row: HotelBindingRow) {
   try {
     const res = await createBinding({ hotelId: row.hotelId })
-    showCode(res, row.hotelName)
+    showCode(res, row.hotelName, res.binding.botLabel)
     await load()
   } catch (e: any) {
     showToast(e.message || '绑定失败')
@@ -664,7 +698,7 @@ async function regenCode(row: HotelBindingRow) {
   if (!row.binding) return
   try {
     const res = await regenerateBindingCode(row.binding.id)
-    showCode(res, row.hotelName)
+    showCode(res, row.hotelName, row.binding.botLabel)
     await load()
   } catch (e: any) {
     showToast(e.message || '生成失败')
@@ -688,7 +722,7 @@ async function unbind(row: HotelBindingRow) {
 }
 
 async function copyCode() {
-  const text = `@机器人 绑定 ${codeState.code}`
+  const text = `@${codeState.botLabel || '机器人'} 绑定 ${codeState.code}`
   const success = await copyToClipboard(text)
   if (success) {
     showToast({ message: '已复制完整指令，粘贴到群里发送即可', duration: 2500 })
@@ -698,10 +732,7 @@ async function copyCode() {
   }
 }
 
-onMounted(() => {
-  load()
-  loadIdentityBots()
-})
+onMounted(load)
 </script>
 
 <style scoped>

@@ -175,8 +175,8 @@ export const INTENTS = [
     group: 'setting',
     label: '告警设置',
     usage: '告警设置',
-    aliases: ['告警设置', '通知设置', '双通知', '仅群通知', '仅群推送', '双推'],
-    desc: '查看或切换告警通知模式（单聊专属）',
+    aliases: ['告警设置', '通知设置', '双通知', '双推', '群+私聊', '仅私聊'],
+    desc: '查看或切换全局默认告警通知方式（单聊专属）',
     implemented: true,
   },
   {

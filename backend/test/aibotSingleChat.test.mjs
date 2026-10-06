@@ -176,20 +176,20 @@ describe('单聊指令集（已配对）', () => {
     }
   });
 
-  it('告警设置查询与双通知/仅群切换持久化', async () => {
-    let mode = 'group';
+  it('告警设置查询与双通/仅私聊切换持久化', async () => {
+    let mode = 'private';
     const deps = depsWithActive({
       getAlertPushMode: async () => mode,
       setAlertPushMode: async (_userId, next) => { mode = next; },
     });
     const shown = await handleSingleChat(singleFrame('告警设置'), deps);
-    assert.match(shown.content, /仅群通知/);
-    const both = await handleSingleChat(singleFrame('双通知'), deps);
-    assert.match(both.content, /已开启/);
+    assert.match(shown.content, /仅私聊/);
+    const both = await handleSingleChat(singleFrame('群+私聊'), deps);
+    assert.match(both.content, /群 \+ 私聊/);
     assert.equal(mode, 'both');
-    const group = await handleSingleChat(singleFrame('仅群通知'), deps);
-    assert.match(group.content, /仅群通知/);
-    assert.equal(mode, 'group');
+    const direct = await handleSingleChat(singleFrame('仅私聊'), deps);
+    assert.match(direct.content, /仅私聊/);
+    assert.equal(mode, 'private');
   });
 
   it('群聊发送告警设置提示在私聊处理', async () => {

@@ -13,8 +13,6 @@ import { getUserEntitlements } from '../services/entitlements.mjs';
 import { ensureBaselineAlertRules } from '../services/alertRuleDefaults.mjs';
 import { buildEmailVerifyUrl, buildPasswordResetUrl, sendEmailVerifyMail, sendPasswordResetMail } from '../services/authMail.mjs';
 import { authenticate } from '../middleware/auth.mjs';
-import { sendWecomBotTestMessage, normalizeWecomBotKey, maskWecomBotKey, parseMentionMobiles } from '../services/wecomBotService.mjs';
-
 const router = Router();
 const JWT_SECRET = (() => {
   if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
@@ -232,85 +230,56 @@ router.get('/me', authenticate, async (req, res) => {
   });
 });
 
-router.get('/me/notification-config', authenticate, async (req, res) => {
-  const u = await User.findById(req.user._id);
-  if (!u) return res.status(401).json({ error: '用户不存在' });
-  // 群通知(aibot)可用性:可用机器人(自己的 + 组织共享的 + 所属组的) + 通知就绪群数
-  const myGroups = await UserGroup.find({ userIds: u._id }).select('botRef').lean();
+// 群通知(aibot)可用性:可用机器人(自己的 + 组织共享的 + 所属组的) + 通知就绪群数
+async function countAibotAvailability(userId) {
+  const myGroups = await UserGroup.find({ userIds: userId }).select('botRef').lean();
   const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
-  const aibotBots = await AibotBot.countDocuments({
+  const aibotBotCount = await AibotBot.countDocuments({
     $or: [
-      { userId: u._id },
+      { userId },
       { shared: true },
       ...(groupBotIds.length ? [{ _id: { $in: groupBotIds } }] : []),
     ],
     status: 'active',
   });
-  const aibotBindings = await AibotBinding.countDocuments({
-    userId: u._id,
+  const aibotActiveCount = await AibotBinding.countDocuments({
+    userId,
     $or: [{ webhookKey: { $ne: '' } }, { status: 'active' }],
   });
+  return { aibotBotCount, aibotActiveCount };
+}
+
+// 全局告警策略与采集播报配置；个人群 Webhook 不再作为告警通道配置。
+router.get('/me/notification-config', authenticate, async (req, res) => {
+  const u = await User.findById(req.user._id);
+  if (!u) return res.status(401).json({ error: '用户不存在' });
+  const { aibotBotCount, aibotActiveCount } = await countAibotAvailability(u._id);
   res.json({
-    pushChannel: u.pushChannel || null,
-    wecomBotKeyBound: Boolean(u.wecomBotKey),
-    wecomBotKeyMasked: maskWecomBotKey(u.wecomBotKey),
-    wecomMentionMobile: u.wecomMentionMobile || '',
+    alertPushMode: u.alertPushMode === 'both' || u.alertPushMode === 'group' ? 'both' : 'private',
     scrapeNotifyMode: u.scrapeNotifyMode || 'every',
-    aibotBotCount: aibotBots,
-    aibotActiveCount: aibotBindings,
+    aibotBotCount,
+    aibotActiveCount,
   });
 });
 
-// 更新通知配置。约定:字段仅接受 pushChannel / wecomBotKey / wecomMentionMobile,
-// key 归一化后入库,任何响应只回脱敏形态;空串 key = 解绑并自动回落通道。
+// 更新全局告警策略与采集播报频率。
 router.patch('/me/notification-config', authenticate, async (req, res, next) => {
   try {
-    const { pushChannel, wecomBotKey, wecomMentionMobile, scrapeNotifyMode } = req.body || {};
+    const { alertPushMode, scrapeNotifyMode } = req.body || {};
     const u = await User.findById(req.user._id);
     if (!u) return res.status(401).json({ error: '用户不存在' });
 
+    if (['pushChannel', 'wecomBotKey', 'wecomMentionMobile'].some((key) => req.body?.[key] !== undefined)) {
+      return res.status(400).json({ error: '告警通道改由全局/门店告警策略配置，个人群 Webhook 已停用' });
+    }
+
     const update = {};
 
-    if (wecomBotKey !== undefined) {
-      const { error, key } = normalizeWecomBotKey(wecomBotKey);
-      if (error) return res.status(400).json({ error });
-      update.wecomBotKey = key;
-      if (key) {
-        update.wecomBotKeyUpdatedAt = new Date();
-        // 从未选过通道时自动开启,避免「配了 key 从不推」的静默失效。
-        // 已显式选择(aibot / wecom_bot)不覆盖,用户意愿优先。
-        if (u.pushChannel == null) update.pushChannel = 'wecom_bot';
-      } else {
-        update.pushChannel = null; // 解绑即回落,避免悬浮在已失效的 wecom_bot 通道上
+    if (alertPushMode !== undefined) {
+      if (!['private', 'both'].includes(alertPushMode)) {
+        return res.status(400).json({ error: 'alertPushMode 仅支持 private / both' });
       }
-    }
-
-    if (pushChannel !== undefined) {
-      // null 与 app 都表示「不推群」:null 是历史默认,app 是用户显式关闭。
-      if (pushChannel === null || pushChannel === 'app') update.pushChannel = pushChannel;
-      else if (pushChannel === 'wecom_bot') {
-        const currentKey = update.wecomBotKey !== undefined ? update.wecomBotKey : u.wecomBotKey;
-        if (!currentKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定企微群机器人' });
-        update.pushChannel = 'wecom_bot';
-      } else if (pushChannel === 'aibot') {
-        // 企微群通知(aibot):至少一个酒店群「通知就绪」(已配 webhookKey 或已激活交互群)。
-        // 机器人存在性由绑定创建时保证(绑定时必选机器人,删机器人受绑定计数拦截),不重复校验。
-        const ready = await AibotBinding.countDocuments({
-          userId: u._id,
-          $or: [{ webhookKey: { $ne: '' } }, { status: 'active' }],
-        });
-        if (!ready) {
-          return res.status(400).json({ error: '还没有就绪的通知群:请先在「我的 → 智能机器人与群通知」为酒店配置通知群' });
-        }
-        update.pushChannel = 'aibot';
-      } else {
-        return res.status(400).json({ error: 'pushChannel 仅支持 wecom_bot / aibot / app 或 null' });
-      }
-    }
-
-    if (wecomMentionMobile !== undefined) {
-      const arr = parseMentionMobiles(wecomMentionMobile);
-      update.wecomMentionMobile = arr.join(',');
+      update.alertPushMode = alertPushMode;
     }
 
     if (scrapeNotifyMode !== undefined) {
@@ -324,29 +293,13 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
       await User.findByIdAndUpdate(u._id, { $set: update });
     }
     const fresh = await User.findById(u._id);
-    const myGroups = await UserGroup.find({ userIds: u._id }).select('botRef').lean();
-    const groupBotIds = myGroups.map((g) => g.botRef).filter(Boolean);
-    const aibotBots = await AibotBot.countDocuments({
-      $or: [
-        { userId: u._id },
-        { shared: true },
-        ...(groupBotIds.length ? [{ _id: { $in: groupBotIds } }] : []),
-      ],
-      status: 'active',
-    });
-    const aibotBindings = await AibotBinding.countDocuments({
-      userId: u._id,
-      $or: [{ webhookKey: { $ne: '' } }, { status: 'active' }],
-    });
+    const { aibotBotCount, aibotActiveCount } = await countAibotAvailability(fresh._id);
     res.json({
       ok: true,
-      pushChannel: fresh.pushChannel || null,
-      wecomBotKeyBound: Boolean(fresh.wecomBotKey),
-      wecomBotKeyMasked: maskWecomBotKey(fresh.wecomBotKey),
-      wecomMentionMobile: fresh.wecomMentionMobile || '',
+      alertPushMode: fresh.alertPushMode === 'both' || fresh.alertPushMode === 'group' ? 'both' : 'private',
       scrapeNotifyMode: fresh.scrapeNotifyMode || 'every',
-      aibotBotCount: aibotBots,
-      aibotActiveCount: aibotBindings,
+      aibotBotCount,
+      aibotActiveCount,
     });
   } catch (err) {
     next(err);
@@ -354,19 +307,8 @@ router.patch('/me/notification-config', authenticate, async (req, res, next) => 
 });
 
 // 绑定自验证:立刻向企微群发一条测试消息,群内亲见才算绑定成功
-router.post('/me/wecom-bot/test', authenticate, async (req, res, next) => {
-  try {
-    const u = await User.findById(req.user._id);
-    if (!u?.wecomBotKey) return res.status(400).json({ error: 'webhook key 未配置,请先绑定' });
-    const result = await sendWecomBotTestMessage(u.wecomBotKey, { nickname: u.nickname || u.username || '' });
-    if (result.success) return res.json({ ok: true, message: '测试消息已发送,请到群里查看' });
-    res.status(502).json({
-      error: result.error || '发送失败',
-      errorType: result.errorType,
-    });
-  } catch (err) {
-    next(err);
-  }
+router.post('/me/wecom-bot/test', authenticate, async (_req, res) => {
+  res.status(410).json({ error: '个人群 Webhook 已停用，请在门店群绑定中配置群通知' });
 });
 
 router.patch('/profile', authenticate, async (req, res, next) => {

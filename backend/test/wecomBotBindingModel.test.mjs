@@ -3,26 +3,22 @@ import assert from 'node:assert/strict';
 
 import User from '../src/models/User.mjs';
 
-describe('User 模型 wecom_bot 绑定字段', () => {
-  it('schema 包含 wecomBotKey / wecomBotKeyUpdatedAt / pushChannel / wecomMentionMobile', () => {
+describe('User 全局告警策略字段', () => {
+  it('全局默认策略仅支持 private 与 both', () => {
+    const schemaPath = User.schema.paths.alertPushMode;
+    assert.ok(schemaPath, '缺少 alertPushMode');
+    assert.deepEqual(schemaPath.enumValues, ['private', 'both']);
+  });
+
+  it('新用户默认仅私聊', () => {
+    const user = new User({ username: 'alert-mode-default-user', passwordHash: 'x' });
+    assert.equal(user.alertPushMode, 'private');
+  });
+
+  it('User 不再存个人群 Webhook 告警路由字段', () => {
     const paths = Object.keys(User.schema.paths);
-    assert.ok(paths.includes('wecomBotKey'), '缺少 wecomBotKey');
-    assert.ok(paths.includes('wecomBotKeyUpdatedAt'), '缺少 wecomBotKeyUpdatedAt');
-    assert.ok(paths.includes('pushChannel'), '缺少 pushChannel');
-    assert.ok(paths.includes('wecomMentionMobile'), '缺少 wecomMentionMobile');
-  });
-
-  it('pushChannel 枚举仅允许 null 与 wecom_bot', () => {
-    const enumVals = User.schema.paths.pushChannel.enumValues;
-    assert.ok(enumVals.includes(null) || enumVals.includes('') || enumVals.length <= 2,
-      `pushChannel 枚举应只含 wecom_bot,实际: ${JSON.stringify(enumVals)}`);
-    assert.ok(enumVals.includes('wecom_bot'));
-  });
-
-  it('新建用户默认:未绑定 key、通道为空、无 @ 手机号', () => {
-    const u = new User({ username: 't-user', passwordHash: 'x' });
-    assert.equal(u.wecomBotKey, '');
-    assert.equal(u.pushChannel, null);
-    assert.equal(u.wecomMentionMobile, '');
+    for (const path of ['wecomBotKey', 'pushChannel', 'wecomMentionMobile']) {
+      assert.ok(!paths.includes(path), `不应继续保留 ${path}`);
+    }
   });
 });

@@ -46,11 +46,10 @@ export async function updatePassword(currentPassword: string, newPassword: strin
 
 // ---- 告警通知配置(企微群机器人) ----
 export interface NotificationConfig {
-  pushChannel: string | null
-  wecomBotKeyBound: boolean
-  wecomBotKeyMasked: string
-  wecomMentionMobile: string
+  alertPushMode: 'private' | 'both'
   scrapeNotifyMode?: 'every' | 'daily' | 'alerts_only'
+  aibotBotCount?: number
+  aibotActiveCount?: number
 }
 
 export async function getNotificationConfig(): Promise<NotificationConfig> {
@@ -59,9 +58,7 @@ export async function getNotificationConfig(): Promise<NotificationConfig> {
 }
 
 export async function updateNotificationConfig(payload: {
-  pushChannel?: string | null
-  wecomBotKey?: string
-  wecomMentionMobile?: string
+  alertPushMode?: 'private' | 'both'
   scrapeNotifyMode?: 'every' | 'daily' | 'alerts_only'
 }): Promise<NotificationConfig & { ok?: boolean }> {
   const res = await http.patch('/api/auth/me/notification-config', payload)

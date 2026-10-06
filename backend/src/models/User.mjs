@@ -28,21 +28,11 @@ const userSchema = new mongoose.Schema({
   },
 
   // ---- 告警推送通道配置 ----
-  // 企微群机器人 webhook key(完整 URL ?key= 后的 uuid 部分,入库前已归一化)。
-  // key 等同密码:泄漏即可向该群发消息。本地单机部署阶段入库不加密,
-  // API 输出一律脱敏(maskWecomBotKey);生产公网部署时需补加密存储(见 RUNBOOK 待办)。
-  wecomBotKey: { type: String, default: '' },
-  wecomBotKeyUpdatedAt: { type: Date, default: null },
-  // 首选告警通道:null=默认企微群通知(有群就推), 'aibot'=按店群通知,
-  // 'wecom_bot'=用户级群机器人, 'app'=显式关闭群推送(只留应用内)。
-  pushChannel: { type: String, enum: ['wecom_bot', 'aibot', 'app', null], default: null },
-  // wecom_bot 启用时可选:被 @ 的企微成员手机号,逗号分隔,最多 3 个
-  wecomMentionMobile: { type: String, default: '' },
-  // 采集播报频率:'every'=每次采集后播报(默认), 'daily'=仅每天生成 AI 日报,
+  // 企微私聊身份  // 采集播报频率:'every'=每次采集后播报(默认), 'daily'=仅每天生成 AI 日报,
   // 'alerts_only'=不播报常规采集,只保留告警通知
   scrapeNotifyMode: { type: String, enum: ['every', 'daily', 'alerts_only'], default: 'every' },
-  // 告警通知模式：group 仅群（默认），both 群 + 私聊双通知。无群时单聊兜底不受此设置影响。
-  alertPushMode: { type: String, enum: ['group', 'both'], default: 'group' },
+  // 告警策略:private 仅私聊,both 群优先并同时私聊;群失败时私聊兜底
+  alertPushMode: { type: String, enum: ['private', 'both'], default: 'private' },
 
   nickname: { type: String, default: '' },
   avatarUrl: { type: String, default: '' },

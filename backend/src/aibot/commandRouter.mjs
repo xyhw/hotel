@@ -1175,23 +1175,23 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
 
   if (intent === 'alert_setting') {
     const normalized = text.replace(/\s+/g, '');
-    if (normalized.includes('双通知') || normalized.includes('双推')) {
+    if (normalized.includes('双通知') || normalized.includes('双推') || normalized.includes('群+私聊')) {
       await deps.setAlertPushMode?.(identity.userId, 'both');
-      return { kind: 'reply', content: '✅ 已开启「群 + 私聊双通知」：告警在群提醒的同时，会私聊你一份。' };
+      return { kind: 'reply', content: '✅ 已切换为「群 + 私聊」：每家门店先通知绑定群，再通知你；群不可用时由私聊保障送达。' };
     }
-    if (normalized.includes('仅群')) {
-      await deps.setAlertPushMode?.(identity.userId, 'group');
-      return { kind: 'reply', content: '✅ 已切换为「仅群通知」：没有群绑定时，告警仍会自动私聊发送。' };
+    if (normalized.includes('仅私聊')) {
+      await deps.setAlertPushMode?.(identity.userId, 'private');
+      return { kind: 'reply', content: '✅ 已切换为「仅私聊」：告警只通知你本人，不发门店群。' };
     }
     const mode = await deps.getAlertPushMode?.(identity.userId);
     return { kind: 'reply', content: [
       '**🔔 告警通知设置**',
-      `当前模式：${mode === 'both' ? '群 + 私聊双通知' : '仅群通知（默认）'}`,
+      `当前默认：${mode === 'both' || mode === 'group' ? '群 + 私聊' : '仅私聊'}`,
       '',
-      '- 回复「双通知」：群提醒 + 私聊各一份',
-      '- 回复「仅群通知」：只推群',
+      '- 回复「群 + 私聊」：门店群成功通知后也私聊你；群失败时私聊保障送达',
+      '- 回复「仅私聊」：只通知你本人',
       '',
-      '💡 没有群绑定时，告警会自动私聊发送，不受此设置影响。',
+      '💡 可在 App 为单家门店单独设置通知方式。',
     ].join('\n') };
   }
 

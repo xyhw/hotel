@@ -52,7 +52,7 @@ describe('数据隔离与取数形态', () => {
       Alert.deleteMany({}),
       MonitorList.deleteMany({}),
     ]);
-    const bot = await AibotBot.create({ userId: OWNER, botId: 'bot-iso', botSecret: 's', status: 'active' });
+    const bot = await AibotBot.create({ userId: OWNER, botId: 'bot-iso', botSecret: 's', label: '隔离测试机器人', status: 'active' });
     await AibotBinding.create({
       userId: OWNER,
       hotelId: HOTEL,

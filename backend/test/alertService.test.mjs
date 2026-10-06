@@ -89,7 +89,7 @@ describe('alert service helpers', () => {
         sendWecomBotText: async () => ({ success: false }),
       };
       const result = await pushAlertNotification({ _id: 'u1' }, rule, 300, latest, prev, deps);
-      assert.equal(result.channel, 'single_fallback');
+      assert.equal(result.channel, 'single');
       assert.equal(sent[0].target.userid, 'wx-user');
       assert.equal(sent[0].target.botId, 'raw-bot');
     });
@@ -103,7 +103,7 @@ describe('alert service helpers', () => {
         sendAibotUserMsg: async (target, payload) => { sent.push({ target, payload }); return { ok: true }; },
         sendWecomBotText: async () => ({ success: false }),
       });
-      assert.equal(result.channel, 'single_fallback');
+      assert.equal(result.channel, 'single');
       assert.equal(sent.length, 1);
     });
 
@@ -115,7 +115,7 @@ describe('alert service helpers', () => {
         sendAibotUserMsg: async () => ({ ok: false }),
         sendWecomBotText: async () => ({ success: false }),
       });
-      assert.equal(result.skipped, 'no_channel');
+      assert.equal(result.skipped, 'no_private_identity');
     });
 
     it('有群绑定且 both 模式时群推成功后补发单聊', async () => {

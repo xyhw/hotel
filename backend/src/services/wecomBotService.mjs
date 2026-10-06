@@ -95,13 +95,14 @@ export async function sendWecomBotTestMessage(key, { nickname = '' } = {}, opts 
 
 // 分店群通知连通性测试:用户在「配置通知」里点「发送测试」时调用。
 // 带酒店名与时间戳,便于群内确认“哪个店的通道、何时打通”。
-export async function sendGroupBindingTestMessage(key, { hotelName = '' } = {}, opts = {}) {
+export async function sendGroupBindingTestMessage(key, { hotelName = '', botLabel = '' } = {}, opts = {}) {
   const ts = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
   const content = [
     '✅ 群通知配置成功',
     hotelName ? `🏨 门店: ${hotelName}` : '',
     `🕐 时间: ${ts}`,
     '本群将接收该门店的价格/库存告警推送。',
+    botLabel ? `需要与系统互动，请在群里 @「${botLabel}」后发送指令。` : '',
   ]
     .filter(Boolean)
     .join('\n');

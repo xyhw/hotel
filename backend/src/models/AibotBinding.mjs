@@ -16,6 +16,9 @@ const bindingSchema = new mongoose.Schema({
   // 使用哪台集团机器人推送(引用 AibotBot)
   botRef: { type: mongoose.Schema.Types.ObjectId, ref: 'AibotBot', default: null, index: true },
 
+  // 门店策略:null 跟随用户全局默认;private=仅私聊;both=门店群+私聊
+  alertMode: { type: String, enum: ['private', 'both', null], default: null },
+
   // 群会话:激活后由「绑定口令」流程写入
   chatid: { type: String, default: '' },
   status: { type: String, enum: ['pending', 'active', 'invalid'], default: 'pending', index: true },

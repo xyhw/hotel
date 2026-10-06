@@ -10,8 +10,8 @@ const botSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   botId: { type: String, required: true, trim: true },
   botSecret: { type: String, required: true, select: false, default: '' },
-  // 备注名(默认用 botId 尾号),多台机器人时便于区分
-  label: { type: String, default: '' },
+  // 机器人名称是群告警互动提示使用的系统内名称，配置必填
+  label: { type: String, required: true, trim: true },
   // 机器人分享链接(企微详情页获取,固定不变且不过期):用于前端渲染加机器人二维码
   shareLink: { type: String, default: '' },
   // 组织共享:true 时所有账号可见可用(仅超管可设);消息路由按口令/chatid 归属

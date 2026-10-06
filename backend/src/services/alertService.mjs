@@ -28,18 +28,16 @@ function roundAlertValue(n) {
   return Math.round(Number(n) * 100) / 100;
 }
 
-// 按用户配置分流推送通道。推送是异步增强，失败仅记日志，不影响告警落库。
-// wecom_bot:用户级企微群机器人;aibot:按酒店群通知(webhook 主腿,卡片兑底);
-// pushChannel 为空视为默认企微群通知:有群绑定走群,没有则回落用户级 webhook。
-// 只有用户显式选「应用内」(pushChannel=app)才纯应用内展示，静默跳过外部推送。
+// 应用内始终保存告警记录；企微提醒按全局/门店策略发送。
 export async function pushAlertNotification(user, rule, value, latest, prev, deps = defaultPushDeps()) {
-  if (user?.pushChannel === 'wecom_bot') {
-    return pushViaWecomBot(user, rule, value, latest, prev);
+  const binding = await deps.findActiveBindingByHotel?.(user?._id, latest?.hotelId);
+  const legacyBoth = user?.alertPushMode === 'both' || user?.alertPushMode === 'group';
+  const mode = binding?.alertMode || (legacyBoth ? 'both' : 'private');
+  if (mode === 'private') {
+    const single = await pushSingleNotification(user, rule, value, latest, prev, deps);
+    return single || { success: false, skipped: 'no_private_identity' };
   }
-  if (user?.pushChannel === 'app') {
-    return { success: false, skipped: 'app_only' };
-  }
-  return pushViaAibot(user, rule, value, latest, prev, deps);
+  return pushViaAibot(user, rule, value, latest, prev, deps, binding);
 }
 
 // aibot 通道依赖注入(守护进程外生产默认实现;测试注入桩)
@@ -55,7 +53,7 @@ function defaultPushDeps() {
         .select('+webhookKey').lean();
       if (!b) return null;
       const bot = b.botRef
-        ? await AibotBot.findOne({ _id: b.botRef }).select('+botSecret').lean()
+        ? await AibotBot.findOne({ _id: b.botRef }).select('botId label status').lean()
         : null;
       return { ...b, bot };
     },
@@ -126,120 +124,51 @@ async function pushSingleNotification(user, rule, value, latest, prev, deps) {
     { botId: identity.botId, userid: identity.wecomUserid },
     { content },
   );
-  return result?.ok === true ? { success: true, channel: 'single_fallback' } : null;
+  if (result?.ok !== true) return null;
+  return { success: true, channel: 'single' };
 }
 
 async function pushSingleSupplement(user, rule, value, latest, prev, deps) {
-  if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return;
-  const identity = await deps.findActiveIdentity(user?._id);
-  if (!identity?.botId || !identity.wecomUserid) return;
-  // 双推腿也用单聊专属文案(不是群文案原样转发):单聊场景要引导回复指令
-  const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
-  const content = buildSingleAlertContent(rule, value, latest, prev, severity);
-  const result = await deps.sendAibotUserMsg(
-    { botId: identity.botId, userid: identity.wecomUserid },
-    { content },
-  );
-  if (result?.ok !== true) console.warn('[alert] 单聊双推失败:', result?.error || '发送失败');
+  const result = await pushSingleNotification(user, rule, value, latest, prev, deps);
+  if (!result) console.warn('[alert] 单聊告警发送失败或用户未配对');
+  return result;
 }
 
-// 智能机器人分支(企微群通知):群 webhook 主腿、机器人卡片兜底。
-async function pushViaAibot(user, rule, value, latest, prev, deps) {
-  const binding = await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
-  if (binding === null || binding === undefined) {
-    const single = await pushSingleNotification(user, rule, value, latest, prev, deps);
-    if (single) return single;
-    if (user?.wecomBotKey) return pushViaWecomBot(user, rule, value, latest, prev);
-    return { success: false, skipped: 'no_channel' };
-  }
+// 双通时仅向该门店绑定的群 Webhook 发消息；缺失/失败均由个人单聊兜底。
+async function pushViaAibot(user, rule, value, latest, prev, deps, bindingOverride) {
+  const binding = bindingOverride ?? await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
+  const identity = await deps.findActiveIdentity?.(user?._id);
+  if (!identity?.botId || !identity.wecomUserid) return { success: false, skipped: 'no_private_identity' };
 
-  const type = resolveAlertType(rule.metric);
   const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
+  const botLabel = String(binding?.bot?.label || '').trim();
   const content = wecomBot.buildWecomAlertContent({
-    type,
+    type: resolveAlertType(rule.metric),
     severity,
     title: rule?.name || '监控告警',
     detail: buildAlertDetailText(rule, value, latest, prev),
     actionUrl: `/hotel/${latest?.hotelId || ''}`,
   });
-  const errors = [];
-  const bot = binding.bot || null;
-  const pushCtx = {
-    status: binding.status,
-    chatid: binding.chatid,
-    botId: bot?.botId || '',
-    webhookKey: binding.webhookKey,
-  };
+  const groupContent = [content, '', botLabel
+    ? `需要与系统互动，请在群里 @「${botLabel}」后发送指令。`
+    : '需要与系统互动，请在群里 @群内智能机器人后发送指令。'].join('\n');
 
-  // 腿1(主):群 webhook 消息推送(text + @手机号)——已配 key 即走此腿,成功即完成。
-  // 文案本身已带严重度 emoji,不再外加 🔔,避免「🔔 🔴【价格告警】」双图标。
-  let wecomOk = false;
-  if (pushCtx.webhookKey) {
-    const r = await deps.sendWecomBotText(pushCtx.webhookKey, {
-      content,
-      mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
-    });
-    wecomOk = r?.success === true;
-    if (!wecomOk) errors.push(`webhook: ${r?.error || '发送失败'}`);
-    // 成败都回写绑定:失败留红字,成功清掉历史红字。无桩时静默跳过(单测不强制)。
-    if (typeof deps.recordBindingPushError === 'function') {
-      await deps.recordBindingPushError(binding._id, wecomOk ? '' : (r?.error || 'webhook 发送失败'));
-    }
-    if (wecomOk) {
-      if ((user?.alertPushMode || 'group') === 'both') {
-        await pushSingleSupplement(user, rule, value, latest, prev, deps);
-      }
-      return { success: true };
-    }
-  }
-
-  // 腿2(兑底):无 webhookKey 或其失败时,aibot 告警卡片(仅已激活群 + 机器人可用)
-  let aibotOk = false;
-  if (pushCtx.status === 'active' && pushCtx.chatid && bot) {
-    const r = await deps.sendAibotAlertCard(pushCtx, { content, type, severity, ruleName: rule?.name, latest });
-    aibotOk = r?.ok === true;
-    if (!aibotOk) errors.push(`aibot: ${r?.error || '发送失败'}`);
-  } else if (bot === null || bot === undefined) {
-    errors.push('aibot: 机器人不可用(未配置或已删除)');
+  let groupOk = false;
+  let groupError = '';
+  if (binding?.webhookKey) {
+    const sent = await deps.sendWecomBotText(binding.webhookKey, { content: groupContent });
+    groupOk = sent?.success === true;
+    groupError = groupOk ? '' : sent?.error || 'webhook 发送失败';
+    await deps.recordBindingPushError?.(binding._id, groupError);
   } else {
-    errors.push('aibot: 群未激活(pending)');
+    groupError = '该门店未配置群 Webhook';
   }
 
-  if (aibotOk) {
-    if ((user?.alertPushMode || 'group') === 'both') {
-      await pushSingleSupplement(user, rule, value, latest, prev, deps);
-    }
-    // webhookKey 存在但 webhook 失败、卡片兑底成功 → partial(主通道异常已兑底)
-    return { success: true, partial: pushCtx.webhookKey ? true : undefined, error: errors.length ? errors.join('; ') : undefined };
-  }
-
-  // 双腿全失败:兜底用户级 webhook,再不济才算失败
-  if (user?.wecomBotKey) return pushViaWecomBot(user, rule, value, latest, prev);
-  return { success: false, error: errors.join('; ') || 'aibot 通道发送失败' };
-}
-
-// 企微群机器人分支
-async function pushViaWecomBot(user, rule, value, latest, prev) {
-  if (!user?.wecomBotKey) return { success: false, skipped: 'no_wecom_key' };
-
-  const type = resolveAlertType(rule.metric);
-  const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
-  const content = wecomBot.buildWecomAlertContent({
-    type,
-    severity,
-    title: rule?.name || '监控告警',
-    detail: buildAlertDetailText(rule, value, latest, prev),
-    actionUrl: `/hotel/${latest?.hotelId || ''}`,
-  });
-
-  const res = await wecomBot.sendWecomBotText(user.wecomBotKey, {
-    content,
-    mentionedMobileList: wecomBot.parseMentionMobiles(user.wecomMentionMobile),
-  });
-  if (!res.success) {
-    console.error('[alert] 企微推送失败:', res.errorType, res.error);
-  }
-  return res;
+  const single = await pushSingleSupplement(user, rule, value, latest, prev, deps);
+  if (groupOk && single) return { success: true, channels: ['group', 'single'] };
+  if (groupOk) return { success: true, partial: true, channels: ['group'], error: '私聊保底发送失败' };
+  if (single) return { success: true, partial: true, channels: ['single'], error: groupError };
+  return { success: false, error: `${groupError}; 私聊保底发送失败` };
 }
 
 // 告警详情文案:由规则与新旧值拼出人类可读的一行描述

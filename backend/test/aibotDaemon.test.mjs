@@ -85,7 +85,7 @@ describe('aibot daemon 接线契约', () => {
   });
 
   async function createBot(botId, over = {}) {
-    return AibotBot.create({ userId, botId, botSecret: 'secret-1', status: 'active', ...over });
+    return AibotBot.create({ userId, botId, botSecret: 'secret-1', label: over.label || `测试机器人-${botId}`, status: 'active', ...over });
   }
 
   it('start 时为所有 active 机器人建立连接(与是否已有绑定无关)', async () => {

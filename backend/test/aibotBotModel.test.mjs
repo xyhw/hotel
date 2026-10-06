@@ -12,6 +12,7 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
       assert.ok(paths.includes(f), `缺少字段 ${f}`);
     }
     assert.equal(AibotBot.schema.paths.shared.options.default, false, 'shared 默认 false');
+    assert.equal(AibotBot.schema.paths.label.isRequired, true, 'label 必填:群告警互动提示依赖系统内机器人名');
   });
 
   it('status 枚举: active | invalid', () => {
@@ -36,6 +37,7 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
         userId: new mongoose.Types.ObjectId(),
         botId: `bot-sec-${Date.now()}`,
         botSecret: 'SECRET-PLAIN-TEXT',
+        label: '密文查询测试机',
       });
       const found = await AibotBot.findOne({ _id: doc._id });
       assert.equal(found.botSecret, undefined, '默认查询不得返回 botSecret');
@@ -57,15 +59,15 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
     try {
       // 唯一索引必须已建(并发跑全量时索引可能尚未构建,导致重复插入不报错)
       await AibotBot.syncIndexes();
-      await AibotBot.create({ userId, botId, botSecret: 's1' });
+      await AibotBot.create({ userId, botId, botSecret: 's1', label: '唯一索引测试机A' });
       await assert.rejects(
-        () => AibotBot.create({ userId, botId, botSecret: 's2' }),
+        () => AibotBot.create({ userId, botId, botSecret: 's2', label: '唯一索引测试机B' }),
         /duplicate key|E11000/,
         '同账号重复登记必须被拒绝',
       );
       // 跨账号同 botId 也必须拒绝:两账号同凭证会在 daemon 建两条长连接互踢
       await assert.rejects(
-        () => AibotBot.create({ userId: new mongoose.Types.ObjectId(), botId, botSecret: 's3' }),
+        () => AibotBot.create({ userId: new mongoose.Types.ObjectId(), botId, botSecret: 's3', label: '唯一索引测试机C' }),
         /duplicate key|E11000/,
         '跨账号同 botId 重复登记必须被拒绝',
       );
@@ -74,6 +76,7 @@ describe('AibotBot 模型(集团级机器人凭证)', () => {
         userId: new mongoose.Types.ObjectId(),
         botId: `bot-shared-${Date.now()}`,
         botSecret: 's4',
+        label: '共享标记测试机',
         shared: true,
       });
       assert.equal(sharedBot.shared, true, 'shared 标记应可写入');

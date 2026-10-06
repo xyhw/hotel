@@ -110,6 +110,7 @@ function formatBinding(binding) {
     chatid: binding.chatid || '',
     webhookKeyBound: Boolean(binding.webhookKey),
     webhookKeyMasked: maskWecomBotKey(binding.webhookKey),
+    alertMode: binding.alertMode || null,
     codeAlive,
     codeExpireAt: codeAlive ? codeExpireAt : null,
     activatedAt: binding.activatedAt || null,
@@ -141,6 +142,8 @@ router.get('/bots', authenticate, async (req, res, next) => {
 router.post('/bots', authenticate, async (req, res, next) => {
   try {
     const { botId, botSecret, label, shareLink, shared } = req.body || {};
+    const botLabel = String(label || '').trim();
+    if (!botLabel) return res.status(400).json({ error: '请填写机器人名称' });
     const id = String(botId || '').trim();
     const secret = String(botSecret || '').trim();
     if (!id) return res.status(400).json({ error: '请填写机器人 BotID' });
@@ -170,7 +173,7 @@ router.post('/bots', authenticate, async (req, res, next) => {
       userId: req.user._id,
       botId: id,
       botSecret: secret,
-      label: String(label || '').trim() || `机器人 ${maskBotId(id)}`,
+      label: botLabel,
       shareLink: String(shareLink || '').trim(),
       shared: wantShared,
       status: 'active',
@@ -201,7 +204,11 @@ router.patch('/bots/:id', authenticate, async (req, res, next) => {
       update.status = 'active'; // 换 secret 视为重新启用
       update.lastError = '';
     }
-    if (label !== undefined) update.label = String(label || '').trim();
+    if (label !== undefined) {
+      const botLabel = String(label || '').trim();
+      if (!botLabel) return res.status(400).json({ error: '机器人名称不能为空' });
+      update.label = botLabel;
+    }
     if (shareLink !== undefined) update.shareLink = String(shareLink || '').trim();
     if (shared !== undefined) {
       if (!isAdminUser) return res.status(403).json({ error: '仅管理员可调整共享状态' });
@@ -245,13 +252,18 @@ router.get('/bindings', authenticate, async (req, res, next) => {
   try {
     const hotels = await MonitorList.find({ userId: req.user._id }).sort({ addedAt: 1 }).lean();
     const bindings = await AibotBinding.find({ userId: req.user._id }).select('+webhookKey');
-    const byHotel = new Map(bindings.map((b) => [b.hotelId, b]));
-    const rows = hotels.map((h) => ({
-      hotelId: h.hotelId,
-      hotelName: h.name || h.hotelId,
-      isActive: h.isActive !== false,
-      binding: formatBinding(byHotel.get(h.hotelId)),
-    }));
+      const bindingBots = await AibotBot.find({ _id: { $in: bindings.map((b) => b.botRef).filter(Boolean) } }).select('_id label').lean();
+      const bindingBotLabels = new Map(bindingBots.map((bot) => [String(bot._id), bot.label || '']));
+      const byHotel = new Map(bindings.map((b) => [b.hotelId, b]));
+      const rows = hotels.map((h) => {
+        const binding = byHotel.get(h.hotelId);
+        return {
+          hotelId: h.hotelId,
+          hotelName: h.name || h.hotelId,
+          isActive: h.isActive !== false,
+          binding: binding ? { ...formatBinding(binding), botLabel: bindingBotLabels.get(String(binding.botRef)) || '' } : null,
+        };
+      });
     const filter = await visibleBotFilter(req.user._id);
     const bots = await AibotBot.find(filter).sort({ shared: 1, createdAt: 1 });
     const groupMap = await attachGroupNames(bots);
@@ -313,12 +325,15 @@ router.post('/bindings', authenticate, async (req, res, next) => {
       bindingCodeExpireAt: new Date(Date.now() + BINDING_CODE_TTL_MS),
     });
 
-    res.status(201).json({
-      binding: formatBinding(await AibotBinding.findById(binding._id).select('+webhookKey')),
-      code,
-      expireAt: binding.bindingCodeExpireAt,
-      guide: `把机器人拉进本店群,在群里发送:@机器人 绑定 ${code}`,
-    });
+      const boundBot = await AibotBot.findById(bot._id).select('_id label').lean();
+      const bindingView = formatBinding(await AibotBinding.findById(binding._id).select('+webhookKey'));
+      bindingView.botLabel = boundBot?.label || '';
+      res.status(201).json({
+        binding: bindingView,
+        code,
+        expireAt: binding.bindingCodeExpireAt,
+        guide: `把机器人拉进本店群,在群里发送:@${bindingView.botLabel || '机器人'} 绑定 ${code}`,
+      });
   } catch (err) {
     next(err);
   }
@@ -343,18 +358,37 @@ router.post('/bindings/:id/code', authenticate, async (req, res, next) => {
       },
     );
     const fresh = await AibotBinding.findById(binding._id).select('+webhookKey');
+    const bot = binding.botRef ? await AibotBot.findById(binding.botRef).select('label').lean() : null;
+    const bindingView = formatBinding(fresh);
+    bindingView.botLabel = bot?.label || '';
     res.json({
-      binding: formatBinding(fresh),
+      binding: bindingView,
       code,
       expireAt: fresh.bindingCodeExpireAt,
-      guide: `把机器人拉进本店群,在群里发送:@机器人 绑定 ${code}`,
+      guide: `把机器人拉进本店群,在群里发送:@${bindingView.botLabel || '机器人'} 绑定 ${code}`,
     });
   } catch (err) {
     next(err);
   }
 });
 
-// 设置/清除该绑定的群 webhook key(企微「消息推送」机器人:告警主通道,支持@手机号)
+// 设置单店告警策略:null 跟随全局,private 仅私聊,both 门店群+私聊。
+router.patch('/bindings/:id/alert-mode', authenticate, async (req, res, next) => {
+  try {
+    const binding = await AibotBinding.findOne({ _id: req.params.id, userId: req.user._id });
+    if (!binding) return res.status(404).json({ error: '绑定不存在' });
+    const mode = req.body?.mode;
+    if (mode !== null && !['private', 'both'].includes(mode)) {
+      return res.status(400).json({ error: 'mode 仅支持 private / both 或 null' });
+    }
+    await AibotBinding.updateOne({ _id: binding._id }, { $set: { alertMode: mode } });
+    res.json({ ok: true, alertMode: mode });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 设置/清除该绑定的群 webhook key(企微「消息推送」机器人:群通知通道,支持@手机号)
 // 传空串=清除。支持贴完整 webhook 地址或只贴 36 位 key。
 router.patch('/bindings/:id/webhook', authenticate, async (req, res, next) => {
   try {
@@ -368,11 +402,6 @@ router.patch('/bindings/:id/webhook', authenticate, async (req, res, next) => {
       if (error) return res.status(400).json({ error });
       // 换 key 视为通道修复,清掉上次推送失败留下的红字
       await AibotBinding.updateOne({ _id: binding._id }, { $set: { webhookKey: key, lastError: '' } });
-      // 从未选过通道时自动切到企微群通知。已显式选择不覆盖。
-      const owner = await User.findById(req.user._id).select('pushChannel');
-      if (owner && owner.pushChannel == null) {
-        await User.updateOne({ _id: owner._id }, { $set: { pushChannel: 'aibot' } });
-      }
     }
     const fresh = await AibotBinding.findById(binding._id).select('+webhookKey');
     res.json({ binding: formatBinding(fresh) });
@@ -388,7 +417,11 @@ router.post('/bindings/:id/webhook/test', authenticate, async (req, res, next) =
     const binding = await AibotBinding.findOne({ _id: req.params.id, userId: req.user._id }).select('+webhookKey');
     if (!binding) return res.status(404).json({ error: '绑定不存在' });
     if (!binding.webhookKey) return res.status(400).json({ error: '尚未配置群 Webhook,请先粘贴地址或 Key 并保存' });
-    const result = await sendGroupBindingTestMessage(binding.webhookKey, { hotelName: binding.hotelName || '' });
+    const bot = binding.botRef ? await AibotBot.findById(binding.botRef).select('label').lean() : null;
+    const result = await sendGroupBindingTestMessage(binding.webhookKey, {
+      hotelName: binding.hotelName || '',
+      botLabel: bot?.label || '',
+    });
     if (result.success) return res.json({ ok: true, message: '测试消息已发送,请到群里查看' });
     res.status(502).json({
       error: result.errorType === 'invalid_key' ? 'Webhook 已失效,请在群里重新复制「消息推送」地址' : result.error || '发送失败',
@@ -411,15 +444,15 @@ router.delete('/bindings/:id', authenticate, async (req, res, next) => {
   }
 });
 
-// 告警通知模式：供 H5 与单聊指令共享的用户级设置。
+// 告警通知模式：供 H5 与单聊指令共享的用户级默认设置。
 router.get('/alert-mode', authenticate, async (req, res) => {
-  res.json({ mode: req.user.alertPushMode || 'group' });
+  res.json({ mode: req.user.alertPushMode === 'both' || req.user.alertPushMode === 'group' ? 'both' : 'private' });
 });
 
 router.patch('/alert-mode', authenticate, async (req, res, next) => {
   try {
     const { mode } = req.body || {};
-    if (!['group', 'both'].includes(mode)) return res.status(400).json({ error: 'mode 仅支持 group / both' });
+    if (!['private', 'both'].includes(mode)) return res.status(400).json({ error: 'mode 仅支持 private / both' });
     await User.updateOne({ _id: req.user._id }, { $set: { alertPushMode: mode } });
     res.json({ ok: true, mode });
   } catch (err) {

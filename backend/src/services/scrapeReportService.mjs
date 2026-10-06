@@ -7,7 +7,7 @@ import AibotBot from '../models/AibotBot.mjs';
 import OperationLog from '../models/OperationLog.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import MonitorList from '../models/MonitorList.mjs';
-import { sendWecomBotMarkdown, sendWecomBotText, frontendUrl } from './wecomBotService.mjs';
+import { sendWecomBotMarkdown, frontendUrl } from './wecomBotService.mjs';
 import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
 
 // 播报频率三档
@@ -40,8 +40,6 @@ function defaultDeps() {
     findMonitor: async (userId, hotelId) =>
       MonitorList.findOne({ userId, hotelId }).lean(),
     sendMarkdown: async (key, content) => sendWecomBotMarkdown(key, { content }),
-    sendText: async (key, content, mobileList) =>
-      sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
     // aibot 长连接主动推送：走连接池 sendMessage（连接不在/已死时返回 ok:false，不抛异常）
     // 出站前过 formatForAibot:长连接 markdown 渲染弱,去掉 **加粗**/--- 分割线/列表符,防错乱
     sendViaAibot: async (botId, chatid, content) => {
@@ -322,19 +320,6 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
         const r = await deps.sendMarkdown(channel.key, content);
         ok = r?.success !== false;
         if (!ok) sendError = r?.error || 'webhook 推送失败';
-      } else {
-        const content = buildScrapeReportContent({
-          hotelName: cur.hotelName || monitor?.hotelName || '门店',
-          date: dayjs(cur.scrapedAt).format('YYYY-MM-DD HH:mm'),
-          record: cur,
-          prevRecord: prev,
-          monitor,
-          dailyAdviceLine: null,
-          viaChannel: 'webhook',
-        });
-        const r = await deps.sendText(channel.key, content, channel.mobileList || []);
-        ok = r?.success !== false;
-        if (!ok) sendError = r?.error || '推送失败';
       }
     }
 

@@ -6,7 +6,7 @@ import User from '../models/User.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import { resolveReportChannel, shanghaiHour, shanghaiDayStart } from './scrapeReportService.mjs';
-import { sendWecomBotMarkdown, sendWecomBotText } from './wecomBotService.mjs';
+import { sendWecomBotMarkdown } from './wecomBotService.mjs';
 import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
 
 function defaultDeps() {
@@ -33,7 +33,6 @@ function defaultDeps() {
       }),
     logOp: async (doc) => OperationLog.create(doc),
     sendMarkdown: async (key, content) => sendWecomBotMarkdown(key, { content }),
-    sendText: async (key, content, mobileList) => sendWecomBotText(key, { content, mentionedMobileList: mobileList }),
     // aibot 长连接主动推送（与采集播报同构；出站前过 formatForAibot 防渲染错乱）
     sendViaAibot: async (botId, chatid, content) => {
       const { sendAibotMarkdown } = await import('../aibot/outbound.mjs');
@@ -187,10 +186,6 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
       const r = await deps.sendMarkdown(channel.key, content);
       ok = r?.success !== false;
       if (!ok) sendError = r?.error || 'webhook 推送失败';
-    } else {
-      const r = await deps.sendText(channel.key, content, channel.mobileList || []);
-      ok = r?.success !== false;
-      if (!ok) sendError = r?.error || '推送失败';
     }
 
     await deps.logOp({

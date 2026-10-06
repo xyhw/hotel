@@ -9,7 +9,6 @@ import {
   buildWecomAlertContent,
   normalizeWecomBotKey,
   maskWecomBotKey,
-  parseMentionMobiles,
   frontendUrl,
   WECOM_BOT_MAX_PER_MIN,
   resetWecomBotRateStateForTest,
@@ -232,23 +231,6 @@ describe('key 归一化与脱敏', () => {
   it('maskWecomBotKey 保留首尾 4 位', () => {
     assert.equal(maskWecomBotKey('693a91f6-1111-2222-3333-444455556666'), '693a****6666');
     assert.equal(maskWecomBotKey(''), '');
-  });
-});
-
-describe('parseMentionMobiles 手机号解析', () => {
-  it('逗号分隔转数组,过滤非法项', () => {
-    assert.deepEqual(parseMentionMobiles('13800001111, 13900002222'), ['13800001111', '13900002222']);
-    assert.deepEqual(parseMentionMobiles('13800001111,abc,'), ['13800001111']);
-  });
-
-  it('空串返回空数组', () => {
-    assert.deepEqual(parseMentionMobiles(''), []);
-    assert.deepEqual(parseMentionMobiles(null), []);
-  });
-
-  it('超过 3 个只取前 3 个', () => {
-    const arr = parseMentionMobiles('13800000001,13800000002,13800000003,13800000004');
-    assert.equal(arr.length, 3);
   });
 });
 

@@ -174,12 +174,3 @@ export function maskWecomBotKey(key) {
   if (k.length <= 8) return '****';
   return `${k.slice(0, 4)}****${k.slice(-4)}`;
 }
-
-// @ 提醒手机号:逗号分隔,过滤非法项,最多 3 个(群机器人 mention 场景足够)
-export function parseMentionMobiles(input) {
-  const s = String(input || '');
-  if (!s.trim()) return [];
-  return [...new Set(
-    s.split(/[,，]/).map((x) => x.trim()).filter((x) => /^1\d{10}$/.test(x)),
-  )].slice(0, 3);
-}

@@ -7,7 +7,7 @@ import AibotBot from '../models/AibotBot.mjs';
 import OperationLog from '../models/OperationLog.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import MonitorList from '../models/MonitorList.mjs';
-import { sendWecomBotMarkdown, sendWecomBotText, parseMentionMobiles, frontendUrl } from './wecomBotService.mjs';
+import { sendWecomBotMarkdown, sendWecomBotText, frontendUrl } from './wecomBotService.mjs';
 import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
 
 // 播报频率三档
@@ -102,7 +102,7 @@ export function shanghaiDayStart(date = new Date()) {
   return new Date(`${dayStr}T00:00:00.000+08:00`);
 }
 
-// 解析可用推送通道（方案C）：长连接优先 → 群绑定 webhook 回落 → 用户级群机器人
+// 解析可用推送通道（方案C）：长连接优先 → 群绑定 webhook 回落
 // aibot 长连接可被回复（用户能 @机器人 追问）；webhook 消息无法被回复，仅作回落。
 // deps 允许部分注入：与 defaultDeps 合并，调用方不必重复声明不需要改写的依赖。
 // （此前 aiDailyReportService 把缺 findActiveBindingByHotel 的 deps 整个传入 →
@@ -134,14 +134,8 @@ export async function resolveReportChannel(user, hotelId, deps = {}) {
       hotelName: binding.hotelName || '',
     };
   }
-  // 通道3（回落）：用户级群机器人
-  if (user.wecomBotKey) {
-    return {
-      kind: 'user',
-      key: user.wecomBotKey,
-      mobileList: parseMentionMobiles(user.wecomMentionMobile),
-    };
-  }
+  // 用户级群机器人通道（通道3）已随告警策略重构下线：
+  // User 不再存 wecomBotKey/wecomMentionMobile，群通知一律走门店绑定 webhook。
   return null;
 }
 

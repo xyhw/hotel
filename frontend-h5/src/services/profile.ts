@@ -65,7 +65,3 @@ export async function updateNotificationConfig(payload: {
   return res.data
 }
 
-export async function testWecomBot(): Promise<{ ok: boolean; message?: string; error?: string; errorType?: string }> {
-  const res = await http.post('/api/auth/me/wecom-bot/test')
-  return res.data
-}

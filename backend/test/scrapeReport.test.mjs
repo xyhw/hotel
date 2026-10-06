@@ -87,7 +87,7 @@ describe('采集播报:频率档位', () => {
   it('every 档 + 无群通道 + 有身份 → 单聊腿推（channelKind=single_only）', async () => {
     const userMsg = [];
     const deps = {
-      findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true, wecomBotKey: '' }),
+      findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true }),
       findActiveBindingByHotel: async () => null,
       findRecord: async () => ({ _id: 'r4', hotelName: '某店', scrapedAt: new Date(), minPrice: 300, avgPrice: 350, maxPrice: 400, soldOutRate: 0.1, rooms: [], nearby: [] }),
       findPrevRecord: async () => null,
@@ -105,7 +105,7 @@ describe('采集播报:频率档位', () => {
 
   it('无群通道 + 无身份 → skipped no_channel', async () => {
     const deps = {
-      findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true, wecomBotKey: '' }),
+      findUser: async () => ({ _id: 'u1', scrapeNotifyMode: 'every', isActive: true }),
       findActiveBindingByHotel: async () => null,
       findActiveIdentity: async () => null,
     };
@@ -116,7 +116,7 @@ describe('采集播报:频率档位', () => {
 
 describe('采集播报:通道优先级', () => {
   it('优先取长连接(aibot)绑定:有 chatid 即走 aibot 通道', async () => {
-    const user = { _id: 'u1', wecomBotKey: 'user-key' };
+    const user = { _id: 'u1' };
     const deps = {
       findActiveBindingByHotel: async () => ({
         chatid: 'wr-chat-1',
@@ -142,13 +142,13 @@ describe('采集播报:通道优先级', () => {
     assert.equal(ch.key, 'binding-key');
   });
 
-  it('无绑定回落到用户级 key（@手机号用用户自己的配置）', async () => {
-    const user = { _id: 'u1', wecomBotKey: 'user-key', wecomMentionMobile: '13800000000' };
+  it('回归守护：存量脏数据 user.wecomBotKey 不再产生通道（用户级群机器人已下线）', async () => {
+    // 旧 schema 的 wecomBotKey/wecomMentionMobile 已删除，此处模拟历史文档残留数据，
+    // 必须被忽略（不再回落到用户级群机器人），群通知一律走门店绑定 webhook。
+    const user = { _id: 'u1', wecomBotKey: 'legacy-key', wecomMentionMobile: '13800000000' };
     const deps = { findActiveBindingByHotel: async () => null };
     const ch = await resolveReportChannel(user, 'h1', deps);
-    assert.equal(ch.kind, 'user');
-    assert.equal(ch.key, 'user-key');
-    assert.deepEqual(ch.mobileList, ['13800000000']);
+    assert.equal(ch, null);
   });
 
   it('两者都无返回 null', async () => {
@@ -158,13 +158,12 @@ describe('采集播报:通道优先级', () => {
   });
 
   it('deps 允许部分注入：只传部分依赖不报错（其余由默认兑底）', async () => {
-    const user = { _id: 'u1', wecomBotKey: 'user-key', wecomMentionMobile: '13800000000' };
+    const user = { _id: 'u1' };
     // 复现原缺陷场景：aiDailyReportService 只传自己的 deps（无 now/genDailyReport 等），
     // 之前 resolveReportChannel 直接取 deps.findActiveBindingByHotel → TypeError 刷屏；
     // 现在合并 defaultDeps 后部分注入安全，且不会真连库。
     const ch = await resolveReportChannel(user, 'h1', { findActiveBindingByHotel: async () => null });
-    assert.equal(ch.kind, 'user');
-    assert.equal(ch.key, 'user-key');
+    assert.equal(ch, null);
   });
 
   it('G3 守护：bot 未 populate 时由 botRef 反查原始 botId（不得把 Mongo _id 当连接键）', async () => {

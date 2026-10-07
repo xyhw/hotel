@@ -234,6 +234,31 @@ function normalizeErrorMeta(error) {
   return { code: code || 'SCRAPE_FAILED', kind: 'unknown', retryable: false, cooldown: false };
 }
 
+// 重试判定专用白名单：只认请求发送前的确定性连接建立失败（DNS 解析、连接拒绝）。
+// 与 normalizeErrorMeta 分工不同：后者服务通道健康/冷却分类（宽松，含 message 启发式），
+// 不得用它的 retryable 决定是否重试，否则会放宽到 ECONNRESET/TIMEOUT 等阶段语义不确定的错误。
+export function classifyScrapeRetryError(error) {
+  let code = '';
+  if (typeof error?.code === 'string' && error.code !== '') {
+    code = error.code.toUpperCase();
+  } else if (typeof error?.cause?.code === 'string' && error.cause.code !== '') {
+    code = error.cause.code.toUpperCase();
+  }
+  return { code, retryableBeforeSend: code === 'ENOTFOUND' || code === 'ECONNREFUSED' };
+}
+
+// 整链可重试条件：链非空，且每个已尝试的通道都带白名单证据；
+// 未尝试（channelAttempted 非 true）或冷却命中（cooldownHit 为 true）的通道一律否决整链。
+export function isScrapeRetryChainEligible(failures) {
+  if (!Array.isArray(failures) || failures.length === 0) return false;
+  return failures.every((f) =>
+    f?.channelAttempted === true &&
+    f?.cooldownHit !== true &&
+    f?.retryableBeforeSend === true &&
+    (f?.failureCode === 'ENOTFOUND' || f?.failureCode === 'ECONNREFUSED')
+  );
+}
+
 export class HotelScraper {
   constructor() {
     this._forceMode = null; // null=auto, 'api', 'browser'
@@ -656,12 +681,12 @@ export class HotelScraper {
 
   async _tryChannel(name, task) {
     if (!this._allowChannel(name)) {
-      throw ensureError(`${name}_disabled_by_mode`, { code: 'CHANNEL_DISABLED', channelUsed: name, channelChain: [name] });
+      throw ensureError(`${name}_disabled_by_mode`, { code: 'CHANNEL_DISABLED', channelUsed: name, channelChain: [name], failureCode: 'CHANNEL_DISABLED', retryableBeforeSend: false, channelAttempted: false });
     }
 
     const gate = this._checkChannelAvailability(name);
     if (!gate.ok) {
-      throw ensureError(gate.reason, { code: 'CHANNEL_COOLDOWN', channelUsed: name, channelChain: [name], cooldownHit: true });
+      throw ensureError(gate.reason, { code: 'CHANNEL_COOLDOWN', channelUsed: name, channelChain: [name], cooldownHit: true, failureCode: 'CHANNEL_COOLDOWN', retryableBeforeSend: false, channelAttempted: false });
     }
 
     await this._sleepBeforeChannel(name);
@@ -677,6 +702,10 @@ export class HotelScraper {
         channelChain: [...new Set([...(error?.channelChain || []), name])],
         cooldownHit: error?.cooldownHit === true,
       });
+      const classified = classifyScrapeRetryError(err);
+      err.failureCode = classified.code;
+      err.retryableBeforeSend = classified.retryableBeforeSend;
+      err.channelAttempted = true;
       throw err;
     }
   }
@@ -685,6 +714,7 @@ export class HotelScraper {
     const providerCtx = normalizeProviderContext(typeof hotel === 'string' ? { hotelId: hotel } : hotel);
     const hotelId = providerCtx.hotelId || (typeof hotel === 'string' ? hotel : (hotel.id || hotel.hotelId));
     const stageErrors = [];
+    const stageFailures = [];
     const stageChain = [];
     let hadCooldown = false;
     const allowPcFallback = this._forceMode === 'api' || hotel?.allowPcFallback === true;
@@ -709,6 +739,13 @@ export class HotelScraper {
       } catch (e) {
         stageErrors.push(`API_HUAZHU_V2:${e.message}`);
         stageChain.push('HUAZHU_V2');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'hz_v2',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
         hadCooldown = hadCooldown || e?.cooldownHit === true;
         logger.warn(`[HUAZHU_V2] 采集 ${hotelId} 失败: ${e.message}`);
       }
@@ -723,6 +760,13 @@ export class HotelScraper {
       } catch (e) {
         stageErrors.push(`API_HUAZHU_LEGACY:${e.message}`);
         stageChain.push('HUAZHU_LEGACY');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'hz_legacy',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
         hadCooldown = hadCooldown || e?.cooldownHit === true;
         logger.warn(`[HUAZHU_LEGACY] 采集 ${hotelId} 失败: ${e.message}`);
       }
@@ -731,6 +775,7 @@ export class HotelScraper {
       throw ensureError(`SCRAPE_CHAIN_FAILED | ${chain}`, {
         code: 'SCRAPE_CHAIN_FAILED',
         channelChain: [...new Set(stageChain)],
+        stageFailures,
         cooldownHit: hadCooldown || stageErrors.some((x) => String(x).includes('_cooldown_')),
       });
     }
@@ -749,6 +794,13 @@ export class HotelScraper {
       } catch (e) {
         stageErrors.push(`API_H5:${e.message}`);
         stageChain.push('H5');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'jj_h5',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
         hadCooldown = hadCooldown || e?.cooldownHit === true;
         logger.warn(`[H5] 采集 ${hotelId} 失败: ${e.message}`);
       }
@@ -762,6 +814,13 @@ export class HotelScraper {
       } catch (e) {
         stageErrors.push(`URL_BROWSER:${e.message}`);
         stageChain.push('URL_BROWSER');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'jj_browser',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
         hadCooldown = hadCooldown || e?.cooldownHit === true;
       }
     }
@@ -773,6 +832,13 @@ export class HotelScraper {
       } catch (e) {
         stageErrors.push(`API_PC:${e.message}`);
         stageChain.push('PC');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'jj_pc',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
         hadCooldown = hadCooldown || e?.cooldownHit === true;
         logger.warn(`[PC] 采集 ${hotelId} 失败: ${e.message}`);
       }
@@ -786,6 +852,13 @@ export class HotelScraper {
       } catch (e) {
         stageErrors.push(`BROWSER:${e.message}`);
         stageChain.push('BROWSER');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'jj_browser',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
         hadCooldown = hadCooldown || e?.cooldownHit === true;
       }
     }
@@ -794,14 +867,17 @@ export class HotelScraper {
     throw ensureError(`SCRAPE_CHAIN_FAILED | ${chain}`, {
       code: 'SCRAPE_CHAIN_FAILED',
       channelChain: [...new Set(stageChain)],
+      stageFailures,
       cooldownHit: hadCooldown || stageErrors.some((x) => String(x).includes('_cooldown_')),
     });
   }
 
   _shouldRetryScrape(error) {
-    const meta = normalizeErrorMeta(error);
-    if (!meta.retryable) return false;
-    return meta.kind === 'network' || meta.kind === 'timeout';
+    const code = String(error?.code || '').toUpperCase();
+    if (code === 'SCRAPE_CHAIN_FAILED') {
+      return Array.isArray(error?.stageFailures) ? isScrapeRetryChainEligible(error.stageFailures) : false;
+    }
+    return classifyScrapeRetryError(error).retryableBeforeSend;
   }
 
   async fetchWithRetry(hotel, checkInDate, checkOutDate, maxRetries = 2) {

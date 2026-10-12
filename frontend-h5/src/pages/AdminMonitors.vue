@@ -111,6 +111,7 @@ import { computed, onMounted, ref } from 'vue'
 import { showToast } from 'vant'
 import { ensureAdmin } from '../services/auth'
 import { getAdminMonitorDetail, getAdminMonitors, triggerAdminMonitorRefresh } from '../services/admin'
+import { providerLabel } from '../utils/providers'
 
 const list = ref<any[]>([])
 const loading = ref(false)
@@ -123,10 +124,6 @@ const page = ref(1)
 const limit = ref(10)
 const total = ref(0)
 const refreshingHotelId = ref('')
-
-function providerLabel(providerId?: string) {
-  return providerId === 'huazhu' ? '华住' : '锦江'
-}
 
 const totalPages = computed(() => Math.max(1, Math.ceil((total.value || 0) / (limit.value || 10))))
 

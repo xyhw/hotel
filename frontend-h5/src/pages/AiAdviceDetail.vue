@@ -55,6 +55,14 @@ const compareInsight = computed(() => {
   }
 })
 
+// B4：AI 月度配额升级提示（B2.3 llmMeta.quota）——配额用尽时后端回退规则版建议，页面不报错、附升级引导
+const quotaHint = computed(() => {
+  const advice = data.value?.advice || data.value?.rangeAdvice || null
+  const quota = advice?.llmMeta?.quota
+  if (!quota || quota.exhausted !== true) return ''
+  return String(quota.message || '本月 AI 研判次数已用完，升级专业版可解锁更多次数')
+})
+
 const sections = computed(() => data.value?.sections || data.value?.advice?.sections || null)
 
 async function sendFeedback(kind: 'like' | 'dislike') {
@@ -99,6 +107,12 @@ function goBack() {
           <span class="flag-pill">{{ data.advice.inventoryText || '' }}</span>
           <span class="flag-pill">{{ data.advice.confidenceText || '' }}</span>
         </div>
+      </div>
+
+      <!-- B4：AI 月配额用尽提示（规则版建议照常展示） -->
+      <div v-if="quotaHint" class="card quota-hint-card">
+        <div class="quota-hint-text">⚠️ {{ quotaHint }}</div>
+        <van-button size="small" plain round type="primary" @click="router.push('/orders')">去升级</van-button>
       </div>
 
       <!-- 竞对动态解读（深色卡） -->
@@ -193,6 +207,9 @@ function goBack() {
 .insight-action { font-size: 12px; margin-top: 8px; color: #ffd591; line-height: 1.7; }
 
 .section-title { font-size: 15px; font-weight: 700; color: var(--text-strong); margin-bottom: 8px; }
+
+.quota-hint-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #fffbe6; border: 1px solid #ffe58f; }
+.quota-hint-text { font-size: 12px; color: #d48806; line-height: 1.6; }
 .advice-row { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--surface-border); font-size: 13px; }
 .advice-row:last-child { border-bottom: none; }
 .row-label { color: var(--text-muted); flex-shrink: 0; width: 34px; }

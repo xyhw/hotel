@@ -35,13 +35,17 @@
 
     <van-popup teleport="body" v-model:show="alertModeVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">默认通知方式</div>
-      <van-radio-group v-model="notif.alertPushMode" @change="saveAlertMode">
+      <van-radio-group v-model="notif.alertPushMode">
         <van-cell-group inset>
-          <van-cell title="仅私聊" clickable @click="saveAlertMode('private')">
+          <van-cell title="仅私聊" clickable @click="onAlertModeClick('private')">
             <template #right-icon><van-radio name="private" /></template>
           </van-cell>
-          <van-cell title="群 + 私聊" clickable @click="saveAlertMode('both')">
-            <template #right-icon><van-radio name="both" /></template>
+          <van-cell title="群 + 私聊" clickable @click="onAlertModeClick('both')">
+            <template #right-icon>
+              <van-radio v-if="canGroupNotify" name="both" />
+              <!-- B4：免费版锁定「群 + 私聊」（wecomGroupNotifyEnabled=false），升级占位 -->
+              <span v-else class="plan-lock-tag">专业版</span>
+            </template>
           </van-cell>
         </van-cell-group>
       </van-radio-group>
@@ -52,11 +56,13 @@
     <van-popup v-model:show="scrapeVisible" round position="bottom">
       <div class="popup-title">采集播报频率</div>
       <van-cell-group inset>
-        <van-cell title="每次采集都播报" :value="notif.scrapeNotifyMode === 'every' || !notif.scrapeNotifyMode ? '当前' : ''" clickable @click="saveScrapeMode('every')" />
-        <van-cell title="每天一次(AI 日报)" :value="notif.scrapeNotifyMode === 'daily' ? '当前' : ''" clickable @click="saveScrapeMode('daily')" />
-        <van-cell title="不播报(仅告警)" :value="notif.scrapeNotifyMode === 'alerts_only' ? '当前' : ''" clickable @click="saveScrapeMode('alerts_only')" />
+        <van-cell title="每次采集都播报" :value="scrapeValue('every')" clickable @click="onScrapeModeClick('every')" />
+        <van-cell title="每天一次(AI 日报)" :value="scrapeValue('daily')" clickable @click="onScrapeModeClick('daily')" />
+        <van-cell title="不播报(仅告警)" :value="scrapeValue('alerts_only')" clickable @click="onScrapeModeClick('alerts_only')" />
       </van-cell-group>
-      <div class="helper-text">「每天一次」：下午 2 点后首次采集生成 AI 定价日报，一天一份。「不播报」：只保留价格/库存告警。</div>
+      <div class="helper-text">「每天一次」：每天上午 8 点生成 AI 定价日报，一天一份。「不播报」：只保留价格/库存告警。</div>
+      <!-- B4：免费版仅可选「不播报(仅告警)」，every/daily 为专业版权益，升级占位 -->
+      <div v-if="isFree" class="helper-text">免费版仅可选「不播报(仅告警)」；「每次采集都播报」与「AI 日报」为专业版权益。</div>
     </van-popup>
   </div>
 </template>
@@ -67,6 +73,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { showToast, showSuccessToast } from 'vant'
 import { getNotificationConfig, updateNotificationConfig } from '../services/profile'
+import { usePlanGate, UPGRADE_HINT } from '../composables/usePlanGate'
+
+const { load: loadPlanGate, isFree, canGroupNotify } = usePlanGate()
 
 const notif = reactive<any>({
   alertPushMode: 'private',
@@ -84,6 +93,29 @@ const scrapeModeLabel = computed(() => {
   if (notif.scrapeNotifyMode === 'alerts_only') return '不播报(仅告警)'
   return '每次采集都播报'
 })
+
+// B4：选项右侧标记——免费版未选中的 every/daily 显示「专业版」升级占位；已选中的仍如实标「当前」
+function scrapeValue(mode: string) {
+  const cur = notif.scrapeNotifyMode === mode || (mode === 'every' && !notif.scrapeNotifyMode)
+  if (cur) return '当前'
+  return isFree.value && mode !== 'alerts_only' ? '专业版' : ''
+}
+
+function onAlertModeClick(mode: 'private' | 'both') {
+  if (mode === 'both' && !canGroupNotify.value) {
+    showToast(UPGRADE_HINT)
+    return
+  }
+  saveAlertMode(mode)
+}
+
+function onScrapeModeClick(mode: string) {
+  if (isFree.value && mode !== 'alerts_only') {
+    showToast(UPGRADE_HINT)
+    return
+  }
+  saveScrapeMode(mode)
+}
 
 async function saveAlertMode(mode: 'private' | 'both') {
   const previous = notif.alertPushMode
@@ -117,7 +149,10 @@ async function loadNotif() {
   } catch {}
 }
 
-onMounted(loadNotif)
+onMounted(() => {
+  loadNotif()
+  loadPlanGate()
+})
 </script>
 
 <style scoped>
@@ -180,6 +215,16 @@ onMounted(loadNotif)
   font-size: 12px;
   color: #888;
   line-height: 1.6;
+}
+
+.plan-lock-tag {
+  font-size: 10px;
+  color: #fa8c16;
+  border: 1px solid #fa8c16;
+  border-radius: 4px;
+  padding: 1px 6px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
 .push-warn {

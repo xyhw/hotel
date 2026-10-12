@@ -198,8 +198,7 @@ const planOptions = [
   { text: '全部', value: '' },
   { text: '免费版', value: 'free' },
   { text: '专业版', value: 'pro' },
-  { text: '企业版', value: 'enterprise' },
-  { text: 'API版', value: 'api' },
+  { text: '连锁版', value: 'enterprise' },
 ]
 
 const roleOptions = [
@@ -222,7 +221,7 @@ const paidPlanCount = computed(() => users.value.filter((item) => item.plan && i
 const pageMonitorCount = computed(() => users.value.reduce((sum, item) => sum + Number(item.monitorCount || 0), 0))
 
 function planText(value?: string) {
-  return { free: '免费版', pro: '专业版', enterprise: '企业版', api: 'API版' }[String(value || '')] || value || '未设置'
+  return { free: '免费版', pro: '专业版', enterprise: '连锁版' }[String(value || '')] || value || '未设置'
 }
 
 function roleText(value?: string) {

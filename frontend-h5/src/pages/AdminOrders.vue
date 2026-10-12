@@ -79,8 +79,7 @@ function planText(plan: string) {
   return {
     free: '免费版',
     pro: '专业版',
-    enterprise: '企业版',
-    api: 'API版',
+    enterprise: '连锁版',
   }[plan] || plan || '套餐'
 }
 

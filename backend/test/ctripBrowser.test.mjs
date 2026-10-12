@@ -1,0 +1,286 @@
+// test/ctripBrowser.test.mjs
+// ctrip-browser 纯函数单测：响应解析/库存与价格推导/URL 构造。
+// fixture 结构按 2026-10-10 真机 132615689 实测响应（getHotelRoomListInland）手工精简。
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  parseRoomListResponse,
+  buildCtripDetailUrl,
+  deriveRoomStock,
+  deriveRoomPrice,
+  deriveRatePlanName,
+  extractCtripHotelId,
+  parseCtripDistrict,
+  parseSearchCandidates,
+} from '../src/lib/ctrip-browser.mjs';
+
+// —— fixture 构造器（还原真机字段形态）——
+function phys(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    areaInfo: { title: '26–35平方米' },
+    bedInfo: { title: '1张1.8米大床' },
+    windowInfo: { title: '窗户位于走廊或过道' },
+    floorInfo: { title: '2-3层' },
+    ...extra,
+  };
+}
+
+function sale(id, physicalRoomId, overrides = {}) {
+  return {
+    id,
+    physicalRoomId,
+    name: '',
+    bookingStatusInfo: {
+      isBooking: true,
+      isFullRoom: false,
+      buttonText: '领券订',
+      remainRoomQuantity: 9999,
+      isHidePrice: false,
+      buttonType: 1,
+    },
+    mealInfo: { mealFlag: 0, mealType: 0, title: '无早餐', hover: [] },
+    cancelInfo: { type: 1, title: '1小时内免费取消', hover: [] },
+    priceInfo: { price: 199, displayPrice: '¥199', deletePrice: '¥347', currency: 'CNY' },
+    ...overrides,
+  };
+}
+
+function roomListPayload({ sales, phys, extraData = {} } = {}) {
+  return {
+    data: {
+      saleRoomMap: Object.fromEntries(sales.map((s) => [String(s.id), s])),
+      physicRoomMap: Object.fromEntries((phys || []).map((p) => [String(p.id), p])),
+      isRoomListSoldOut: false,
+      isLogin: true,
+      hotelBasicInfo: { name: '喜鹊倾城酒店(洛阳应天门南广场洛邑古城景区店)' },
+      ...extraData,
+    },
+    ResponseStatus: { Ack: 'Success', Errors: [] },
+  };
+}
+
+describe('parseRoomListResponse 正常解析', () => {
+  it('saleRoomMap 映射到 rooms（physicRoomMap 补名，形状与 scraper._normalizeRooms 对齐）', () => {
+    const json = roomListPayload({
+      sales: [
+        sale(101, 547018058),
+        sale(102, 547018058, { priceInfo: { price: 232, displayPrice: '¥232' } }),
+        sale(103, 547018059, { priceInfo: { price: 0, displayPrice: '' }, bookingStatusInfo: { buttonText: '预订', remainRoomQuantity: 9999, isHidePrice: false } }),
+      ],
+      phys: [phys(547018058, '尚美中式大床房（新风系统+深睡床品+零压床垫）'), phys(547018059, '雅美豪华大床房')],
+    });
+
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.loginWall, false);
+    assert.equal(parsed.isLogin, true);
+    assert.equal(parsed.hotelName, '喜鹊倾城酒店(洛阳应天门南广场洛邑古城景区店)');
+    assert.equal(parsed.rooms.length, 3);
+
+    const [r1, r2, r3] = parsed.rooms;
+    assert.equal(r1.roomType, '尚美中式大床房（新风系统+深睡床品+零压床垫）');
+    assert.equal(r1.area, '26–35平方米');
+    assert.equal(r1.bedType, '1张1.8米大床');
+    assert.equal(r1.maxRoom, 9999);
+    assert.deepEqual(r1.rates, [{ name: '无早餐·1小时内免费取消', price: 199, quota: 9999 }]);
+    // 同一物理房型第二个售卖方案 → 独立行（售卖方案粒度，设计§5.3）
+    assert.equal(r2.roomType, '尚美中式大床房（新风系统+深睡床品+零压床垫）');
+    assert.equal(r2.rates[0].price, 232);
+    // physicRoomMap 缺失该条 → 「未知房型」兜底
+    assert.equal(r3.roomType, '雅美豪华大床房');
+    assert.equal(r3.rates[0].price, 0);
+  });
+
+  it('saleRoomMap 为数组形态时同样解析（兼容链路变体）', () => {
+    const sales = [sale(201, 1)];
+    const json = {
+      data: {
+        saleRoomMap: sales,
+        physicRoomMap: [phys(1, '数组形态房型')],
+      },
+    };
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.rooms[0].roomType, '数组形态房型');
+  });
+
+  it('无 data 包装（直接传 data 层）也可解析', () => {
+    const json = {
+      saleRoomMap: { '1': sale(1, 9) },
+      physicRoomMap: { '9': phys(9, '裸 data 房型') },
+    };
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.rooms[0].roomType, '裸 data 房型');
+  });
+});
+
+describe('parseRoomListResponse 登录门禁与售罄', () => {
+  it('全部方案 isHidePrice → loginWall=true（rooms 仍返回，供降级信息）', () => {
+    const json = roomListPayload({
+      sales: [
+        sale(1, 10, { bookingStatusInfo: { buttonText: '登录看低价', remainRoomQuantity: 9999, isHidePrice: true } }),
+        sale(2, 10, { bookingStatusInfo: { buttonText: '登录后查看', remainRoomQuantity: 9999, isHidePrice: true } }),
+      ],
+      phys: [phys(10, '门禁房型')],
+    });
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.loginWall, true);
+    assert.equal(parsed.rooms[0].rates[0].price, 0);
+  });
+
+  it('任一方案价格被隐藏即视为门禁（部分隐藏）', () => {
+    const json = roomListPayload({
+      sales: [
+        sale(1, 10),
+        sale(2, 10, { bookingStatusInfo: { buttonText: '领券订', remainRoomQuantity: 9999, isHidePrice: true } }),
+      ],
+      phys: [phys(10, '混合门禁房型')],
+    });
+    assert.equal(parseRoomListResponse(json).loginWall, true);
+  });
+
+  it('buttonText 含「登录」也判门禁（isHidePrice 缺失时兜底）', () => {
+    const json = roomListPayload({
+      sales: [sale(1, 10, { bookingStatusInfo: { buttonText: '登录看低价', remainRoomQuantity: 9999 } })],
+      phys: [phys(10, '兜底房型')],
+    });
+    assert.equal(parseRoomListResponse(json).loginWall, true);
+  });
+
+  it('isFullRoom/售罄文案 → 库存 0（正常价格不受门禁误判）', () => {
+    const json = roomListPayload({
+      sales: [
+        sale(1, 10, { bookingStatusInfo: { isFullRoom: true, buttonText: '已订完', remainRoomQuantity: 0, isHidePrice: false } }),
+        sale(2, 10, { bookingStatusInfo: { isFullRoom: false, buttonText: '满房', remainRoomQuantity: 3, isHidePrice: false }, priceInfo: { price: 258, displayPrice: '¥258' } }),
+      ],
+      phys: [phys(10, '售罄房型')],
+    });
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.loginWall, false); // 售罄不算门禁
+    assert.equal(parsed.rooms[0].maxRoom, 0);
+    assert.equal(parsed.rooms[1].maxRoom, 0); // 「满房」文案同样判售罄
+    assert.equal(parsed.rooms[1].rates[0].price, 258);
+  });
+
+  it('空 saleRoomMap / 缺失 → EMPTY_ROOM_LIST', () => {
+    assert.equal(parseRoomListResponse({ data: {} }).code, 'EMPTY_ROOM_LIST');
+    assert.equal(parseRoomListResponse({ data: { saleRoomMap: {} } }).code, 'EMPTY_ROOM_LIST');
+    assert.equal(parseRoomListResponse({}).code, 'EMPTY_ROOM_LIST');
+  });
+});
+
+describe('deriveRoomStock / deriveRoomPrice / deriveRatePlanName', () => {
+  it('库存：售罄→0，9999 透出，缺失→0', () => {
+    assert.equal(deriveRoomStock({ isFullRoom: true, remainRoomQuantity: 9999 }), 0);
+    assert.equal(deriveRoomStock({ buttonText: '已订完', remainRoomQuantity: 5 }), 0);
+    assert.equal(deriveRoomStock({ remainRoomQuantity: 9999 }), 9999);
+    assert.equal(deriveRoomStock({ remainRoomQuantity: 3 }), 3);
+    assert.equal(deriveRoomStock({}), 0);
+  });
+
+  it('价格：门禁→0+hidden，正常取 price，非法→0', () => {
+    assert.deepEqual(deriveRoomPrice({ isHidePrice: true }, { price: 199 }), { price: 0, hidden: true });
+    assert.deepEqual(deriveRoomPrice({ buttonText: '登录看低价' }, {}), { price: 0, hidden: true });
+    assert.deepEqual(deriveRoomPrice({}, { price: 199 }), { price: 199, hidden: false });
+    assert.deepEqual(deriveRoomPrice({}, { price: 'abc' }), { price: 0, hidden: false });
+  });
+
+  it('方案名：餐食·取消政策拼接，全缺→标准价', () => {
+    assert.equal(deriveRatePlanName({ mealInfo: { title: '无早餐' }, cancelInfo: { title: '1小时内免费取消' } }), '无早餐·1小时内免费取消');
+    assert.equal(deriveRatePlanName({ mealInfo: { title: '含双早' } }), '含双早');
+    assert.equal(deriveRatePlanName({}), '标准价');
+  });
+});
+
+describe('buildCtripDetailUrl', () => {
+  it('路径式 URL + 日期 + 固定入住参数（实测形态）', () => {
+    const url = buildCtripDetailUrl('132615689', '2026-10-10', '2026-10-11');
+    assert.equal(
+      url,
+      'https://hotels.ctrip.com/hotels/132615689.html?checkIn=2026-10-10&checkOut=2026-10-11&crn=1&adult=2&children=0'
+    );
+  });
+
+  it('剥离 ctrip: 存储前缀；缺日期时省略日期参数', () => {
+    const url = buildCtripDetailUrl('ctrip:132615689');
+    assert.ok(url.includes('/hotels/132615689.html'));
+    assert.ok(!url.includes('checkIn='));
+    assert.ok(url.endsWith('crn=1&adult=2&children=0'));
+  });
+
+  it('无效输入返回空串', () => {
+    assert.equal(buildCtripDetailUrl(''), '');
+    assert.equal(buildCtripDetailUrl(undefined), '');
+    assert.equal(buildCtripDetailUrl('ctrip:'), '');
+  });
+});
+
+describe('extractCtripHotelId', () => {
+  it('候选/详情 URL（/hotels/{id}.html 与 /hotel/{id}.html）均提取 id，含 query 不影响', () => {
+    assert.equal(extractCtripHotelId('http://hotels.ctrip.com/hotel/132615689.html?cityid=350'), '132615689');
+    assert.equal(extractCtripHotelId('https://hotels.ctrip.com/hotels/132615689.html?checkIn=2026-10-10'), '132615689');
+  });
+
+  it('非酒店路径/非法 URL 返回空串', () => {
+    assert.equal(extractCtripHotelId('https://hotels.ctrip.com/hotels/list?keyword=x'), '');
+    assert.equal(extractCtripHotelId('not a url'), '');
+    assert.equal(extractCtripHotelId(''), '');
+    assert.equal(extractCtripHotelId(null), '');
+  });
+});
+
+describe('parseCtripDistrict', () => {
+  it('省-市-商圈结构解析（探针实测形态）', () => {
+    const d = parseCtripDistrict('河南-洛阳-洛邑古城/丽景门十字街');
+    assert.deepEqual(d, { province: '河南', city: '洛阳', landmark: '洛邑古城/丽景门十字街' });
+  });
+
+  it('段数不足/空输入容错', () => {
+    assert.deepEqual(parseCtripDistrict('上海-虹桥'), { province: '上海', city: '虹桥', landmark: '' });
+    assert.deepEqual(parseCtripDistrict(''), { province: '', city: '', landmark: '' });
+    assert.deepEqual(parseCtripDistrict(null), { province: '', city: '', landmark: '' });
+  });
+});
+
+describe('parseSearchCandidates（T3.2 联想候选解析）', () => {
+  const fixture = [
+    { type: 'hotel', word: '喜鹊倾城酒店(洛阳应天门南广场洛邑古城景区店)', url: 'http://hotels.ctrip.com/hotel/132615689.html?cityid=350', district: '河南-洛阳-洛邑古城/丽景门十字街' },
+    { type: 'hotel', word: '喜鹊倾城酒店(广州店)', url: 'https://hotels.ctrip.com/hotels/99001.html?cityid=32', district: '广东-广州-天河城' },
+    { type: 'scenic', word: '洛邑古城', url: 'https://you.ctrip.com/sight/luoyang123/4567.html', district: '河南-洛阳' },
+    { type: 'hotel', word: '重复项应去重', url: 'http://hotels.ctrip.com/hotel/132615689.html', district: '河南-洛阳' },
+    { type: 'hotel', word: '无 URL 丢弃', url: '', district: '河南-洛阳' },
+    null,
+  ];
+
+  it('type=hotel 过滤 + hotelId 解析 + 去重 + 脏数据容错', () => {
+    const rows = parseSearchCandidates(fixture);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(
+      rows.map((r) => r.providerHotelId),
+      ['132615689', '99001']
+    );
+    assert.equal(rows[0].name, '喜鹊倾城酒店(洛阳应天门南广场洛邑古城景区店)');
+    assert.equal(rows[0].city, '洛阳');
+    assert.equal(rows[0].province, '河南');
+    assert.equal(rows[0].cityId, '350');
+  });
+
+  it('city 过滤：district 全文包含城市名（兼容直轿市区名变体）', () => {
+    const rows = parseSearchCandidates(fixture, { city: '洛阳' });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].providerHotelId, '132615689');
+    assert.equal(parseSearchCandidates(fixture, { city: '上海' }).length, 0);
+  });
+
+  it('limit 截断与非法 limit 兑底（兜底默认 10）', () => {
+    assert.equal(parseSearchCandidates(fixture, { limit: 1 }).length, 1);
+    assert.equal(parseSearchCandidates(fixture, { limit: -1 }).length, 2);
+    assert.equal(parseSearchCandidates([], { limit: 5 }).length, 0);
+    assert.equal(parseSearchCandidates(null).length, 0);
+  });
+});

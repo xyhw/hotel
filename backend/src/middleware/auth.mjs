@@ -87,14 +87,3 @@ export function requirePermission(permissionKey) {
   };
 }
 
-// 检查套餐权限
-export function requirePlan(...plans) {
-  return (req, res, next) => {
-    if (!req.user) return res.status(401).json({ error: '未登录' });
-    if (!req.user.isPlanActive()) return res.status(403).json({ error: '套餐已过期，请续费' });
-    if (plans.length && !plans.includes(req.user.plan)) {
-      return res.status(403).json({ error: `此功能需要 ${plans.join('/')} 套餐` });
-    }
-    next();
-  };
-}

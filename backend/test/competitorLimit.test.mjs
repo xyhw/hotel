@@ -13,17 +13,20 @@ describe('competitor limit plan field', () => {
     }
     const free = DEFAULT_PLAN_DEFINITIONS.find((p) => p.code === 'free');
     assert.equal(free.competitorLimit, 3);
+    // 2026-10-08 套餐重设计：free 3 / pro 5 / enterprise(连锁版) 10
+    assert.equal(DEFAULT_PLAN_DEFINITIONS.find((p) => p.code === 'pro').competitorLimit, 5);
+    assert.equal(DEFAULT_PLAN_DEFINITIONS.find((p) => p.code === 'enterprise').competitorLimit, 10);
   });
 
-  it('mergePlanDefinition passes through saved competitorLimit and falls back to 3', () => {
+  it('mergePlanDefinition passes through saved competitorLimit and falls back to pro default 5', () => {
     const base = DEFAULT_PLAN_DEFINITIONS.find((p) => p.code === 'pro');
     // 后台保存过 5 → 透传 5
     assert.equal(mergePlanDefinition(base, { competitorLimit: 5 }).competitorLimit, 5);
-    // 旧结构无字段 → 默认 3（存量数据兼容，无需迁移）
-    assert.equal(mergePlanDefinition(base, {}).competitorLimit, 3);
+    // 旧结构无字段 → pro 新默认 5（存量数据兼容，无需迁移）
+    assert.equal(mergePlanDefinition(base, {}).competitorLimit, 5);
     // 非法值 → 回退默认
-    assert.equal(mergePlanDefinition(base, { competitorLimit: 'x' }).competitorLimit, 3);
-    assert.equal(mergePlanDefinition(base, { competitorLimit: 0 }).competitorLimit, 3);
+    assert.equal(mergePlanDefinition(base, { competitorLimit: 'x' }).competitorLimit, 5);
+    assert.equal(mergePlanDefinition(base, { competitorLimit: 0 }).competitorLimit, 5);
     // 小数取整
     assert.equal(mergePlanDefinition(base, { competitorLimit: 4.7 }).competitorLimit, 4);
   });
@@ -41,10 +44,13 @@ describe('competitor limit plan field', () => {
   it('scrape and routes read limit from entitlements instead of hardcoded 3', () => {
     const scrapeSource = readFileSync(new URL('../src/services/scrapeService.mjs', import.meta.url), 'utf8');
     const hotelsSource = readFileSync(new URL('../src/routes/hotels.mjs', import.meta.url), 'utf8');
+    // P0-4:四道门抽 src/services/competitorGuard.mjs,路由与 aibot 共享;超限文案随门控迁入 guard
+    const guardSource = readFileSync(new URL('../src/services/competitorGuard.mjs', import.meta.url), 'utf8');
     // 采集链路不再硬编码 slice(0, 3) 截断竞对
     assert.equal(/nearby[\s\S]{0,200}slice\(0, 3\)/.test(scrapeSource), false);
-    // PUT 校验套餐上限
-    assert.ok(hotelsSource.includes('competitorLimit'), 'hotels.mjs 未使用 competitorLimit');
-    assert.ok(hotelsSource.includes('竞争圈酒店数量超出当前套餐上限'), 'PUT 缺少超限报错');
+    // PUT 调共享门控 + 套餐上限校验存活
+    assert.ok(hotelsSource.includes('validateCompetitorChange'), 'PUT 未调共享门控 competitorGuard');
+    assert.ok(guardSource.includes('competitorLimit'), 'guard 未使用 competitorLimit');
+    assert.ok(guardSource.includes('竞争圈酒店数量超出当前套餐上限'), 'PUT 缺少超限报错');
   });
 });

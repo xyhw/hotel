@@ -56,16 +56,17 @@ defineExpose({ priced })
 </script>
 
 <style scoped>
-.comp-strip { display: grid; gap: 8px; position: relative; z-index: 1; }
+.comp-strip { display: grid; gap: 8px; position: relative; z-index: 1; min-width: 0; }
 .comp-head { display: flex; justify-content: space-between; align-items: center; }
 .comp-title { font-size: 13px; font-weight: 700; color: var(--text-strong); }
 .comp-manage { border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--accent-primary); cursor: pointer; }
 .comp-empty { font-size: 12px; color: var(--text-muted); padding: 8px 0; }
-.comp-list { display: grid; gap: 2px; }
-.comp-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--surface-border); }
+/* grid auto 列最小尺寸=子项 min-content；店名 nowrap 会把列撑出容器 → 必须 min-width:0 打断 */
+.comp-list { display: grid; gap: 2px; min-width: 0; }
+.comp-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--surface-border); min-width: 0; }
 .comp-row:last-child { border-bottom: none; }
-.comp-name { font-size: 13px; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.comp-price { font-size: 14px; font-weight: 700; color: var(--text-strong); flex-shrink: 0; }
+.comp-name { font-size: 13px; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 0; }
+.comp-price { font-size: 14px; font-weight: 700; color: var(--text-strong); flex-shrink: 0; white-space: nowrap; }
 .comp-price.lead { color: #1f8f4a; }
 .comp-price.behind { color: #cf1322; }
 .comp-diff { font-size: 11px; font-weight: 400; color: var(--text-muted); margin-left: 4px; }

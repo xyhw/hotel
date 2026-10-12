@@ -169,6 +169,10 @@ a {
   backdrop-filter: blur(14px);
 }
 
+.card .van-cell-group.van-cell-group--inset {
+  margin: 0;
+}
+
 .card::after {
   content: '';
   position: absolute;

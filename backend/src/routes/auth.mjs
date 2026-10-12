@@ -58,7 +58,8 @@ async function toUserPayload(user) {
     plan: user.plan,
     planExpiry: user.planExpiry,
     hotelLimit: entitlements.hotelLimit,
-    competitorManageEnabled: entitlements.competitorManageEnabled === true,
+    // B1 验收补齐：17 字段 entitlements 全量下发（过期付费档按 free 结算），前端 B4 门控/套餐页统一数据源
+    entitlements,
     creditSummary,
     role: user.role,
     authProviders: deriveAuthProviders(user),
@@ -223,7 +224,8 @@ router.get('/me', authenticate, async (req, res) => {
     planExpiry: u.planExpiry,
     planActive: u.isPlanActive(),
     hotelLimit: entitlements.hotelLimit,
-    competitorManageEnabled: entitlements.competitorManageEnabled === true,
+    // B1 验收补齐：17 字段 entitlements 全量下发（过期付费档按 free 结算），前端 B4 门控统一数据源
+    entitlements,
     creditSummary,
     authProviders: deriveAuthProviders(u),
     wechatBound: Boolean(u.wechatOpenId || u.openid),

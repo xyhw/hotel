@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   sendWecomBotText,
   sendWecomBotMarkdown,
+  sendWecomBotImage,
+  buildImagePayload,
   sendWecomBotTestMessage,
   classifyWecomBotError,
   buildWecomAlertContent,
@@ -248,5 +250,48 @@ describe('frontendUrl', () => {
   it('未配置 H5_BASE_URL 时用本地默认值', () => {
     delete process.env.H5_BASE_URL;
     assert.equal(frontendUrl('/a'), 'http://localhost:5173/a');
+  });
+});
+
+describe('sendWecomBotImage / buildImagePayload', () => {
+  beforeEach(() => resetWecomBotRateStateForTest());
+
+  it('buildImagePayload 从 buffer 生成 base64 + md5', () => {
+    const buf = Buffer.from('qr-image-bytes');
+    const payload = buildImagePayload(buf);
+    assert.equal(payload.base64, Buffer.from('qr-image-bytes').toString('base64'));
+    assert.match(payload.md5, /^[0-9a-f]{32}$/);
+    assert.equal(payload.md5.length, 32);
+  });
+
+  it('buildImagePayload 透传合法 { base64, md5 }', () => {
+    const input = { base64: 'QUJD', md5: 'a'.repeat(32) };
+    assert.deepEqual(buildImagePayload(input), input);
+  });
+
+  it('buildImagePayload 拒绝非法输入', () => {
+    assert.equal(buildImagePayload(null), null);
+    assert.equal(buildImagePayload({ base64: '' }), null);
+    assert.equal(buildImagePayload({ base64: 'QUJD', md5: 'bad-md5' }), null);
+  });
+
+  it('sendWecomBotImage 发送 image 消息并携带 base64+md5', async () => {
+    mockFetch(async () => ({ ok: true, status: 200, json: async () => ({ errcode: 0, errmsg: 'ok' }) }));
+    const buf = Buffer.from('qr');
+    const res = await sendWecomBotImage('key-abc', buf, { fetchImpl });
+    assert.equal(res.success, true);
+    assert.equal(fetchCalls.length, 1);
+    const body = JSON.parse(fetchCalls[0][1].body);
+    assert.equal(body.msgtype, 'image');
+    assert.equal(body.image.base64, Buffer.from('qr').toString('base64'));
+    assert.match(body.image.md5, /^[0-9a-f]{32}$/);
+  });
+
+  it('sendWecomBotImage 非法载荷返回 bad_payload 不发请求', async () => {
+    mockFetch(async () => ({ ok: true, status: 200, json: async () => ({ errcode: 0 }) }));
+    const res = await sendWecomBotImage('key-abc', { base64: 'x', md5: 'zz' }, { fetchImpl });
+    assert.equal(res.success, false);
+    assert.equal(res.errorType, 'bad_payload');
+    assert.equal(fetchCalls.length, 0);
   });
 });

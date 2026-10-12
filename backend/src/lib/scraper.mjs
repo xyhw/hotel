@@ -83,6 +83,19 @@ export const SCRAPER_CHANNEL_DEFINITIONS = {
       maxCooldownMs: 4 * 60 * 60_000,
     },
   },
+  // 携程浏览器通道（登录态复用，单浏览器串行）：登录失效/风控 → 冷却 30min 避免持续打携程；
+  // 店间随机延迟由调度层（T4）控制，通道层不重复加延迟
+  ctrip_browser: {
+    transport: 'browser',
+    systemPrefix: 'scraper.ctripBrowser',
+    envPrefix: 'SCRAPER_CTRIP_BROWSER',
+    defaults: {
+      delayMinMs: 0,
+      delayMaxMs: 0,
+      cooldownMs: 30 * 60_000,
+      maxCooldownMs: 4 * 60 * 60_000,
+    },
+  },
 };
 
 export const SCRAPER_CHANNEL_KEYS = Object.freeze(Object.keys(SCRAPER_CHANNEL_DEFINITIONS));
@@ -598,6 +611,57 @@ export class HotelScraper {
     }, 'pc');
   }
 
+  // 携程：CloakBrowser + 登录态复用采集（lib/ctrip-browser.mjs）。
+  // 失败码透传：CTRIP_LOGIN_WALL（登录墙/会话失效，不重试，触发失效通知+自动重绑）/
+  // CTRIP_NO_SESSION（该用户从未绑定，不重试）/ TIMEOUT / NOT_FOUND / EMPTY_ROOM_LIST。
+  // options.userId（T4 采集原则）：哪个用户绑定该酒店，就用哪个用户的登录态采集。
+  async _fetchViaCtrip(providerCtx, checkInDate, checkOutDate, options = {}) {
+    if (!providerCtx.providerHotelId) {
+      throw ensureError('missing_provider_hotel_id', { code: 'INVALID_HOTEL_ID' });
+    }
+    // per-user 登录态解析（services 层，动态 import 防循环依赖；CLI 无 DB 时快返回系统 profile）
+    const userId = String(options.userId ?? '').trim();
+    let profileDir = '';
+    if (userId) {
+      const { resolveCtripProfileDirForUser } = await import('../services/ctripSessionService.mjs');
+      const resolved = await resolveCtripProfileDirForUser(userId);
+      if (resolved.code) {
+        // fail-fast：会话不可用/未绑定，不起浏览器，直接抛（scraper 层不重试，队列层触发重绑流程）
+        throw ensureError(resolved.reason || resolved.code, {
+          code: resolved.code,
+          channelUsed: 'ctrip_browser',
+          cooldownHit: resolved.code === 'CTRIP_LOGIN_WALL',
+        });
+      }
+      profileDir = String(resolved.profileDir || '');
+    }
+    const { scrapeCtripHotel } = await import('./ctrip-browser.mjs');
+    const res = await scrapeCtripHotel({
+      providerHotelId: providerCtx.providerHotelId,
+      checkIn: checkInDate,
+      checkOut: checkOutDate,
+      ...(profileDir ? { profileDir } : {}),
+    });
+    if (!res.ok) {
+      throw ensureError(res.error || 'ctrip_scrape_failed', {
+        code: res.code || 'SCRAPE_FAILED',
+        channelUsed: 'ctrip_browser',
+        cooldownHit: res.code === 'CTRIP_LOGIN_WALL',
+      });
+    }
+    if (!Array.isArray(res.rooms) || res.rooms.length === 0) {
+      throw ensureError('empty_room_list:ctrip_browser', { code: 'EMPTY_ROOM_LIST', channelUsed: 'ctrip_browser' });
+    }
+    return {
+      hotelId: providerCtx.hotelId,
+      providerId: 'ctrip',
+      providerHotelId: providerCtx.providerHotelId,
+      hotelName: res.hotelName || '',
+      source: 'ctrip_browser',
+      rooms: res.rooms,
+    };
+  }
+
   async _fetchViaHuazhu(hotel, checkInDate, checkOutDate, options = {}) {
     const providerCtx = normalizeProviderContext(hotel);
     if (!providerCtx.providerHotelId) {
@@ -696,7 +760,13 @@ export class HotelScraper {
       this._markChannelSuccess(name);
       return data;
     } catch (error) {
-      await this._markChannelFailure(name, error);
+      // T4：会话类错误是「用户维度」问题（登录失效/未绑定），不计通道健康——
+      // 一人失效累计 3 次会把整条 ctrip 通道冻 30min，误伤其他已登录用户的采集
+      const sessionCode = String(error?.code || '').toUpperCase();
+      const isSessionError = sessionCode === 'CTRIP_LOGIN_WALL' || sessionCode === 'CTRIP_NO_SESSION';
+      if (!isSessionError) {
+        await this._markChannelFailure(name, error);
+      }
       const err = ensureError(error, {
         channelUsed: error?.channelUsed || name,
         channelChain: [...new Set([...(error?.channelChain || []), name])],
@@ -718,6 +788,45 @@ export class HotelScraper {
     const stageChain = [];
     let hadCooldown = false;
     const allowPcFallback = this._forceMode === 'api' || hotel?.allowPcFallback === true;
+
+    if (providerCtx.providerId === 'ctrip') {
+      const attachTrace = (data, channelUsed) => ({
+        ...data,
+        _channelUsed: String(channelUsed || data?.source || '').toUpperCase(),
+        _channelChain: [...new Set([...stageChain, String(channelUsed || data?.source || '').toUpperCase()])],
+        _cooldownHit: hadCooldown,
+      });
+
+      try {
+        const data = await this._tryChannel('ctrip_browser', () =>
+          this._fetchViaCtrip(providerCtx, checkInDate, checkOutDate, {
+            userId: typeof hotel === 'object' && hotel ? String(hotel.userId ?? '') : '',
+          })
+        );
+        return attachTrace(data, 'CTRIP');
+      } catch (e) {
+        stageErrors.push(`CTRIP_BROWSER:${e.message}`);
+        stageChain.push('CTRIP');
+        stageFailures.push({
+          channelUsed: e?.channelUsed || 'ctrip_browser',
+          channelAttempted: e?.channelAttempted === true,
+          failureCode: e?.failureCode || '',
+          retryableBeforeSend: e?.retryableBeforeSend === true,
+          cooldownHit: e?.cooldownHit === true,
+        });
+        hadCooldown = hadCooldown || e?.cooldownHit === true;
+        logger.warn(`[CTRIP] 采集 ${hotelId} 失败: ${e.message}`);
+        // 会话类错误码透传（T4）：队列层据此触发「通知失效 + 自动重绑」，不淹没在 SCRAPE_CHAIN_FAILED 里
+        const authCode = String(e?.code || '').toUpperCase();
+        throw ensureError(`SCRAPE_CHAIN_FAILED | CTRIP_BROWSER:${e.message}`, {
+          code: 'SCRAPE_CHAIN_FAILED',
+          channelChain: [...new Set(stageChain)],
+          stageFailures,
+          cooldownHit: hadCooldown,
+          authCode: authCode === 'CTRIP_LOGIN_WALL' || authCode === 'CTRIP_NO_SESSION' ? authCode : '',
+        });
+      }
+    }
 
     if (providerCtx.providerId === 'huazhu') {
       const attachTrace = (data, channelUsed) => ({
@@ -925,6 +1034,12 @@ export class HotelScraper {
           channelUsed: error?.channelUsed || '',
           channelChain: Array.isArray(error?.channelChain) ? error.channelChain : [],
           cooldownHit: error?.cooldownHit === true,
+          // 会话类错误码透传（T4）：预检 fail-fast 时错误不经过链包装，此处是唯一出口
+          authCode:
+            error?.authCode
+            || (['CTRIP_LOGIN_WALL', 'CTRIP_NO_SESSION'].includes(String(error?.code || '').toUpperCase())
+              ? String(error.code).toUpperCase()
+              : ''),
         },
       };
     }

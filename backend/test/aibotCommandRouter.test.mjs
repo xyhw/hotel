@@ -255,6 +255,20 @@ describe('handleAibotCommand 群消息路由', () => {
     assert.equal(out.kind, 'reply');
     assert.match(out.content, /配对/);
   });
+
+  it('单聊已配对乱词 → 引导语 + 个人版帮助(与群聊 unknownHint 同构)', async () => {
+    const deps = makeDeps({
+      findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+      listUserHotels: async () => [{ hotelId: 'WYN1', hotelName: '测试店' }],
+    });
+    const out = await handleAibotCommand(FRAME('今天天气怎么样', {
+      frame: { body: { chattype: 'single', msgtype: 'text', text: { content: '今天天气怎么样' }, from: { userid: 'u1' } } },
+    }), deps);
+    assert.equal(out.kind, 'reply');
+    assert.match(out.content, /没太听懂/, '乱词先给引导语,不只甩菜单');
+    assert.match(out.content, /个人版/, '跟单聊人话版帮助');
+    assert.match(out.content, /全部门店/, '帮助含核心指令');
+  });
 });
 
 describe('群消息记录(二期任务闭环管道)', () => {

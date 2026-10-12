@@ -1,7 +1,8 @@
 import { jinjiangProvider } from './jinjiangProvider.mjs';
 import { huazhuProvider } from './huazhuProvider.mjs';
+import { ctripProvider } from './ctripProvider.mjs';
 
-const DEFAULT_PROVIDER_IDS = ['jinjiang', 'huazhu'];
+const DEFAULT_PROVIDER_IDS = ['jinjiang', 'huazhu', 'ctrip'];
 
 export function normalizeProviderIds(rawIds, fallbackIds = DEFAULT_PROVIDER_IDS) {
   const source = Array.isArray(rawIds)
@@ -45,7 +46,11 @@ export function resolveProviders(registry, rawIds, fallbackIds = DEFAULT_PROVIDE
   return ids.map((id) => registry.get(id));
 }
 
-export const defaultProviderRegistry = createProviderRegistry([jinjiangProvider, huazhuProvider]);
+export const defaultProviderRegistry = createProviderRegistry([
+  jinjiangProvider,
+  huazhuProvider,
+  ctripProvider,
+]);
 
 export function getActiveProviders(rawIds = process.env.SCRAPE_SEARCH_PROVIDERS, registry = defaultProviderRegistry) {
   return resolveProviders(registry, rawIds);

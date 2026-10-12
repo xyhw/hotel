@@ -6,6 +6,7 @@ import AlertRule from '../models/AlertRule.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import dayjs from 'dayjs';
 import { ensureBaselineAlertRules } from '../services/alertRuleDefaults.mjs';
+import { getUserEntitlements } from '../services/entitlements.mjs';
 
 const router = Router();
 
@@ -302,6 +303,19 @@ router.post('/rules', authenticate, async (req, res, next) => {
     if (payload.scope === 'hotel' && !payload.hotelId) {
       return res.status(400).json({ error: 'hotelId_required_for_hotel_scope' });
     }
+
+    // B2 套餐门控：免费档仅可使用系统预设，不可自建
+    const planDef = await getUserEntitlements(req.user);
+    if (planDef.alertCustomRuleEnabled !== true) {
+      return res.status(403).json({ error: '当前套餐仅支持系统预设规则，升级后可自建', code: 'custom_rule_not_allowed' });
+    }
+    // B2 套餐门控：生效规则数上限（grandfather 存量保用，仅拦新建）
+    if (payload.enabled !== false) {
+      const activeCount = await AlertRule.countDocuments({ userId: req.user._id, enabled: true });
+      if (activeCount >= Math.max(0, Number(planDef.alertActiveRuleLimit ?? 0))) {
+        return res.status(403).json({ error: '生效规则已达当前套餐上限，请先停用部分规则或升级套餐', code: 'active_rule_limit_reached' });
+      }
+    }
     const rule = await AlertRule.create({ userId: req.user._id, isSystem: false, ...payload });
     res.json({ ok: true, rule });
   } catch (err) { next(err); }
@@ -325,6 +339,15 @@ router.patch('/rules/:id', authenticate, async (req, res, next) => {
       patch.scope = existing.scope;
       patch.hotelId = existing.hotelId;
       patch.name = existing.name;
+    }
+
+    // B2 套餐门控：停用→启用的"再启用"受生效上限约束（编辑存量生效规则不受影响）
+    if (existing.enabled !== true && payload.enabled === true) {
+      const planDef = await getUserEntitlements(req.user);
+      const activeCount = await AlertRule.countDocuments({ userId: req.user._id, enabled: true });
+      if (activeCount >= Math.max(0, Number(planDef.alertActiveRuleLimit ?? 0))) {
+        return res.status(403).json({ error: '生效规则已达当前套餐上限，请先停用部分规则或升级套餐', code: 'active_rule_limit_reached' });
+      }
     }
 
     const rule = await AlertRule.findOneAndUpdate(

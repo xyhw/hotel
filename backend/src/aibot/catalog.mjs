@@ -158,7 +158,7 @@ export const INTENTS = [
     label: '每天一次播报',
     usage: '每天一次播报',
     aliases: ['每天一次播报', '每天播报一次', '每天只播报一次'],
-    desc: '每天下午生成 AI 日报',
+    desc: '每天上午 8 点生成 AI 日报',
     implemented: true,
   },
   {
@@ -177,6 +177,61 @@ export const INTENTS = [
     usage: '告警设置',
     aliases: ['告警设置', '通知设置', '双通知', '双推', '群+私聊', '仅私聊'],
     desc: '查看或切换全局默认告警通知方式（单聊专属）',
+    implemented: true,
+  },
+  // ---- 操作类（企微二期 P0 新增）----
+  {
+    key: 'my_plan',
+    group: 'setting',
+    label: '我的套餐',
+    usage: '套餐',
+    aliases: ['我的套餐', '套餐', '配额', '额度'],
+    desc: '查看当前套餐与配额剩余',
+    implemented: true,
+  },
+  {
+    key: 'scrape_now',
+    group: 'setting',
+    label: '立即采集',
+    usage: '采集',
+    aliases: ['采集', '立即采集', '采一下', '更新数据', '刷新数据'],
+    desc: '立即触发本店数据采集（计套餐日配额）',
+    implemented: true,
+  },
+  {
+    key: 'hotel_add',
+    group: 'setting',
+    label: '添加酒店',
+    usage: '添加酒店',
+    aliases: ['添加酒店', '加酒店', '认领酒店', '添加门店', '加门店'],
+    desc: '搜索并添加酒店到你的账号（受套餐店数上限）',
+    implemented: true,
+  },
+  {
+    key: 'hotel_remove',
+    group: 'setting',
+    label: '移除酒店',
+    usage: '移除酒店',
+    aliases: ['移除酒店', '删除酒店', '删酒店', '不要这家了', '移除门店', '删除门店'],
+    desc: '从你的账号移除监控酒店（需二次确认）',
+    implemented: true,
+  },
+  {
+    key: 'competitor_add',
+    group: 'setting',
+    label: '添加竞对',
+    usage: '添加竞对',
+    aliases: ['添加竞对', '加竞对', '圈竞对'],
+    desc: '搜索并加入当前店的竞争圈（受名额/冷却限制）',
+    implemented: true,
+  },
+  {
+    key: 'competitor_remove',
+    group: 'setting',
+    label: '移除竞对',
+    usage: '移除竞对',
+    aliases: ['移除竞对', '删竞对', '不要这个对手'],
+    desc: '从当前店的竞争圈移除对手（需二次确认）',
     implemented: true,
   },
   {
@@ -228,9 +283,6 @@ export function buildAliasMap() {
   return map;
 }
 
-const HELP_TITLE = '🤖 HotelRadar 机器人';
-
-// 现在帮助菜单是 Markdown 版式,标题行自带加粗,HELP_TITLE 仅作内部标识
 const HELP_FOOTER = '💡 完整说明见 App「我的 → 智能机器人与群通知」';
 
 // 群内帮助文案:主指令带说明展开 + 次指令页脚汇总。

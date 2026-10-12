@@ -40,7 +40,10 @@ export async function getCompetitors(hotelId: string, options: { refresh?: boole
     competitorUpdatedAt?: string
     competitorNextAdjustAt?: string
     canAdjustNow?: boolean
-    competitorManageEnabled?: boolean
+    competitorCrossBrandEnabled?: boolean
+    competitorChangeCooldownDays?: number
+    providerId?: string
+    competitorLimit?: number
     nearbySource?: string
   }
 }

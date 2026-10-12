@@ -30,6 +30,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { PROVIDER_LABELS } from '../utils/providers'
 
 // 我的酒店驾驶舱主卡：展示名称/今日价/涨跌/采集新鲜度
 const props = defineProps<{
@@ -40,7 +41,7 @@ const props = defineProps<{
 
 defineEmits<{ open: [] }>()
 
-const providerLabel = computed(() => (props.hotel.providerId === 'huazhu' ? '华住' : '锦江'))
+const providerLabel = computed(() => PROVIDER_LABELS[String(props.hotel.providerId || '').trim()] || '锦江')
 
 // 涨跌：sparkline 最近两点对比（前值>0 才可比）
 const trendPct = computed(() => {

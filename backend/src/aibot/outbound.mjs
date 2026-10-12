@@ -10,13 +10,22 @@ function bridgePort() {
   return process.env.AIBOT_BRIDGE_PORT || '3011';
 }
 
-// 桥统一发送：botId = 机器人原始凭证（WS 连接键）；target = chatid(群) 或 userid(单聊)
-export async function sendViaBridge(botId, target, content) {
-  if (!botId || !target || !content) {
-    return { ok: false, error: '推送目标不完整（缺 botId/target/content）' };
+// 桥统一发送：botId = 机器人原始凭证（WS 连接键）；target = chatid(群) 或 userid(单聊)。
+// opts: { kind?: 'image', imageBase64?: string } —— kind='image' 时 content 可空，改走 uploadMedia + sendMediaMessage。
+export async function sendViaBridge(botId, target, content, opts = {}) {
+  const { kind, imageBase64, filename, timeoutMs } = opts || {};
+  if (!botId || !target) {
+    return { ok: false, error: '推送目标不完整（缺 botId/target）' };
+  }
+  if (kind === 'image' ? !imageBase64 : !content) {
+    return {
+      ok: false,
+      error: kind === 'image' ? '图片推送需 imageBase64' : '推送目标不完整（缺 content）',
+    };
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), BRIDGE_TIMEOUT_MS);
+  const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : BRIDGE_TIMEOUT_MS;
+  const timer = setTimeout(() => ctrl.abort(), budget);
   try {
     const res = await fetch(`http://127.0.0.1:${bridgePort()}/push`, {
       method: 'POST',
@@ -26,6 +35,9 @@ export async function sendViaBridge(botId, target, content) {
         botId,
         target,
         content,
+        kind,
+        imageBase64,
+        filename,
       }),
       signal: ctrl.signal,
     });
@@ -71,4 +83,27 @@ export async function sendAibotUserMsg(target, { content } = {}) {
     return { ok: false, error: '单聊推送目标不完整（缺 botId 或 userid）' };
   }
   return sendViaBridge(target.botId, target.userid, content);
+}
+
+// 单聊图片推送：target = { botId, userid }；经桥 uploadMedia + sendMediaMessage 发图。
+// caption 可选：图发出后再补一条 markdown 说明（图已达、文字失败不致命，只附 captionError）。
+// 说明：企微分片上传走 WS 多轮往返（init→chunk→finish）且 filename 必填，比文本慢得多，故单独给更长超时。
+export const IMAGE_PUSH_TIMEOUT_MS = 30_000;
+export async function sendAibotUserImageMsg(target, { imageBase64, caption, filename = 'qrcode.png' } = {}) {
+  if (!target?.botId || !target?.userid) {
+    return { ok: false, error: '单聊推送目标不完整（缺 botId 或 userid）' };
+  }
+  if (!imageBase64) return { ok: false, error: '缺 imageBase64' };
+  const r = await sendViaBridge(target.botId, target.userid, '', {
+    kind: 'image',
+    imageBase64,
+    filename,
+    timeoutMs: IMAGE_PUSH_TIMEOUT_MS,
+  });
+  if (!r.ok) return r;
+  if (caption) {
+    const c = await sendViaBridge(target.botId, target.userid, caption);
+    if (!c.ok) return { ok: true, captionError: c.error };
+  }
+  return r;
 }

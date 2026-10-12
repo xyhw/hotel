@@ -109,6 +109,25 @@ export const config = {
     quotaDropThreshold: 5,    // 库存下降≥5间触发
     quotaCritical: 2,         // 库存≤2间为紧张
     priceChangePercent: 5     // 价格变化≥5%触发
+  },
+
+  // 携程登录态配置（T1）+ per-user 与调度频率约束（T4）
+  CTRIP: {
+    profileDir: join(DATA_DIR, 'ctrip-profile'),   // 系统 profile（搜索/探测/历史登录态，cookie+localStorage 等同密码，已 gitignore）
+    profilesBaseDir: join(DATA_DIR, 'ctrip-profiles'), // per-user profile 基目录（T4：一人一 profile，data/ctrip-profiles/{userId}）
+    // 全局最小采集间隔：任意两次携程酒店采集启动之间 ≥2min（用户硬性要求；队列层强制）
+    minScrapeIntervalMs: Math.max(0, Number(process.env.CTRIP_MIN_SCRAPE_INTERVAL_MS || 2 * 60_000)),
+    // 调度层每店复访间隔与抖动：4h + 0~60min 抖动 ≈ 4-6 次/天（设计文档 §3）
+    revisitMs: Math.max(60 * 60_000, Number(process.env.CTRIP_REVISIT_MS || 4 * 60 * 60_000)),
+    revisitJitterMs: Math.max(0, Number(process.env.CTRIP_REVISIT_JITTER_MS || 60 * 60_000)),
+    // 每日采集入队额度：超出即停转人工（调度层对 scheduler 来源生效）
+    dailyQuota: Math.max(1, Number(process.env.CTRIP_DAILY_QUOTA || 500)),
+    loginUrl: 'https://passport.ctrip.com/user/login', // 登录页（二维码登录，由用户扫码完成）；根路径 / 实测 404
+    probeHotelUrl:
+      process.env.CTRIP_PROBE_HOTEL_URL ||
+      'https://hotels.ctrip.com/hotels/119084256.html?cityid=95&checkIn=2026-10-15&checkOut=2026-10-16&crn=1&adult=2&children=0', // 登录态探测酒店
+    loginTimeoutMs: 300000,   // 等待扫码超时：5 分钟
+    headless: true            // NAS 无显示器 → 默认无头
   }
 };
 

@@ -9,6 +9,10 @@ export const PROVIDER_DEFINITIONS = {
     id: 'huazhu',
     label: '华住',
   },
+  ctrip: {
+    id: 'ctrip',
+    label: '携程',
+  },
 };
 
 export function normalizeProviderId(value) {
@@ -43,6 +47,7 @@ export function inferProviderId(row = {}) {
   if (row?.providerId) return normalizeProviderId(row.providerId);
   const hotelId = String(row?.hotelId || '').trim();
   if (hotelId.startsWith('huazhu:')) return 'huazhu';
+  if (hotelId.startsWith('ctrip:')) return 'ctrip';
   return DEFAULT_PROVIDER_ID;
 }
 

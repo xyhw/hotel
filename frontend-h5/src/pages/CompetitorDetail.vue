@@ -3,11 +3,14 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getCompetitorCompare } from '../services/monitor'
+import { usePlanGate } from '../composables/usePlanGate'
 import GapTrend from '../components/GapTrend.vue'
 import type { RoomRow } from '../services/monitor'
 
 const route = useRoute()
 const router = useRouter()
+// B4：免费版深度对比被后端裁剪（monitor.mjs stripPremiumFields），weekendPremium 恒 null → 升级占位
+const { load: loadPlanGate, isFree } = usePlanGate()
 const loading = ref(true)
 const data = ref<Awaited<ReturnType<typeof getCompetitorCompare>> | null>(null)
 
@@ -17,6 +20,7 @@ const compId = computed(() => String(route.params.competitorHotelId))
 let requestSeqCounter = 0
 
 onMounted(async () => {
+  loadPlanGate()
   if (!hotelId.value || !compId.value) {
     router.replace('/circle')
     return
@@ -180,6 +184,16 @@ function stockText(r: RoomRow) {
         </div>
       </div>
 
+      <!-- B4：免费版周末溢价被后端裁剪（stripPremiumFields）→ 升级占位；PRO 恒有数据对象不误伤 -->
+      <div v-if="isFree && !weekendPremium" class="card">
+        <div class="section-title">周末溢价对比</div>
+        <div class="pro-placeholder">
+          <div class="pp-icon">📈</div>
+          <div class="pp-title">升级专业版解锁</div>
+          <div class="pp-desc">周末溢价模式对比 · 价差走势与周末推演 · 库存对比</div>
+        </div>
+      </div>
+
       <!-- 竞对房型价格明细 -->
       <div class="card">
         <div class="section-title">它的房型价格</div>
@@ -190,7 +204,9 @@ function stockText(r: RoomRow) {
               <span class="price-text">{{ r.minPrice != null ? `¥${r.minPrice}` : '-' }}</span>
             </template>
             <template #label>
-              <span>{{ stockText(r) || '—' }}</span>
+              <!-- B4：免费版竞对库存被后端裁剪（stripStockFields）→ 升级占位；PRO 不误伤 -->
+              <span v-if="isFree && !stockText(r)" class="stock-lock" @click="router.push('/orders')">库存 · 专业版</span>
+              <span v-else>{{ stockText(r) || '—' }}</span>
             </template>
           </van-cell>
         </van-cell-group>
@@ -265,4 +281,13 @@ function stockText(r: RoomRow) {
 .p-val { font-weight: 600; }
 .premium-diff { font-size: 12px; color: #d46b08; margin-top: 6px; line-height: 1.6; }
 .premium-note { font-size: 12px; color: var(--text-muted); }
+
+/* B4 免费版库存升级占位 */
+.stock-lock { font-size: 11px; color: #fa8c16; border: 1px solid #fa8c16; border-radius: 4px; padding: 0 5px; cursor: pointer; }
+
+/* B4 免费版升级占位（同 Hub 页样式） */
+.pro-placeholder { text-align: center; padding: 16px; background: rgba(0, 0, 0, 0.02); border-radius: 8px; }
+.pp-icon { font-size: 22px; }
+.pp-title { font-size: 13px; font-weight: 600; margin-top: 6px; color: var(--text-strong); }
+.pp-desc { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 </style>

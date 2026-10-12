@@ -12,6 +12,8 @@ const MAX_RETRIES = Math.max(0, Number(process.env.SCRAPE_QUEUE_MAX_RETRIES || p
 const CONCURRENCY = {
   jinjiang: Math.max(1, Number(process.env.SCRAPE_QUEUE_CONCURRENCY_JINJIANG || 1)),
   huazhu: Math.max(1, Number(process.env.SCRAPE_QUEUE_CONCURRENCY_HUAZHU || 1)),
+  // ctrip：单浏览器串行（CloakBrowser 单 session），并发固定 1；调度层频率控制见 T4
+  ctrip: Math.max(1, Number(process.env.SCRAPE_QUEUE_CONCURRENCY_CTRIP || 1)),
 };
 
 // 进程内状态
@@ -21,6 +23,29 @@ let _consumerTimer = null;
 const _providerActive = new Map();
 // job 完成回调（供 waitForJobCompletion 等待）
 const _completionWaiters = new Map();
+
+// ---- T4：携程全局采集间隔门（用户硬性要求：至少 2 分钟间隔采集一个酒店） ----
+// 按「领取时刻」而非完成时刻：领取前检查，不足则本轮不领，下轮轮询再试。
+// 模块态记录上次 ctrip job 领取时刻；单进程（PM2 fork）语义下等价于全局。
+let _ctripLastStartedAt = 0;
+export const CTRIP_MIN_SCRAPE_INTERVAL_MS = Math.max(
+  0,
+  Number(process.env.SCRAPE_QUEUE_CTRIP_MIN_INTERVAL_MS || process.env.CTRIP_MIN_SCRAPE_INTERVAL_MS || 2 * 60_000),
+);
+
+// 纯函数（可测）：现在时刻距上次领取是否满足最小间隔
+export function ctripClaimGateOk(now, lastStartedAt, minIntervalMs = CTRIP_MIN_SCRAPE_INTERVAL_MS) {
+  const interval = Math.max(0, Number(minIntervalMs) || 0);
+  if (interval <= 0) return true;
+  const last = Number(lastStartedAt) || 0;
+  if (last <= 0) return true;
+  return now - last >= interval;
+}
+
+// 重置间隔门（测试/运维用）：传 ts 置位，不传清零
+export function resetCtripClaimGate(ts = 0) {
+  _ctripLastStartedAt = Number(ts) || 0;
+}
 
 // ============ 生产者：入队 ============
 
@@ -144,7 +169,7 @@ export function startScrapeQueueConsumer() {
   if (process.env.SCRAPE_QUEUE_DISABLED === 'true') return;
   if (_consumerRunning) return;
   _consumerRunning = true;
-  console.log(`✅ 采集队列消费者已启动（轮询 ${POLL_MS}ms，并发 jj:${CONCURRENCY.jinjiang} hz:${CONCURRENCY.huazhu}）`);
+  console.log(`✅ 采集队列消费者已启动（轮询 ${POLL_MS}ms，并发 jj:${CONCURRENCY.jinjiang} hz:${CONCURRENCY.huazhu} ct:${CONCURRENCY.ctrip}）`);
   _schedulePoll();
 }
 
@@ -171,19 +196,30 @@ function _schedulePoll() {
 }
 
 async function _pollOnce() {
-  // 兼容历史 queued job：providerId 缺失时按 hotelId 前缀回填后再消费
+  // 兼容历史 queued job：providerId 缺失时按 hotelId 前缀回填后再消费（ctrip: > huazhu: > jinjiang 兔底）
   await ScrapeJob.updateMany(
     { status: 'queued', providerId: '' },
-    [{ $set: { providerId: { $cond: [{ $regexMatch: { input: '$hotelId', regex: /^huazhu:/ } }, 'huazhu', 'jinjiang'] } } }],
+    [{ $set: { providerId: { $cond: [
+      { $regexMatch: { input: '$hotelId', regex: /^ctrip:/ } }, 'ctrip',
+      { $cond: [{ $regexMatch: { input: '$hotelId', regex: /^huazhu:/ } }, 'huazhu', 'jinjiang'] },
+    ] } } }],
   ).catch(() => {});
 
   // main/competitor/future7d 全部按 providerId 共用并发池，避免同 provider 过量请求
-  for (const providerId of ['jinjiang', 'huazhu']) {
+  for (const providerId of ['jinjiang', 'huazhu', 'ctrip']) {
     const limit = CONCURRENCY[providerId] || 1;
     const active = _activeSet(providerId);
+    // T4：携程全局间隔门——距上次领取不足 2min 则本轮不领（下轮轮询再试），
+    // 全店硬性限速，不受队列并发/优先级影响
+    if (providerId === 'ctrip' && !ctripClaimGateOk(Date.now(), _ctripLastStartedAt)) {
+      continue;
+    }
     while (active.size < limit) {
       const job = await _claimNextJob(providerId);
       if (!job) break;
+      if (providerId === 'ctrip') {
+        _ctripLastStartedAt = Date.now(); // 按「领取时刻」记门
+      }
       _runJob(providerId, job);
     }
   }
@@ -265,6 +301,24 @@ async function _executeJob(job) {
     if (String(err?.code || '').toUpperCase() === 'EXPIRED' || String(err?.message || '').includes('expired_queued_job')) {
       await _markJobFailed(job, err);
       _notifyCompletion(job._id, { status: 'failed', error: err });
+      return;
+    }
+    // T4：携程会话类错误不重试（重试必然再失败，且会轰炸重绑流程）。
+    // 直接终态 + fire-and-forget 触发「私聊通知失效 + 自动重绑」（用户明确要求：
+    // 采集失效首先机器人通知用户，立即进入重新绑定流程）。
+    const authCode = String(err?.authCode || err?.code || '').toUpperCase();
+    if (authCode === 'CTRIP_LOGIN_WALL' || authCode === 'CTRIP_NO_SESSION') {
+      await _markJobFailed(job, err);
+      _notifyCompletion(job._id, { status: 'failed', error: err });
+      if (String(job.userId || '').trim()) {
+        import('./ctripSessionService.mjs')
+          .then((m) => m.handleCtripLoginExpired({
+            userId: job.userId,
+            hotelId: job.hotelId,
+            code: authCode,
+          }))
+          .catch((e) => console.error('[queue] 携程失效处理异常:', e?.message || e));
+      }
       return;
     }
     if (Number(job.retryCount || 0) < MAX_RETRIES) {

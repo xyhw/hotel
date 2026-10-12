@@ -15,3 +15,19 @@ coverage/
 _archive/
 backend/_check/
 .codex
+
+# 携程登录态凭证(CloakBrowser 持久化 profile: cookie+localStorage,等同密码)
+backend/data/ctrip-profile/
+# T4 per-user 登录态凭证（一人一 profile，内含 cookie+localStorage）
+backend/data/ctrip-profiles/
+# 携程登录态备份目录（历史迁移快照，同样含完整 cookie）
+backend/data/ctrip-profile.bak-*/
+# 携程采集原始响应落盘（含价格/库存原始数据，体积大且含会话上下文）
+backend/data/ctrip-scrape/
+
+# agent 运行时目录(pi 会话/任务产物)
+.pi/
+# 小程序反编译产物(本地研究材料,80MB)
+yaduo/
+# 临时 e2e 脚本(tc_*.mjs 约定不入库)
+tc_*.mjs

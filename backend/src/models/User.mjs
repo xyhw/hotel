@@ -37,7 +37,7 @@ const userSchema = new mongoose.Schema({
   nickname: { type: String, default: '' },
   avatarUrl: { type: String, default: '' },
   role: { type: String, enum: ['super_admin', 'admin', 'user'], default: 'user' },
-  plan: { type: String, enum: ['free', 'pro', 'enterprise', 'api'], default: 'free' },
+  plan: { type: String, enum: ['free', 'pro', 'enterprise'], default: 'free' },
   planExpiry: { type: Date, default: null },
   isActive: { type: Boolean, default: true },
   lastLoginAt: { type: Date, default: null },
@@ -46,11 +46,6 @@ const userSchema = new mongoose.Schema({
 userSchema.methods.isPlanActive = function () {
   if (this.plan === 'free') return true;
   return this.planExpiry && this.planExpiry > new Date();
-};
-
-userSchema.methods.hotelLimit = function () {
-  const limits = { free: 1, pro: 5, enterprise: Infinity, api: Infinity };
-  return limits[this.plan] ?? 1;
 };
 
 export default mongoose.model('User', userSchema);

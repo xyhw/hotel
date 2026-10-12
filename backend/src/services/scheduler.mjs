@@ -8,7 +8,7 @@ import { checkScrapeWindowAsync, getScrapeIntervalMinAsync } from '../utils/sche
 import dayjs from 'dayjs';
 import SystemConfig from '../models/SystemConfig.mjs';
 import ScrapeJob from '../models/ScrapeJob.mjs';
-import { enqueueFuture7dJob, isTestHotel, TEST_HOTEL_ID_PATTERN } from './scrapeQueue.mjs';
+import { enqueueFuture7dJob, isTestHotel } from './scrapeQueue.mjs';
 
 // 记录上次采集时间 Map<userId_hotelId, timestamp>
 const lastScrapeMap = new Map();
@@ -19,6 +19,31 @@ const DEFAULT_SCHEDULER_CONFIG = {
   jitterMaxMs: Math.max(0, Number(process.env.SCHEDULER_JITTER_MAX_MS || 25000)),
   minRevisitMs: Math.max(5 * 60 * 1000, Number(process.env.SCHEDULER_MIN_REVISIT_MS || 30 * 60 * 1000)),
 };
+
+// ---- T4：携程调度频率约束（设计文档 §3：4-6 次/天 + 日额度） ----
+// 每店复访间隔：4h + 0~60min 随机抖动。每次调度检查重掷随机数，等效把到期点摊到 [4h,5h]，
+// 单店自然落在 4-6 次/天；且与队列层「全局 ≥2min 领取间隔」双重限速。
+export const CTRIP_REVISIT_MS = Math.max(
+  60 * 60 * 1000,
+  Number(process.env.CTRIP_REVISIT_MS || 4 * 60 * 60 * 1000),
+);
+export const CTRIP_REVISIT_JITTER_MS = Math.max(
+  0,
+  Number(process.env.CTRIP_REVISIT_JITTER_MS || 60 * 60 * 1000),
+);
+// 每日入队额度：全局上限（默认 500，超出即停转人工，绝不轰炸对端）
+export const CTRIP_DAILY_QUOTA = Math.max(1, Number(process.env.CTRIP_DAILY_QUOTA || 500));
+
+// 纯函数（可测）：携程酒店本轮复访间隔是否已到（4h+每次重掷 0~60min 抖动）
+export function ctripRevisitDueGapMs(rand = Math.random) {
+  const r = Math.max(0, Math.min(1, Number(rand()) || 0));
+  return CTRIP_REVISIT_MS + Math.floor(r * CTRIP_REVISIT_JITTER_MS);
+}
+
+// 携程酒店判定（hotelId 前缀 ctrip:；与 scrapeQueue/providerCatalog 同口径）
+export function isCtripHotelId(hotelId) {
+  return String(hotelId || '').startsWith('ctrip:');
+}
 let cachedSchedulerConfig = null;
 let cachedSchedulerConfigAt = 0;
 const SCHEDULER_CONFIG_CACHE_MS = 30_000;
@@ -119,6 +144,99 @@ export function startScheduler() {
     }
   });
 
+  // 每日 07:31 日报前专项采集轮：为「08:00 门店日报」保障数据新鲜度。
+  // 语义（用户拍板）：发日报前先采集 → 加工 → 8 点整发报；此轮是系统服务行为，
+  // 不占用户「立即采集」日配额（manual:false 不走 refresh 路径），不计入套餐采集间隔调度。
+  // 与常规轮去重：07:30 常规轮刚采/刚入队的店（lastScrapeMap 10 分钟内）跳过，
+  // 其余全量强制刷新一轮（含免费店——区级 digest 免费档也推，数据同样要新鲜）。
+  // 采集完成 fire 的日报链路被 before_8 门控拦住，不会提前发报。
+  // 队列消费约 5 分钟内完成，08:00 日报正点轮读到的是本轮新数据；
+  // 本轮失败的店 08:00 用最新一条记录兑底（明确语义：最后一次成功采集的数据）。
+  let reportPreScrapeRunning = false;
+  cron.schedule('31 7 * * *', async () => {
+    if (reportPreScrapeRunning) {
+      console.warn('[scheduler] 日报前采集轮上一轮尚未结束，跳过');
+      return;
+    }
+    reportPreScrapeRunning = true;
+    const RECENT_MS = 10 * 60 * 1000; // 刚采过/刚入队的店跳过（数据已够新鲜）
+    try {
+      const users = await User.find({ isActive: true }).lean();
+      let enqueued = 0;
+      let skippedRecent = 0;
+      for (const user of users) {
+        const hotels = await MonitorList.find({ userId: user._id, isActive: true }).lean();
+        const prodHotels = hotels.filter((h) => !isTestHotel(h));
+        const needScrape = [];
+        for (const hotel of prodHotels) {
+          const last = lastScrapeMap.get(`${user._id}_${hotel.hotelId}`) || 0;
+          if (Date.now() - last < RECENT_MS) { skippedRecent += 1; continue; }
+          needScrape.push(hotel);
+        }
+        if (!needScrape.length) continue;
+        try {
+          await triggerScrape(user, needScrape, { manual: false, source: 'report-pre-scrape' });
+          for (const hotel of needScrape) {
+            lastScrapeMap.set(`${user._id}_${hotel.hotelId}`, Date.now());
+          }
+          enqueued += needScrape.length;
+        } catch (e) {
+          console.error('[scheduler] 日报前保障采集失败:', user._id, e.message);
+        }
+      }
+      console.log(`[scheduler] 🌅 07:31 日报前保障采集完成：入队 ${enqueued} 家、跳过近期已采 ${skippedRecent} 家`);
+    } catch (err) {
+      console.error('[scheduler] 日报前采集轮失败:', err.message);
+    } finally {
+      reportPreScrapeRunning = false;
+    }
+  });
+
+  // 每日 08:00 门店日报正点轮：专项采集（07:31）→ 加工 → 8 点整发报。
+  // 数据源 = findLatestRecord 最新采集记录（此时是 07:31 轮新数据）；
+  // 区级汇总 digest（纯数据渲染，免费档也推）+ 单店 AI 定价日报（内部门控：
+  // 套餐 aiDailyReportEnabled/通道/当日一次，免费档静默跳过）。
+  // 采集后触发链路（主采 fire）在 8 点后仅作兑底补发，哨兵（ai_daily_report.push 当日一次）防重。
+  let dailyReportRunning = false;
+  cron.schedule('0 8 * * *', async () => {
+    if (dailyReportRunning) {
+      console.warn('[scheduler] 日报任务上一轮尚未结束，跳过本轮');
+      return;
+    }
+    dailyReportRunning = true;
+    try {
+      const { generateDailyReport, generateUserDigest } = await import('./aiDailyReportService.mjs');
+      const users = await User.find({ isActive: true }).lean();
+      let digestOk = 0;
+      let reportOk = 0;
+      for (const user of users) {
+        // 区级汇总（纯数据渲染，免费档也推；内部门控：alerts_only/身份/当日一次）
+        try {
+          const d = await generateUserDigest(user._id);
+          if (d?.success) digestOk += 1;
+        } catch (e) {
+          console.error('[scheduler] digest 失败:', user._id, e.message);
+        }
+        // 单店 AI 定价日报（内部门控：套餐 aiDailyReportEnabled/通道/当日一次，免费档静默跳过）
+        const hotels = await MonitorList.find({ userId: user._id, isActive: true }).lean();
+        const prodHotels = hotels.filter((h) => !isTestHotel(h));
+        for (const hotel of prodHotels) {
+          try {
+            const r = await generateDailyReport(user._id, hotel.hotelId);
+            if (r?.success) reportOk += 1;
+          } catch (e) {
+            console.error('[scheduler] 日报失败:', user._id, hotel.hotelId, e.message);
+          }
+        }
+      }
+      console.log(`[scheduler] 📅 08:00 日报正点轮完成：汇总 ${digestOk} 人次、单店 ${reportOk} 家次`);
+    } catch (err) {
+      console.error('[scheduler] 日报定时任务失败:', err.message);
+    } finally {
+      dailyReportRunning = false;
+    }
+  });
+
 }
 
 export async function runScheduledScrapeOnce() {
@@ -159,6 +277,10 @@ export async function runScheduledScrapeOnce() {
       const memoryLast = lastScrapeMap.get(key) || 0;
       const persistedLast = persistedLastMap.get(String(h.hotelId)) || 0;
       const last = Math.max(memoryLast, persistedLast);
+      // T4：携程酒店独立复访间隔（4h+0~60min 抖动，单店 4-6 次/天）
+      if (isCtripHotelId(h.hotelId)) {
+        return now - last >= ctripRevisitDueGapMs();
+      }
       const safeInterval = Math.max(intervalMs, schedulerCfg.minRevisitMs);
       return now - last >= safeInterval;
     });
@@ -213,7 +335,35 @@ export async function runScheduledScrapeOnce() {
 
   console.log(`[scheduler] 本轮合并后触发 ${mergedTasks.length} 家唯一酒店采集，关联订阅 ${mergedSubscribers}，节省重复请求 ${savedRequests}`);
 
+  // T4：携程日额度——今日已入队 ctrip job 数超过额度则本轮全部跳过（转人工检查登录态/风控）
+  const ctripTasks = mergedTasks.filter(t => isCtripHotelId(t.hotelId));
+  let ctripAllowedTasks = ctripTasks;
+  if (ctripTasks.length) {
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+    let usedToday = 0;
+    try {
+      usedToday = await ScrapeJob.countDocuments({
+        providerId: 'ctrip',
+        queuedAt: { $gte: dayStart },
+      });
+    } catch (err) {
+      console.error('[scheduler] 携程日额度统计失败，本轮保守跳过携程采集:', err?.message || err);
+      usedToday = CTRIP_DAILY_QUOTA; // 统计失败按已超限处理，绝不轰炸对端
+    }
+    const remaining = Math.max(0, CTRIP_DAILY_QUOTA - usedToday);
+    ctripAllowedTasks = ctripTasks.slice(0, remaining);
+    const skippedQuota = ctripTasks.length - ctripAllowedTasks.length;
+    if (skippedQuota > 0) {
+      console.warn(`[scheduler] ⚠️ 携程日额度 ${CTRIP_DAILY_QUOTA} 已用 ${usedToday}，本轮跳过 ${skippedQuota} 家携程酒店（下轮重试或检查登录态）`);
+    }
+  }
+  const allowedTaskIds = new Set(ctripAllowedTasks.map(t => t.dedupeKey));
+
   for (const task of mergedTasks) {
+    // 超额携程任务不入队（下轮调度自然重估额度；日志已汇总）
+    if (isCtripHotelId(task.hotelId) && !allowedTaskIds.has(task.dedupeKey)) continue;
+
     const jitter = randBetween(schedulerCfg.jitterMinMs, schedulerCfg.jitterMaxMs);
     if (jitter > 0) {
       console.log(`[scheduler] ${task.hotelId} 等待抖动 ${jitter}ms 后采集（订阅用户 ${task.subscribers.length}）`);

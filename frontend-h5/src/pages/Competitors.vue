@@ -5,13 +5,13 @@
         <div>
           <div class="title">竞争圈酒店管理</div>
           <div class="sub-text">
-            当前版本先做同集团对比。默认优先使用已缓存候选，只有手动刷新时才重新获取；候选列表最多展示 10 家。
+            {{ crossBrandEnabled ? '候选覆盖锦江与华住，可跨品牌对比。' : '当前套餐候选仅限本集团酒店，升级专业版可跨集团圈选。' }}手动刷新后锦江、华住各最多展示 10 家；实际可加入竞争圈的数量仍受当前套餐限制。
           </div>
         </div>
       </div>
 
-      <div v-if="!competitorManageEnabled" class="permission-tip">
-        当前套餐暂不支持自定义竞争圈酒店，系统会自动使用同集团最近的 {{ competitorLimit }} 家酒店作为默认竞争圈。
+      <div v-if="cooldownDays > 0" class="permission-tip">
+        竞争圈每店每 {{ cooldownDays }} 天可调整 1 次；升级专业版不限次数。
       </div>
 
       <van-skeleton v-if="loading" title :row="3" />
@@ -26,7 +26,7 @@
             <div class="monitor-meta">已选 {{ item._competitorCount || 0 }}/{{ competitorLimit }}</div>
             <div class="monitor-meta" v-if="item._nextAdjustAt">下次可调：{{ formatTime(item._nextAdjustAt) }}</div>
             <van-button size="small" plain type="primary">
-              {{ competitorManageEnabled ? '设置' : '查看默认值' }}
+              设置
             </van-button>
           </div>
         </div>
@@ -35,36 +35,47 @@
 
     <van-popup v-model:show="showPopup" position="bottom" round :style="{ height: '72%' }">
       <div class="popup-wrap">
-        <div class="popup-title">{{ competitorManageEnabled ? '管理竞争圈酒店' : '默认竞争圈酒店' }}</div>
+        <div class="popup-title">管理竞争圈酒店</div>
         <div class="popup-sub">{{ currentMonitor?.name || '' }}</div>
         <div class="popup-tip">
-          <template v-if="competitorManageEnabled">
-            最多选择 {{ competitorLimit }} 家。{{ currentNextAdjustAt ? `下次可调整：${formatTime(currentNextAdjustAt)}` : '' }}
-          </template>
-          <template v-else>
-            当前套餐不可自定义，系统默认取同集团最近的 {{ competitorLimit }} 家酒店作为竞争圈。
-          </template>
+          最多选择 {{ competitorLimit }} 家。{{ crossBrandEnabled ? '候选为锦江、华住各最多 10 家。' : '当前套餐仅支持本集团候选。' }}{{ cooldownDays > 0 ? `每店每 ${cooldownDays} 天可调整 1 次。` : '' }}{{ currentNextAdjustAt ? `下次可调整：${formatTime(currentNextAdjustAt)}` : '' }}
         </div>
         <div class="popup-toolbar">
           <span class="popup-source">{{ candidateSourceText }}</span>
           <van-button size="small" plain type="primary" :loading="candidateLoading" @click="refreshCandidates">刷新候选</van-button>
         </div>
+        <div class="candidate-summary">
+          <div class="candidate-tabs" role="tablist" aria-label="按酒店品牌筛选">
+            <button
+              v-for="tab in candidateTabs"
+              :key="tab.id"
+              type="button"
+              class="candidate-tab"
+              :class="{ active: candidateTab === tab.id }"
+              role="tab"
+              :aria-selected="candidateTab === tab.id"
+              @click="candidateTab = tab.id"
+            >{{ tab.label }} <span>{{ tab.count }}</span></button>
+          </div>
+          <span class="candidate-selected">已选 {{ selectedIds.length }}/{{ competitorLimit }}</span>
+        </div>
 
         <van-empty v-if="candidateLoading && candidates.length===0" description="正在加载候选酒店" />
         <van-empty v-else-if="candidates.length===0" description="暂无候选酒店" />
+        <van-empty v-else-if="filteredCandidates.length===0" description="该品牌暂无候选酒店" />
         <div v-else class="candidate-list">
-          <label v-for="item in candidates" :key="item.hotelId" class="candidate-row">
+          <label v-for="item in filteredCandidates" :key="item.hotelId" class="candidate-row">
             <div class="candidate-main">
               <div class="candidate-name">{{ item.name }}</div>
               <div class="candidate-meta">{{ providerLabel(item.providerId) }} · {{ item.city || '' }} <span v-if="item.distance!=null">· 距离 {{ formatDistance(item.distance) }}</span></div>
             </div>
-            <input type="checkbox" :checked="selectedIds.includes(item.hotelId)" :disabled="!competitorManageEnabled || (!canAdjustNow && !selectedIds.includes(item.hotelId))" @change="toggleSelected(item.hotelId)" />
+            <input type="checkbox" :checked="selectedIds.includes(item.hotelId)" :disabled="!canAdjustNow && !selectedIds.includes(item.hotelId)" @change="toggleSelected(item.hotelId)" />
           </label>
         </div>
 
         <div class="popup-actions">
           <van-button block @click="showPopup=false">关闭</van-button>
-          <van-button block type="primary" :disabled="!competitorManageEnabled || !canAdjustNow" :loading="saving" @click="saveCurrent">保存</van-button>
+          <van-button block type="primary" :disabled="!canAdjustNow" :loading="saving" @click="saveCurrent">保存</van-button>
         </div>
       </div>
     </van-popup>
@@ -76,7 +87,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { showToast } from 'vant'
 import { getMonitorList, getCompetitors, updateCompetitors } from '../services/hotels'
-import { getProfile } from '../services/profile'
+import { providerLabel } from '../utils/providers'
 import { currentHotelId as globalHotelId } from '../store/hotelContext'
 
 const route = useRoute()
@@ -87,17 +98,39 @@ const showPopup = ref(false)
 const currentMonitor = ref<any>(null)
 const currentNextAdjustAt = ref('')
 const canAdjustNow = ref(true)
-const competitorManageEnabled = ref(false)
 const competitorLimit = ref(3)
+// B2 套餐门控：跨品牌候选开关 / 冷却天数 / 本店集团（过滤跨品牌候选用）
+const crossBrandEnabled = ref(true)
+const cooldownDays = ref(0)
+const currentProviderId = ref('')
 const candidates = ref<any[]>([])
+const candidateTab = ref<'all' | 'jinjiang' | 'huazhu'>('all')
+// B2 套餐门控：跨品牌候选按 competitorCrossBrandEnabled 过滤（免费档仅本集团）；
+// 爷爷条款——存量已选的跨品牌店保持可见可管理（存量保用、新建受限）
+const baseCandidates = computed(() => {
+  const all = candidates.value
+  if (crossBrandEnabled.value) return all
+  const pid = String(currentProviderId.value || '')
+  if (!pid) return all
+  const filtered = all.filter((item: any) => String(item.providerId || '') === pid)
+  const held = all.filter((item: any) => selectedIds.value.includes(String(item.hotelId)) && !filtered.includes(item))
+  return held.length ? [...filtered, ...held] : filtered
+})
+const candidateTabs = computed(() => [
+  { id: 'all' as const, label: '全部', count: baseCandidates.value.length },
+  { id: 'jinjiang' as const, label: '锦江', count: baseCandidates.value.filter((item: any) => item.providerId !== 'huazhu').length },
+  { id: 'huazhu' as const, label: '华住', count: baseCandidates.value.filter((item: any) => item.providerId === 'huazhu').length },
+])
+const filteredCandidates = computed(() => {
+  if (candidateTab.value === 'all') return baseCandidates.value
+  return baseCandidates.value.filter((item: any) => (
+    candidateTab.value === 'huazhu' ? item.providerId === 'huazhu' : item.providerId !== 'huazhu'
+  ))
+})
 const selectedIds = ref<string[]>([])
 const candidateLoading = ref(false)
 const candidateSource = ref<'cache' | 'live' | 'empty' | ''>('')
 let editorRequestSeq = 0
-
-function providerLabel(providerId?: string) {
-  return providerId === 'huazhu' ? '华住' : '锦江'
-}
 
 const candidateSourceText = computed(() => {
   if (candidateLoading.value) return '正在加载候选...'
@@ -125,7 +158,6 @@ function formatDistance(distance: any) {
 }
 
 function toggleSelected(id: string) {
-  if (!competitorManageEnabled.value) return
   const exists = selectedIds.value.includes(id)
   if (exists) {
     selectedIds.value = selectedIds.value.filter((x) => x !== id)
@@ -138,9 +170,6 @@ function toggleSelected(id: string) {
 async function load() {
   loading.value = true
   try {
-    const profile = await getProfile().catch(() => null)
-    competitorManageEnabled.value = Boolean(profile?.competitorManageEnabled)
-
     const rows = await getMonitorList('all')
     const list = Array.isArray(rows) ? rows : []
     monitors.value = list.map((item: any) => ({
@@ -164,7 +193,9 @@ async function loadCompetitorEditor(item: any, refresh = false) {
     currentMonitor.value = item
     currentNextAdjustAt.value = data?.competitorNextAdjustAt || ''
     canAdjustNow.value = Boolean(data?.canAdjustNow ?? true)
-    competitorManageEnabled.value = Boolean(data?.competitorManageEnabled ?? competitorManageEnabled.value)
+    crossBrandEnabled.value = Boolean(data?.competitorCrossBrandEnabled ?? crossBrandEnabled.value)
+    cooldownDays.value = Math.max(0, Number(data?.competitorChangeCooldownDays) || 0)
+    currentProviderId.value = String(data?.providerId || '')
     const limit = Number(data?.competitorLimit)
     if (Number.isFinite(limit) && limit >= 1) competitorLimit.value = Math.floor(limit)
     candidates.value = Array.isArray(data?.nearbyCandidates) ? data.nearbyCandidates : []
@@ -193,6 +224,7 @@ async function loadCompetitorEditor(item: any, refresh = false) {
 }
 
 async function openEditor(item: any) {
+  candidateTab.value = 'all'
   await loadCompetitorEditor(item, false)
 }
 
@@ -203,10 +235,6 @@ async function refreshCandidates() {
 
 async function saveCurrent() {
   if (!currentMonitor.value?.hotelId) return
-  if (!competitorManageEnabled.value) {
-    showToast('当前套餐暂不支持自定义竞争圈酒店')
-    return
-  }
   saving.value = true
   try {
     const picked = candidates.value.filter((x: any) => selectedIds.value.includes(String(x.hotelId)))
@@ -264,8 +292,14 @@ onMounted(async () => {
 .popup-title { font-size: 16px; font-weight: 700; color: #222; }
 .popup-sub { margin-top: 6px; font-size: 13px; color: #666; }
 .popup-tip { margin-top: 6px; margin-bottom: 12px; font-size: 12px; color: #999; line-height: 1.6; }
-.popup-toolbar { margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.popup-toolbar { margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .popup-source { font-size: 12px; color: #999; }
+.candidate-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.candidate-tabs { display: flex; flex: 1; min-width: 0; padding: 3px; gap: 2px; background: #f2f4f7; border-radius: 6px; }
+.candidate-tab { flex: 1; min-width: 0; padding: 7px 5px; border: 0; border-radius: 4px; background: transparent; color: #666; font-size: 12px; white-space: nowrap; }
+.candidate-tab.active { background: #fff; color: #1677c8; font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .10); }
+.candidate-tab span { margin-left: 2px; color: #999; font-size: 11px; }
+.candidate-selected { flex: 0 0 auto; color: #777; font-size: 12px; }
 .candidate-list { display: flex; flex-direction: column; gap: 10px; }
 .candidate-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid #f2f3f5; }
 .candidate-main { min-width: 0; flex: 1; }

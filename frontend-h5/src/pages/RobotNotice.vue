@@ -25,15 +25,17 @@
               </div>
               <div class="bot-ops">
                 <van-button size="mini" plain type="primary" @click="openQr(b)">二维码</van-button>
-                <van-button v-if="b.canManage" size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
-                <van-button v-if="b.canManage" size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
+                <!-- B4：免费版存量机器人只读展示（仅保留二维码使用入口），管理操作升级解锁 -->
+                <van-button v-if="b.canManage && canUseBot" size="mini" plain @click="openBotEdit(b)">更换凭证</van-button>
+                <van-button v-if="b.canManage && canUseBot" size="mini" plain type="danger" @click="removeBot(b)">删除</van-button>
               </div>
             </div>
           </template>
           <!-- BotID/Secret 是 daemon 建长连接的组织级凭证:仅管理员可增删改 -->
-          <van-button v-if="isAdmin" block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
+          <van-button v-if="isAdmin && canUseBot" block type="primary" size="small" plain @click="openBotAdd" style="margin-top: 4px">
             ＋ 添加机器人
           </van-button>
+          <div v-if="isAdmin && !canUseBot" class="section-hint small upgrade-hint">自建机器人为专业版权益，升级专业版后可添加。</div>
 
           <div v-if="isAdmin" class="section-hint small">
             在企业微信管理后台「安全与管理 → 管理工具 → 智能机器人」创建（选 API 模式 + 使用长连接），
@@ -73,6 +75,8 @@
           <div class="section-hint small">
             暂无组织共享机器人。企微告警私聊需先完成配对；群内互动需联系管理员开通。
           </div>
+          <!-- B4：群内交互机器人免费版升级占位（组织共享机器人全员开放不变） -->
+          <div v-if="isFree" class="section-hint small upgrade-hint">独享群内交互机器人为专业版权益，升级专业版可解锁。</div>
         </template>
       </div>
     </div>
@@ -81,14 +85,14 @@
     <div class="card single-pair-card">
       <div class="section-group">
         <div class="section-title">单聊配对 · 个人助手</div>
-        <div class="section-hint">配对后直接在企业微信私聊机器人，可查询你名下所有门店的实时价格、告警与 AI 建议</div>
+        <div class="section-hint">配对后直接在企业微信私聊机器人，可查询你名下所有门店的实时价格、告警与 AI 建议，发送「套餐」可查配额剩余；发送「菜单」可收到可点击的功能卡片</div>
 
         <div v-if="identityActive" class="identity-active-box">
           <div class="identity-status-line">
             <span class="identity-badge">✓ 已配对</span>
             <span class="identity-meta">企微账号：{{ identityActive.wecomUserid || '已关联' }}</span>
           </div>
-          <div class="identity-desc">你已可以直接在企微私聊机器人发送「全部门店」「告警」「建议」等指令。</div>
+          <div class="identity-desc">你已可以直接在企微私聊机器人发送「全部门店」「告警」「建议」「套餐」「采集」「添加酒店」「添加竞对」等指令，或发送「菜单」打开可点击的功能卡片。</div>
           <div class="notify-ops">
             <van-button size="mini" plain type="danger" @click="handleUnpairIdentity">解除配对</van-button>
           </div>
@@ -131,6 +135,8 @@
       <div class="section-group">
         <div class="section-title">消息通知 · 一店一群</div>
         <div class="section-hint">每家酒店绑定自己的群，价格告警自动推送到该店群</div>
+        <!-- B4：一店一群免费版升级占位；已配置的存量群保持只读展示（状态可见，操作隐藏） -->
+        <div v-if="!canGroupNotify" class="section-hint small upgrade-hint">⚠️ 一店一群群通知为专业版权益，升级专业版可解锁；已配置的存量群保持只读展示。</div>
 
         <div v-if="!hotelRows.length" class="section-hint small">还没有监控中的酒店。</div>
 
@@ -149,7 +155,7 @@
             群内最近活跃：{{ fromNow(row.binding.lastMsgAt) }}
           </div>
           <div v-if="row.binding?.lastError" class="bot-err">⚠️ 通道异常：{{ row.binding.lastError }}</div>
-          <div class="notify-ops">
+          <div v-if="canGroupNotify" class="notify-ops">
             <template v-if="!row.binding">
               <van-button size="mini" type="primary" @click="openWebhook(row)">配置通知</van-button>
               <van-button size="mini" plain type="primary" @click="startInteract(row)">启用交互</van-button>
@@ -190,8 +196,8 @@
           <van-cell title="仅私聊" clickable @click="saveHotelAlertMode('private')">
             <template #right-icon><van-radio name="private" /></template>
           </van-cell>
-          <van-cell title="群 + 私聊" :label="notifyReady(hotelAlertModeState.row) ? '先发本店绑定群，之后私聊；群不可用时由私聊兜底' : '请先配置本店群 Webhook'" :clickable="notifyReady(hotelAlertModeState.row)" @click="notifyReady(hotelAlertModeState.row) && saveHotelAlertMode('both')">
-            <template #right-icon><van-radio name="both" :disabled="!notifyReady(hotelAlertModeState.row)" /></template>
+          <van-cell title="群 + 私聊" :label="groupModeLabel" :clickable="groupModeClickable" @click="onGroupModeClick()">
+            <template #right-icon><van-radio name="both" :disabled="!groupModeClickable" /></template>
           </van-cell>
         </van-cell-group>
       </van-radio-group>
@@ -286,6 +292,7 @@ import { showConfirmDialog, showToast } from 'vant'
 import QRCode from 'qrcode'
 import { copyToClipboard } from '../utils/clipboard'
 import { getNotificationConfig, getProfile } from '../services/profile'
+import { usePlanGate, UPGRADE_HINT } from '../composables/usePlanGate'
 import {
   addBot,
   createBinding,
@@ -309,6 +316,8 @@ import {
 // 角色分流:BotID/Secret 是组织级凭证(daemon 建长连接),仅管理员可管理;
 // 普通用户只需配置群通知 + 用二维码把共享机器人拉进群。
 const isAdmin = ref(false)
+// B4 套餐门控：免费版锁定机器人管理/一店一群/群+私聊（存量只读，真实拦截后端 403 兼容）
+const { load: loadPlanGate, isFree, canUseBot, canGroupNotify } = usePlanGate()
 
 // ---- 智能机器人与消息通知 ----
 const bots = ref<AibotBotInfo[]>([])
@@ -732,10 +741,28 @@ async function copyCode() {
   }
 }
 
-onMounted(load)
+// B4：群+私聊选项免费版锁定（canGroupNotify=false 时优先升级提示）；Webhook 未配置时保持原禁用逻辑
+const groupModeClickable = computed(() => canGroupNotify.value && notifyReady(hotelAlertModeState.row))
+const groupModeLabel = computed(() => {
+  if (!canGroupNotify.value) return '专业版权益，升级专业版可解锁'
+  return notifyReady(hotelAlertModeState.row) ? '先发本店绑定群，之后私聊；群不可用时由私聊兜底' : '请先配置本店群 Webhook'
+})
+function onGroupModeClick() {
+  if (!canGroupNotify.value) {
+    showToast(UPGRADE_HINT)
+    return
+  }
+  if (notifyReady(hotelAlertModeState.row)) saveHotelAlertMode('both')
+}
+
+onMounted(() => {
+  load()
+  loadPlanGate()
+})
 </script>
 
 <style scoped>
+.upgrade-hint { color: #fa8c16; }
 .page-head {
   margin-bottom: 14px;
 }

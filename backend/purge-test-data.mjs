@@ -19,7 +19,7 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27018/hotelr
 // - TEST-HOTEL- / huazhu:HZTEST-：api-smoke 添加的假酒店 ID
 const TEST_OPENID_RE = /^test-openid-/;
 const TEST_USERNAME_RE = /^case_/;
-const TEST_HOTEL_ID_RE = /^(TEST-HOTEL-|huazhu:HZTEST-)/;
+const TEST_HOTEL_ID_RE = /^(TEST-HOTEL-|huazhu:HZTEST-|hr-test-)/;
 
 const { connection } = await mongoose.connect(MONGODB_URI);
 const db = connection.db;

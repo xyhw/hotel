@@ -13,6 +13,8 @@ import {
   kvRows,
   bullets,
   card,
+  table,
+  clipText,
   truncateLines,
   MAX_LINES,
 } from '../src/aibot/replyFormat.mjs';
@@ -140,6 +142,42 @@ describe('kvRows 键值对齐', () => {
   });
 });
 
+describe('clipText 长文本截断', () => {
+  it('未超宽原样返回', () => {
+    assert.equal(clipText('汉庭酒店', 22), '汉庭酒店');
+  });
+
+  it('超宽截断并加省略号(按显示宽计,非码元数)', () => {
+    const long = '维也纳酒店（5.0深化版平顶山卫东区万达广场店）';
+    assert.ok(displayWidth(long) > 22);
+    const out = clipText(long, 22);
+    assert.ok(displayWidth(out) <= 22, `截断后应不超 22 宽,实为 ${displayWidth(out)}`);
+    assert.ok(out.endsWith('…'));
+  });
+
+  it('非法宽度原样返回(不误伤)', () => {
+    assert.equal(clipText('任意长度文本', 0), '任意长度文本');
+    assert.equal(clipText('任意长度文本', NaN), '任意长度文本');
+  });
+});
+
+describe('table 单元格列宽限制', () => {
+  it('默认截断超宽单元格(长店名不撑爆整行)', () => {
+    const t = table(['对手', '价格'], [
+      ['维也纳酒店（5.0深化版平顶山卫东区万达广场店）', '¥250'],
+    ]);
+    const cells = t.split('\n')[2].split('|');
+    // 店名单元格(第 1 个非空)应被截断
+    assert.ok(displayWidth(cells[1].trim()) <= 22, `店名列应 <=22 宽,实为 ${displayWidth(cells[1].trim())}`);
+    assert.match(t, /¥250/, '短列不受影响');
+  });
+
+  it('cellMax 可覆盖(需要完整文本时)', () => {
+    const t = table(['a'], [['维也纳酒店（洛阳王城公园店）']], { cellMax: 0 });
+    assert.match(t, /维也纳酒店（洛阳王城公园店）/, 'cellMax=0 视为不限制');
+  });
+});
+
 describe('bullets 列表', () => {
   it('默认 - 前缀(Markdown 无序列表)', () => {
     assert.equal(bullets(['大床房 ¥352', '标间 ¥420']), '- 大床房 ¥352\n- 标间 ¥420');
@@ -192,7 +230,8 @@ describe('card 卡片骨架', () => {
 
 describe('truncateLines 行数兜底', () => {
   it(`超过 ${MAX_LINES} 行时截断并追加提示`, () => {
-    const long = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行`).join('\n');
+    // 60 行:远超上限,验证截断+追加提示(上限 30 时 30 行不再超限,故用 60)
+    const long = Array.from({ length: 60 }, (_, i) => `第 ${i + 1} 行`).join('\n');
     const out = truncateLines(long);
     const lines = out.split('\n');
     assert.equal(lines.length, MAX_LINES + 1);

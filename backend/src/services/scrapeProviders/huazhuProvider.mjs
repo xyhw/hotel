@@ -166,7 +166,8 @@ function filterPromptSearchDicts(items = [], cityMeta = {}) {
   });
 
   const preferred = (sameCity.length ? sameCity : source).filter((item) => !isCityLikePromptItem(item));
-  return preferred.length ? preferred : (sameCity.length ? sameCity : source);
+  if (preferred.length) return preferred;
+  return sameCity.length ? sameCity : source;
 }
 
 function isNearbyPromptDict(item = {}) {
@@ -298,9 +299,12 @@ export const huazhuProvider = {
     }
 
     const finalRows = rerankHuazhuSearchRows(rowsBucket, safeKeyword, cityMeta).slice(0, 30);
-    const finalSearchMode = promptMode === 'prompt'
-      ? (fallbackUsed ? 'prompt_keyword' : 'prompt')
-      : (fallbackUsed ? 'keyword_fallback' : 'keyword');
+    let finalSearchMode;
+    if (promptMode === 'prompt') {
+      finalSearchMode = fallbackUsed ? 'prompt_keyword' : 'prompt';
+    } else {
+      finalSearchMode = fallbackUsed ? 'keyword_fallback' : 'keyword';
+    }
 
     return {
       rows: finalRows,
@@ -357,55 +361,69 @@ export const huazhuProvider = {
     const lngNum = toNumberOrNull(lng);
     if (latNum == null || lngNum == null) return [];
 
-    const cityMeta = options.cityCode
-      ? {
-          cityId: trimString(options.cityCode),
-          cityCode: trimString(options.cityCode),
-          cityName: trimString(city),
-        }
-      : await huazhuApi.resolveCityByName(city || '上海');
+    const safeCity = trimString(city);
+    if (!safeCity) return [];
+    const cityMeta = await huazhuApi.resolveCityByName(safeCity);
 
-    const safeCityName = trimString(cityMeta.cityName || city);
+    const safeCityName = trimString(cityMeta.cityName || safeCity);
     const safeCityId = trimString(cityMeta.cityId || cityMeta.cityCode);
     if (!safeCityName || !safeCityId) return [];
 
     const today = new Date().toISOString().split('T')[0];
     const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
     const maxDistanceMeters = Number(radiusKm) > 0 ? Number(radiusKm) * 1000 : Infinity;
+    const pageSize = Math.max(10, Number(options.pageSize) || 20);
+    const limit = Math.max(1, Number(options.limit) || 10);
+    const rows = [];
+    const seenHotelIds = new Set();
+    let pageNo = 1;
+    const maxPages = Math.ceil(200 / pageSize);
 
-    const page = await huazhuApi.searchHotelsPage({
-      keyword: '',
-      cityName: safeCityName,
-      cityId: safeCityId,
-      checkIn: today,
-      checkOut: tomorrow,
-      pageSize: Math.max(10, Number(options.pageSize) || 20),
-      pageNo: 1,
-      searchDicts: [{
-        key: 'Poi',
-        value: `${latNum},${lngNum}`,
-        name: trimString(options.poiName || '用户位置'),
-      }],
-    });
+    while (rows.length < limit && pageNo <= maxPages) {
+      const page = await huazhuApi.searchHotelsPage({
+        keyword: '',
+        cityName: safeCityName,
+        cityId: safeCityId,
+        checkIn: today,
+        checkOut: tomorrow,
+        pageSize,
+        pageNo,
+        searchDicts: [{
+          key: 'Poi',
+          value: `${latNum},${lngNum}`,
+          name: trimString(options.poiName || '用户位置'),
+        }],
+      });
+      const currentPageRows = Array.isArray(page.rows) ? page.rows : [];
+      const mappedRows = currentPageRows
+        .map((row) => {
+          const mapped = mapSearchRow(row, cityMeta);
+          const rowLat = toNumberOrNull(mapped.lat);
+          const rowLng = toNumberOrNull(mapped.lng);
+          const calculatedDistance = rowLat != null && rowLng != null
+            ? calculateDistance(latNum, lngNum, rowLat, rowLng)
+            : huazhuApi.parseHuazhuDistanceMeters(row.distanceText || row.distance || '');
 
-    return (page.rows || [])
-      .map((row) => {
-        const mapped = mapSearchRow(row, cityMeta);
-        const rowLat = toNumberOrNull(mapped.lat);
-        const rowLng = toNumberOrNull(mapped.lng);
-        const calculatedDistance = rowLat != null && rowLng != null
-          ? calculateDistance(latNum, lngNum, rowLat, rowLng)
-          : huazhuApi.parseHuazhuDistanceMeters(row.distanceText || row.distance || '');
+          return {
+            ...mapped,
+            distance: calculatedDistance,
+            geoSearchMode: 'poi',
+          };
+        })
+        .filter((row) => row.hotelId && row.name)
+        .filter((row) => row.distance == null || row.distance <= maxDistanceMeters)
+        .filter((row) => {
+          if (seenHotelIds.has(row.hotelId)) return false;
+          seenHotelIds.add(row.hotelId);
+          return true;
+        });
+      rows.push(...mappedRows);
+      if (currentPageRows.length === 0) break;
+      pageNo += 1;
+    }
 
-        return {
-          ...mapped,
-          distance: calculatedDistance,
-          geoSearchMode: 'poi',
-        };
-      })
-      .filter((row) => row.hotelId && row.name)
-      .filter((row) => row.distance == null || row.distance <= maxDistanceMeters)
+    return rows
       .sort((a, b) => Number(a.distance ?? Number.POSITIVE_INFINITY) - Number(b.distance ?? Number.POSITIVE_INFINITY))
-      .slice(0, Math.max(10, Number(options.limit) || 20));
+      .slice(0, limit);
   },
 };

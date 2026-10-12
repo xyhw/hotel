@@ -4,8 +4,9 @@
 // 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
 
 import { isBindingCodeValid, normalizeBindingCode, hashBindingCode } from './bindingCode.mjs';
-import { buildAliasMap, renderHelpText, renderUnknownText } from './catalog.mjs';
-import { relTime, table, truncateLines } from './replyFormat.mjs';
+import { buildAliasMap, renderHelpText, renderUnknownText, getIntent } from './catalog.mjs';
+import { relTime, table, truncateLines, clipText } from './replyFormat.mjs';
+
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
 
@@ -28,6 +29,12 @@ export const HANDLED_INTENT_KEYS = new Set([
   'notify_daily',
   'notify_off',
   'alert_setting',
+  'my_plan',
+  'scrape_now',
+  'hotel_add',
+  'hotel_remove',
+  'competitor_add',
+  'competitor_remove',
   'bind',
   'unbind',
   'help',
@@ -291,8 +298,10 @@ function stockAction(p) {
 function smartCompetitorComment(c) {
   const rows = c?.rows || [];
   const mine = rows[0]?.mine;
-  if (mine == null || rows.length < 2) return '';
-  const comps = rows.slice(1).filter((r) => r.minPrice != null).map((r) => r.minPrice);
+  // 注意:mine 是逐行重复的「我方价」字段,rows 本身就是全部对手——
+  // 不能再 slice(1),那会漏掉第一个(往往是最便宜的)对手,导致解读口径错。
+  if (mine == null || !rows.length) return '';
+  const comps = rows.filter((r) => r.minPrice != null).map((r) => r.minPrice);
   if (!comps.length) return '';
   const min = Math.min(...comps);
   const max = Math.max(...comps);
@@ -305,8 +314,9 @@ function smartCompetitorComment(c) {
 function competitorAction(c) {
   const rows = c?.rows || [];
   const mine = rows[0]?.mine;
-  if (mine == null || rows.length < 2) return '';
-  const comps = rows.slice(1).filter((r) => r.minPrice != null).map((r) => r.minPrice);
+  // 同上:mine 逐行重复,rows 全是对手,不可 slice(1) 漏掉首个对手
+  if (mine == null || !rows.length) return '';
+  const comps = rows.filter((r) => r.minPrice != null).map((r) => r.minPrice);
   if (!comps.length) return '';
   const min = Math.min(...comps);
   const max = Math.max(...comps);
@@ -394,7 +404,7 @@ function competitorTable(rows) {
   const mine = rows[0]?.mine;
   return table(
     ['对手', '价格', '价差', '距离'],
-    rows.map((r) => {
+    rows.map((r, i) => {
       const price = r.minPrice != null ? `¥${r.minPrice}` : '—';
       let diff = '—';
       if (mine != null && r.minPrice != null) {
@@ -404,7 +414,8 @@ function competitorTable(rows) {
         ? (r.minPrice - r.prevMinPrice > 0 ? ' ↑' : r.minPrice - r.prevMinPrice < 0 ? ' ↓' : '')
         : '';
       const dist = r.distance != null ? `${(r.distance / 1000).toFixed(1)}km` : '—';
-      return [String(r.name || '未命名') + move, price, diff, dist];
+      // 企微二期 P0-4:对手列加序号,用户可对上「第 N 家」——与「移除竞对」列表口径一致
+      return [`${i + 1}. ${String(r.name || '未命名')}${move}`, price, diff, dist];
     }),
   );
 }
@@ -439,10 +450,18 @@ function fmtAlertsBlock(alerts, binding) {
     ].join('\n'));
   }
   const icon = { high: '🔴', medium: '🟡', low: '🟢' };
+  // 告警 title 形如「{店名} · {规则名}」,而标题行已带店名——
+  // 行内再去掉店名前缀,避免列表里每行重复 22 字店名把行宽撑到 80+。
+  const stripHotel = (t) => {
+    const s = String(t || '');
+    if (!hotel) return s;
+    const prefix = `${hotel} · `;
+    return s.startsWith(prefix) ? s.slice(prefix.length) : s;
+  };
   const lines = alerts.slice(0, 5).map((a) => {
     const when = a.sentAt ? `（${relTime(a.sentAt)}）` : '';
     const deadline = alertDeadlineText(a.severity);
-    return `${icon[a.severity] || '⚪'} ${a.title || '告警'}${when} — ${deadline}`;
+    return `${icon[a.severity] || '⚪'} ${stripHotel(a.title) || '告警'}${when} — ${deadline}`;
   });
   const comment = smartAlertsComment(alerts);
   return truncateLines([
@@ -462,6 +481,293 @@ function fmtMyHotels(hotels) {
     hotels.map((h, i) => [String(i + 1), String(h.hotelName || h.hotelId || ''), h.minPrice ? `¥${h.minPrice}` : '—']),
   );
   return truncateLines([head, t, '💡 在对应店的群里提问，查的就是那家店'].join('\n'));
+}
+
+// 企微二期 P0:我的套餐渲染。数据来自 deps.getMyPlan(与 H5 同源结算)。
+function fmtMyPlanBlock(plan) {
+  const head = '**💎 我的套餐**';
+  if (!plan) return `${head}\n暂无套餐信息。`;
+  const lines = [head];
+  const expiry = plan.planExpiry ? `（有效期至 ${new Date(plan.planExpiry).toISOString().slice(0, 10)}）` : '';
+  lines.push(`当前档位：${plan.planName}${expiry}`);
+  lines.push('');
+  lines.push(`🏨 监控酒店：${plan.hotelCount}/${plan.hotelLimit > 0 ? plan.hotelLimit : '不限'}`);
+  lines.push(`⚡ 立即采集：今日剩 ${plan.instantScrapeDailyLimit > 0 ? Math.max(plan.instantScrapeDailyLimit - plan.instantScrapeUsed, 0) : '不限'}${plan.instantScrapeDailyLimit > 0 ? `（${plan.instantScrapeUsed}/${plan.instantScrapeDailyLimit}）` : ''}`);
+  lines.push(`🤖 AI 建议：本月剩 ${plan.aiAdviceMonthlyLimit > 0 ? Math.max(plan.aiAdviceMonthlyLimit - plan.aiAdviceUsed, 0) : '不限'}${plan.aiAdviceMonthlyLimit > 0 ? `（${plan.aiAdviceUsed}/${plan.aiAdviceMonthlyLimit}）` : ''}`);
+  lines.push(`👥 竞对名额：每店 ${plan.competitorLimit > 0 ? plan.competitorLimit : '不限'} 家`);
+  lines.push('');
+  if (plan.planCode === 'free') {
+    lines.push('💡 升级专业版可解锁更多酒店与配额');
+  }
+  return truncateLines(lines.join('\n'));
+}
+
+// 企微二期 P0:立即采集 60 秒防重(单人同类型操作限频,群/单聊同账号统一生效)。
+// 模块级内存态,daemon 单进程内有效,重启清零(可接受:防的是误触连点,不是审计)。
+const SCRAPE_NOW_COOLDOWN_MS = 60_000;
+const scrapeNowLastAt = new Map(); // userId → 上次触发 ts
+
+function scrapeNowInCooldown(userId, nowMs) {
+  const last = scrapeNowLastAt.get(String(userId));
+  return last != null && nowMs - last < SCRAPE_NOW_COOLDOWN_MS;
+}
+
+function scrapeNowMark(userId, nowMs) {
+  if (scrapeNowLastAt.size >= 1000) {
+    const cutoff = nowMs - SCRAPE_NOW_COOLDOWN_MS;
+    for (const [k, ts] of scrapeNowLastAt) {
+      if (ts < cutoff) scrapeNowLastAt.delete(k);
+    }
+  }
+  scrapeNowLastAt.set(String(userId), nowMs);
+}
+
+// 测试专用:清空立即采集防重状态(模块级 Map 会跨用例残留,单测需隔离;生产代码不得调用)
+export function __resetScrapeNowCooldownForTest() {
+  scrapeNowLastAt.clear();
+}
+
+// ============ 企微二期 P0-3:添加/移除酒店(多轮会话 + 二次确认) ============
+// 多轮状态机(设计文档 §5.1):
+// - 群维度 groupSession(key=botId:chatid)与单聊 singleSession 同构:{ action, rows, pendingAction, ts }
+//   - action: 'hotel_add'|'hotel_remove' —— 列表待选序号状态,rows=候选/名下列表
+//   - pendingAction: { type, userId, hotelId, hotelName } —— 待确认的删除动作
+// - 消费优先级:「确认」执行 pendingAction →「取消」丢弃 → 纯序号按 action 消费 → 其余消息静默覆盖
+// - 群内序号/确认仅限发起人(identity.userId === 状态.userId),防他人代操作他人账号
+const GROUP_SESSION_TTL_MS = 30 * 60 * 1000;
+const groupSession = new Map(); // botId:chatid → { action, actionUserId, rows, pendingAction, ts }
+
+function takeGroupSession(botId, chatid) {
+  const key = `${botId}:${chatid}`;
+  const s = groupSession.get(key);
+  if (!s) return null;
+  if (Date.now() - s.ts > GROUP_SESSION_TTL_MS) {
+    groupSession.delete(key);
+    return null;
+  }
+  return s;
+}
+
+function rememberGroupSession(botId, chatid, data) {
+  if (groupSession.size >= 1000) {
+    const cutoff = Date.now() - GROUP_SESSION_TTL_MS;
+    for (const [k, s] of groupSession) {
+      if (Date.now() - s.ts > cutoff) groupSession.delete(k);
+    }
+  }
+  groupSession.set(`${botId}:${chatid}`, { ts: Date.now(), ...data });
+}
+
+// 测试专用:清空群多轮会话状态(单测隔离;生产代码不得调用)
+export function __resetGroupSessionForTest() {
+  groupSession.clear();
+}
+
+// 指令后缀关键词剥离:「添加酒店 全季 平顶山」→「全季 平顶山」
+// 按别名长度降序匹配前缀,避免「添加酒店」被「加酒店」抢先截断出错误词
+function stripIntentKeyword(text, intentKey) {
+  const it = getIntent(intentKey);
+  if (!it) return '';
+  const t = String(text || '').trim();
+  const words = [...(it.aliases || []), it.usage, it.label]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  for (const w of words) {
+    if (t.startsWith(w)) {
+      return t.slice(w.length).replace(/^[\s@，,、:：]+/, '').trim();
+    }
+  }
+  return '';
+}
+
+// 搜索结果列表渲染(多轮第②步):序号 + 店名/品牌/城市/低价
+function fmtHotelAddSearchList(r, kw) {
+  if (!r) return '暂不支持该指令。';
+  if (!r.ok) {
+    if (r.error === 'missing_keyword') return '请带上品牌或店名关键词，如：添加酒店 全季';
+    if (r.error === 'no_result') {
+      return `在【${r.city || '默认城市'}】未搜到“${r.keyword || kw}”。\n试试更准确的品牌词，或到 App「添加酒店」选择城市后搜索。`;
+    }
+    return '酒店搜索暂时不可用，请稍后再试。';
+  }
+  const lines = [`🔍 **搜索“${kw}”结果**（城市：${r.city || '默认'}，前 ${r.rows.length} 条）`];
+  r.rows.forEach((row, i) => {
+    const brand = row.brand ? ` · ${row.brand}` : '';
+    const price = row.price != null ? ` ｜ ¥${Math.round(row.price)}起` : '';
+    lines.push(`${i + 1}. ${row.name}${brand} · ${row.city || ''}${price}`);
+  });
+  lines.push('', '💡 回复序号添加到你的账号（受套餐店数上限），回复「取消」放弃');
+  return truncateLines(lines.join('\n'));
+}
+
+// 添加回执渲染(多轮第③步或直接带词命中后)
+function fmtHotelAddResult(r) {
+  if (!r) return '暂不支持该指令。';
+  if (r.ok) {
+    const lines = [`✅ **已添加「${r.hotelName}」到你的账号**`];
+    lines.push('首次采集进行中，1-3 分钟后发送「价格」可查看。');
+    if (r.competitorCount > 0) lines.push(`已自动匹配 ${r.competitorCount} 家周边竞对，发送「竞对」可比价。`);
+    lines.push('后续可在 App「我的 → 监控酒店」管理。');
+    return truncateLines(lines.join('\n'));
+  }
+  if (r.error === 'limit') {
+    return `⚠️ 当前套餐最多监控 ${r.hotelLimit} 家酒店。\n升级套餐可增加店数，或先发「移除酒店」腾出名额。`;
+  }
+  if (r.error === 'duplicate') return `「${r.hotelName}」已在你的监控列表中，无需重复添加。`;
+  if (r.error === 'test_hotel') return '该酒店为测试数据，无法添加。';
+  if (r.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+  if (r.error === 'missing_info') return '酒店信息不全，无法添加，请到 App 操作。';
+  return '添加失败，请稍后再试。';
+}
+
+// 移除确认文案(多轮第③步)
+function fmtHotelRemoveConfirm(hotelName) {
+  return truncateLines([
+    `⚠️ **确认移除「${hotelName}」？**`,
+    '移除后将停止该店的采集、告警与播报。',
+    '',
+    '回复「确认」执行移除；回复「取消」或其他任意消息放弃。',
+  ].join('\n'));
+}
+
+// 移除回执渲染
+function fmtHotelRemoveResult(r, hotelName, inGroup) {
+  if (!r) return '暂不支持该指令。';
+  if (r.ok) {
+    const lines = [`✅ **已移除「${r.hotelName || hotelName}」**`];
+    if (inGroup) {
+      lines.push('该店在本群的绑定不会自动解绑；如不再需要群通知，请群主发送「解绑」。');
+    }
+    return truncateLines(lines.join('\n'));
+  }
+  if (r.error === 'not_found') return '未找到该门店的监控记录，可能已被移除。';
+  if (r.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+  return '移除失败，请稍后再试。';
+}
+
+// 群内名下酒店列表(多轮第②步,供序号选择移除)
+function fmtHotelRemovePickList(rows) {
+  const lines = ['**🗑️ 选择要移除的门店**'];
+  rows.forEach((h, i) => {
+    lines.push(`${i + 1}. ${h.hotelName || h.hotelId}`);
+  });
+  lines.push('', '💡 回复序号进入移除确认，回复「取消」放弃');
+  return truncateLines(lines.join('\n'));
+}
+
+// ---- 企微二期 P0-4:竞争圈增删文案 ----
+// 操作对象是 MonitorList.competitorHotels 配置圈(整体覆盖式写入,同 H5 PUT);
+// 「竞对」比价视图渲染的是 nearby 采集快照,两者序号不通用,故增删流程单独列表。
+
+// 前置门文案(cur = deps.getMonitorCompetitors 返回值):不可操作时返回文案,可操作返回 null
+function fmtCompetitorGate(cur) {
+  if (!cur) return '暂不支持该指令。';
+  if (!cur.ok) {
+    if (cur.error === 'not_found') return '未找到该门店的监控记录，可能已被移除。';
+    if (cur.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+    return '查询竞争圈失败，请稍后再试。';
+  }
+  if (!cur.canAdjustNow && cur.nextAdjustAt) {
+    const remainDays = Math.max(1, Math.ceil((new Date(cur.nextAdjustAt).getTime() - Date.now()) / 86400000));
+    return `⏳ 竞争圈每店每 ${cur.cooldownDays} 天仅可调整 1 次，${remainDays} 天后可再修改。`;
+  }
+  return null;
+}
+
+// 添加竞对搜索列表(多轮第②步):目标店 + 当前圈名额 + 候选
+function fmtCompetitorAddSearchList(r, kw, cur, hotelName) {
+  if (!r) return '暂不支持该指令。';
+  if (!r.ok) {
+    if (r.error === 'missing_keyword') return '请带上品牌或店名关键词，如：添加竞对 全季';
+    if (r.error === 'no_result') {
+      return `在【${r.city || '默认城市'}】未搜到“${r.keyword || kw}”。\n试试更准确的品牌词，或到 App「竞争圈」选择候选。`;
+    }
+    return '酒店搜索暂时不可用，请稍后再试。';
+  }
+  const lines = [
+    `🔍 **搜索“${kw}”结果**（将加入「${hotelName}」的竞争圈）`,
+    `当前竞争圈：${cur.rows.length}/${cur.competitorLimit} 家`,
+  ];
+  r.rows.forEach((row, i) => {
+    const brand = row.brand ? ` · ${row.brand}` : '';
+    const price = row.price != null ? ` ｜ ¥${Math.round(row.price)}起` : '';
+    lines.push(`${i + 1}. ${row.name}${brand} · ${row.city || ''}${price}`);
+  });
+  lines.push('', '💡 回复序号加入竞争圈，回复「取消」放弃');
+  return truncateLines(lines.join('\n'));
+}
+
+// 添加竞对回执(r = deps.updateCompetitors 返回值)
+function fmtCompetitorAddResult(r, selectedName, hotelName) {
+  if (!r) return '暂不支持该指令。';
+  if (r.ok) {
+    const lines = [`✅ **已将「${selectedName}」加入「${hotelName}」的竞争圈**`];
+    lines.push(`当前竞争圈：${r.rows.length}/${r.competitorLimit} 家`);
+    if (r.cooldownDays > 0) lines.push(`下次调整：${r.cooldownDays} 天后（每店每 ${r.cooldownDays} 天可调整 1 次）`);
+    lines.push('发送「竞对」可比价。');
+    return truncateLines(lines.join('\n'));
+  }
+  if (r.code === 'competitor_cooldown' || r.code === 'competitor_limit' || r.code === 'cross_brand_not_allowed') {
+    return `⚠️ ${r.error}`;
+  }
+  if (r.error === 'not_found') return '未找到该门店的监控记录，可能已被移除。';
+  if (r.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+  return '加入失败，请稍后再试。';
+}
+
+// 移除竞对列表(多轮第②步)
+function fmtCompetitorRemovePickList(cur, hotelName) {
+  const lines = [`**🗑️ 选择要移除的竞对**（「${hotelName}」当前 ${cur.rows.length}/${cur.competitorLimit} 家）`];
+  cur.rows.forEach((c) => {
+    const brand = c.brand ? ` · ${c.brand}` : '';
+    const dist = c.distance != null ? ` · ${(c.distance / 1000).toFixed(1)}km` : '';
+    lines.push(`${c.idx}. ${c.name}${brand}${dist}`);
+  });
+  lines.push('', '💡 回复序号进入移除确认，回复「取消」放弃');
+  return truncateLines(lines.join('\n'));
+}
+
+// 移除竞对确认文案(多轮第③步)
+function fmtCompetitorRemoveConfirm(compName, hotelName) {
+  return truncateLines([
+    `⚠️ **确认从「${hotelName}」的竞争圈移除「${compName}」？**`,
+    '移除后比价与告警将不再包含该对手。',
+    '',
+    '回复「确认」执行移除；回复「取消」或其他任意消息放弃。',
+  ].join('\n'));
+}
+
+// 移除竞对回执(r = deps.updateCompetitors 返回值)
+function fmtCompetitorRemoveResult(r, compName, hotelName) {
+  if (!r) return '暂不支持该指令。';
+  if (r.ok) {
+    const lines = [`✅ **已从「${hotelName}」的竞争圈移除「${compName}」**`];
+    lines.push(`当前竞争圈：${r.rows.length}/${r.competitorLimit} 家`);
+    if (r.cooldownDays > 0) lines.push(`下次调整：${r.cooldownDays} 天后（每店每 ${r.cooldownDays} 天可调整 1 次）`);
+    return truncateLines(lines.join('\n'));
+  }
+  if (r.code === 'competitor_cooldown' || r.code === 'competitor_limit' || r.code === 'cross_brand_not_allowed') {
+    return `⚠️ ${r.error}`;
+  }
+  if (r.error === 'not_found') return '未找到该门店的监控记录，可能已被移除。';
+  if (r.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+  return '移除失败，请稍后再试。';
+}
+
+// 企微二期 P0:立即采集回执渲染。r = deps.triggerScrapeNow 返回值。
+function fmtScrapeNowBlock(r, hotelName) {
+  if (!r) return '暂不支持该指令。';
+  if (r.ok) {
+    const lines = [`⚡ **已触发采集：${hotelName}**`, '结果将在 1-3 分钟内更新，稍后发送「价格」可查看最新数据'];
+    lines.push(r.limit > 0 ? `今日剩余立即采集：${r.remaining}/${r.limit} 次` : '今日剩余立即采集：不限');
+    return truncateLines(lines.join('\n'));
+  }
+  if (r.error === 'quota_exhausted') {
+    const hint = r.planCode === 'free' ? '升级专业版可解锁更多次数' : '升级连锁版可解锁更多次数';
+    return `⚠️ 今日立即采集次数已用完（${r.limit} 次/日）。${hint}，明天 0 点重置。`;
+  }
+  if (r.error === 'hotel_not_found') return '未找到该门店的监控记录，请确认门店仍在监控中。';
+  return '采集触发失败，请稍后再试。';
 }
 
 // 数据缺失时的统一话术:不让用户面对空白
@@ -753,6 +1059,100 @@ export async function handleAibotCommand(frameInfo, deps) {
     // 注:slots(门店序号/未来天数)要到批次 3/4 才有消费方,此处暂不声明,
     // 避免出现「声明了但没用」的死变量。
     // slots 消费方:future 用 days 控制跨度;index 留给批次 4 的多店指令
+
+    // 企微二期 P0-3:多轮状态消费(确认/取消/序号)优先于指令解析。
+    // 「确认/取消」仅在有 pendingAction 时被消费,否则按普通文本走意图解析(§5.1)。
+    // 群维度状态下序号/确认仅限发起人,防他人代操作他人账号;
+    // 其余 @机器人 消息静默覆盖悬挂状态(防悬挂,群内闲聊不@不会进本函数)。
+    const gSess = takeGroupSession(frameInfo.botId, body.chatid);
+    if (gSess && (gSess.pendingAction || gSess.action)) {
+      const bare = text.replace(/\s+/g, '');
+      let senderUserId = null;
+      const senderFromUserid = body.from?.userid || '';
+      if (senderFromUserid && typeof deps.findIdentity === 'function') {
+        try {
+          const sid = await deps.findIdentity(frameInfo.botId, senderFromUserid);
+          if (sid?.status === 'active') senderUserId = sid.userId;
+        } catch { /* 身份查询失败按非发起人处理 */ }
+      }
+      const stateOwner = gSess.pendingAction?.userId || gSess.actionUserId;
+      const isOwner = senderUserId != null && String(senderUserId) === String(stateOwner);
+      if (gSess.pendingAction && /^(确认|确定)$/.test(bare)) {
+        if (!isOwner) {
+          return { kind: 'reply', content: '仅操作发起人可确认，其余成员发送指令不影响该操作。' };
+        }
+        const pa = gSess.pendingAction;
+        gSess.pendingAction = null;
+        if (pa.type === 'competitor_remove') {
+          const r = typeof deps.updateCompetitors === 'function'
+            ? await deps.updateCompetitors(pa.userId, pa.hotelId, pa.remainingRows || []) : null;
+          return { kind: 'reply', content: fmtCompetitorRemoveResult(r, pa.competitorName, pa.hotelName) };
+        }
+        const r = typeof deps.removeMonitorHotel === 'function'
+          ? await deps.removeMonitorHotel(pa.userId, pa.hotelId) : null;
+        return { kind: 'reply', content: fmtHotelRemoveResult(r, pa.hotelName, true) };
+      }
+      if (gSess.pendingAction && /^(取消|算了)$/.test(bare)) {
+        if (!isOwner) {
+          return { kind: 'reply', content: '仅操作发起人可取消。' };
+        }
+        gSess.pendingAction = null;
+        return { kind: 'reply', content: '已取消，未做任何改动。' };
+      }
+      const gDrill = splitDrillNumber(text);
+      if (gDrill && gSess.action) {
+        if (!isOwner) {
+          return { kind: 'reply', content: '该操作由其他成员发起，仅发起人可选择序号；或重新发送指令发起自己的操作。' };
+        }
+        const idx = gDrill.n - 1;
+        if (idx >= gSess.rows.length) {
+          return { kind: 'reply', content: `序号超出范围（共 ${gSess.rows.length} 项），回复「取消」放弃。` };
+        }
+        if (gSess.action === 'hotel_add') {
+          const row = gSess.rows[idx];
+          gSess.action = null;
+          const r = typeof deps.addMonitorHotel === 'function'
+            ? await deps.addMonitorHotel(gSess.actionUserId, row) : null;
+          return { kind: 'reply', content: fmtHotelAddResult(r) };
+        }
+        if (gSess.action === 'hotel_remove') {
+          const h = gSess.rows[idx];
+          gSess.action = null;
+          gSess.pendingAction = { type: 'hotel_remove', userId: gSess.actionUserId, hotelId: h.hotelId, hotelName: h.hotelName || h.hotelId };
+          return { kind: 'reply', content: fmtHotelRemoveConfirm(h.hotelName || h.hotelId) };
+        }
+        if (gSess.action === 'competitor_add') {
+          const row = gSess.rows[idx];
+          const existingRows = gSess.competitorRows || [];
+          gSess.action = null;
+          if (existingRows.some((c) => String(c.hotelId) === String(row.hotelId))) {
+            return { kind: 'reply', content: `「${row.name}」已在「${gSess.targetHotelName}」的竞争圈中，无需重复添加。` };
+          }
+          const r = typeof deps.updateCompetitors === 'function'
+            ? await deps.updateCompetitors(gSess.actionUserId, gSess.targetHotelId, [...existingRows, row]) : null;
+          return { kind: 'reply', content: fmtCompetitorAddResult(r, row.name, gSess.targetHotelName) };
+        }
+        if (gSess.action === 'competitor_remove') {
+          const c = gSess.rows[idx];
+          gSess.action = null;
+          const remainingRows = gSess.rows.filter((x) => String(x.hotelId) !== String(c.hotelId));
+          gSess.pendingAction = {
+            type: 'competitor_remove',
+            userId: gSess.actionUserId,
+            hotelId: gSess.targetHotelId,
+            hotelName: gSess.targetHotelName,
+            competitorHotelId: c.hotelId,
+            competitorName: c.name,
+            remainingRows,
+          };
+          return { kind: 'reply', content: fmtCompetitorRemoveConfirm(c.name, gSess.targetHotelName) };
+        }
+      }
+      // 其余消息:静默覆盖悬挂状态
+      gSess.action = null;
+      gSess.pendingAction = null;
+    }
+
     const { intent: cmd, code, slots } = parseIntent(text);
     const chatid = body.chatid;
 
@@ -879,6 +1279,217 @@ export async function handleAibotCommand(frameInfo, deps) {
         const hotels = await deps.listUserHotels(binding.userId);
         return { kind: 'reply', content: fmtMyHotels(hotels) };
       }
+      case 'my_plan': {
+        // 企微二期 P0:套餐/配额查询。群内需触发人已配对(有 identity),配额归属=触发人。
+        const groupFromUserid = body.from?.userid || '';
+        let planUserId = binding.userId;
+        if (groupFromUserid && typeof deps.findIdentity === 'function') {
+          const id = await deps.findIdentity(frameInfo.botId, groupFromUserid);
+          if (!id) {
+            return { kind: 'reply', content: [
+              '**ℹ️ 查自己的套餐需先完成配对**',
+              '企微私聊我发送「我的套餐」即可直接查询，无需配对引导。',
+              '',
+              '或在单聊完成配对后，群内发送「套餐」也能查。',
+              '配对方法：App「我的 → 智能机器人」生成口令 → 企微私聊发给我。',
+            ].join('\n') };
+          }
+          if (id.status === 'active') planUserId = id.userId;
+        }
+        if (typeof deps.getMyPlan !== 'function') {
+          return { kind: 'reply', content: '暂不支持该指令。' };
+        }
+        const plan = await deps.getMyPlan(planUserId);
+        return { kind: 'reply', content: fmtMyPlanBlock(plan) };
+      }
+      case 'scrape_now': {
+        // 企微二期 P0:立即采集。配额记触发人(群内操作身份规则),需触发人已配对;采集对象=群当前门店。
+        const groupFromUserid = body.from?.userid || '';
+        let opUserId = null;
+        if (groupFromUserid && typeof deps.findIdentity === 'function') {
+          const id = await deps.findIdentity(frameInfo.botId, groupFromUserid);
+          if (id?.status === 'active') opUserId = id.userId;
+        }
+        if (!opUserId) {
+          return { kind: 'reply', content: [
+            '**ℹ️ 群内采集需先完成配对**',
+            '采集会计入你账号的套餐日配额，因此需要先确认你的身份。',
+            '',
+            '企微私聊我发送「采集」可直接触发（无需配对）；',
+            '或在单聊完成配对后，群内发送「采集」也能触发。',
+            '配对方法：App「我的 → 智能机器人」生成口令 → 企微私聊发给我。',
+          ].join('\n') };
+        }
+        const nowMs = typeof deps.now === 'function' ? deps.now().getTime() : Date.now();
+        if (scrapeNowInCooldown(opUserId, nowMs)) {
+          return { kind: 'reply', content: '⏳ 刚触发过采集，请 1 分钟后再试。' };
+        }
+        const r = typeof deps.triggerScrapeNow === 'function'
+          ? await deps.triggerScrapeNow(opUserId, binding.hotelId) : null;
+        if (r?.ok) scrapeNowMark(opUserId, nowMs);
+        return { kind: 'reply', content: fmtScrapeNowBlock(r, binding.hotelName) };
+      }
+      case 'hotel_add': {
+        // 企微二期 P0-3:添加酒店到触发人账号(与 H5 POST /hotels/monitor 同口径:
+        // 限数门/查重/默认竞对圈/首采;daemon 自记 monitor.add 同口径日志)。
+        const groupFromUserid = body.from?.userid || '';
+        let opUserId = null;
+        if (groupFromUserid && typeof deps.findIdentity === 'function') {
+          const id = await deps.findIdentity(frameInfo.botId, groupFromUserid);
+          if (id?.status === 'active') opUserId = id.userId;
+        }
+        if (!opUserId) {
+          return { kind: 'reply', content: [
+            '**ℹ️ 群内添加酒店需先完成配对**',
+            '酒店会添加到你自己的账号（计套餐店数上限），因此需要先确认你的身份。',
+            '',
+            '企微私聊我发送「添加酒店 关键词」可直接操作；',
+            '或在单聊完成配对后，群内也能发起。',
+            '配对方法：App「我的 → 智能机器人」生成口令 → 企微私聊发给我。',
+          ].join('\n') };
+        }
+        if (typeof deps.searchHotelRows !== 'function') {
+          return { kind: 'reply', content: '暂不支持该指令。' };
+        }
+        const kw = stripIntentKeyword(text, 'hotel_add');
+        const r = await deps.searchHotelRows(opUserId, kw);
+        if (r?.ok) {
+          rememberGroupSession(frameInfo.botId, chatid, { action: 'hotel_add', actionUserId: opUserId, rows: r.rows, pendingAction: null });
+        }
+        return { kind: 'reply', content: fmtHotelAddSearchList(r, kw) };
+      }
+      case 'hotel_remove': {
+        // 企微二期 P0-3:群内移除对象=当前绑定店,须触发人=绑定 owner(设计文档 §3.4)。
+        const groupFromUserid = body.from?.userid || '';
+        let opUserId = null;
+        if (groupFromUserid && typeof deps.findIdentity === 'function') {
+          const id = await deps.findIdentity(frameInfo.botId, groupFromUserid);
+          if (id?.status === 'active') opUserId = id.userId;
+        }
+        if (!opUserId) {
+          return { kind: 'reply', content: [
+            '**ℹ️ 群内移除酒店需先完成配对**',
+            '移除的是本群绑定门店，且仅店主人可操作，需要先确认你的身份。',
+            '',
+            '企微私聊我发送「移除酒店」可管理自己名下门店；',
+            '配对方法：App「我的 → 智能机器人」生成口令 → 企微私聊发给我。',
+          ].join('\n') };
+        }
+        if (String(opUserId) !== String(binding.userId)) {
+          return { kind: 'reply', content: '仅店主人可移除本群绑定门店。\n如需移除自己名下其他门店，请企微私聊我发送「移除酒店」。' };
+        }
+        const rmHotelName = binding.hotelName || binding.hotelId;
+        rememberGroupSession(frameInfo.botId, chatid, {
+          action: null,
+          actionUserId: opUserId,
+          rows: [],
+          pendingAction: { type: 'hotel_remove', userId: opUserId, hotelId: binding.hotelId, hotelName: rmHotelName },
+        });
+        return { kind: 'reply', content: fmtHotelRemoveConfirm(rmHotelName) };
+      }
+      case 'competitor_add': {
+        // 企微二期 P0-4:群内加竞对,操作对象=本群绑定店的配置圈,仅店主人可发起(同 hotel_remove 铁律)。
+        const groupFromUserid = body.from?.userid || '';
+        let opUserId = null;
+        if (groupFromUserid && typeof deps.findIdentity === 'function') {
+          const id = await deps.findIdentity(frameInfo.botId, groupFromUserid);
+          if (id?.status === 'active') opUserId = id.userId;
+        }
+        if (!opUserId) {
+          return { kind: 'reply', content: [
+            '**ℹ️ 群内调整竞争圈需先完成配对**',
+            '调整的是本群绑定门店的竞争圈，且仅店主人可操作，需要先确认你的身份。',
+            '',
+            '企微私聊我发送「添加竞对 关键词」可直接操作；',
+            '配对方法：App「我的 → 智能机器人」生成口令 → 企微私聊发给我。',
+          ].join('\n') };
+        }
+        if (String(opUserId) !== String(binding.userId)) {
+          return { kind: 'reply', content: '仅店主人可调整本群绑定门店的竞争圈。\n如需调整自己名下其他门店，请企微私聊我发送「添加竞对」。' };
+        }
+        if (typeof deps.getMonitorCompetitors !== 'function' || typeof deps.searchHotelRows !== 'function') {
+          return { kind: 'reply', content: '暂不支持该指令。' };
+        }
+        const targetHotelName = binding.hotelName || binding.hotelId;
+        const cur = await deps.getMonitorCompetitors(binding.userId, binding.hotelId);
+        const gate = fmtCompetitorGate(cur);
+        if (gate) return { kind: 'reply', content: gate };
+        if (cur.rows.length >= cur.competitorLimit) {
+          return { kind: 'reply', content: `⚠️ 「${targetHotelName}」的竞争圈已满（${cur.competitorLimit} 家）。\n先发「移除竞对」腾出名额，或升级套餐增加名额。` };
+        }
+        const kw = stripIntentKeyword(text, 'competitor_add');
+        const r = await deps.searchHotelRows(opUserId, kw, binding.hotelId);
+        if (r?.ok) {
+          rememberGroupSession(frameInfo.botId, chatid, {
+            action: 'competitor_add',
+            actionUserId: opUserId,
+            rows: r.rows,
+            pendingAction: null,
+            targetHotelId: binding.hotelId,
+            targetHotelName,
+            competitorRows: cur.rows,
+          });
+        }
+        return { kind: 'reply', content: fmtCompetitorAddSearchList(r, kw, cur, targetHotelName) };
+      }
+      case 'competitor_remove': {
+        // 企微二期 P0-4:群内移除竞对,列配置圈→序号→二次确认→写剩余集(仅店主人)。
+        const groupFromUserid = body.from?.userid || '';
+        let opUserId = null;
+        if (groupFromUserid && typeof deps.findIdentity === 'function') {
+          const id = await deps.findIdentity(frameInfo.botId, groupFromUserid);
+          if (id?.status === 'active') opUserId = id.userId;
+        }
+        if (!opUserId) {
+          return { kind: 'reply', content: [
+            '**ℹ️ 群内调整竞争圈需先完成配对**',
+            '调整的是本群绑定门店的竞争圈，且仅店主人可操作，需要先确认你的身份。',
+            '',
+            '企微私聊我发送「移除竞对」可直接操作；',
+            '配对方法：App「我的 → 智能机器人」生成口令 → 企微私聊发给我。',
+          ].join('\n') };
+        }
+        if (String(opUserId) !== String(binding.userId)) {
+          return { kind: 'reply', content: '仅店主人可调整本群绑定门店的竞争圈。\n如需调整自己名下其他门店，请企微私聊我发送「移除竞对」。' };
+        }
+        if (typeof deps.getMonitorCompetitors !== 'function') {
+          return { kind: 'reply', content: '暂不支持该指令。' };
+        }
+        const targetHotelName = binding.hotelName || binding.hotelId;
+        const cur = await deps.getMonitorCompetitors(binding.userId, binding.hotelId);
+        const gate = fmtCompetitorGate(cur);
+        if (gate) return { kind: 'reply', content: gate };
+        if (!cur.rows.length) {
+          return { kind: 'reply', content: `「${targetHotelName}」的竞争圈还没有对手，发送「添加竞对 关键词」先圈一家。` };
+        }
+        if (cur.rows.length === 1) {
+          const c = cur.rows[0];
+          rememberGroupSession(frameInfo.botId, chatid, {
+            action: null,
+            actionUserId: opUserId,
+            rows: [],
+            pendingAction: {
+              type: 'competitor_remove',
+              userId: binding.userId,
+              hotelId: binding.hotelId,
+              hotelName: targetHotelName,
+              competitorHotelId: c.hotelId,
+              competitorName: c.name,
+              remainingRows: [],
+            },
+          });
+          return { kind: 'reply', content: fmtCompetitorRemoveConfirm(c.name, targetHotelName) };
+        }
+        rememberGroupSession(frameInfo.botId, chatid, {
+          action: 'competitor_remove',
+          actionUserId: opUserId,
+          rows: cur.rows,
+          pendingAction: null,
+          targetHotelId: binding.hotelId,
+          targetHotelName,
+        });
+        return { kind: 'reply', content: fmtCompetitorRemovePickList(cur, targetHotelName) };
+      }
       case 'chat_hotels': {
         return { kind: 'reply', content: fmtChatHotelsBlock(chatBindings) };
       }
@@ -989,13 +1600,13 @@ const singleSession = new Map();
 const SINGLE_SESSION_TTL_MS = 30 * 60 * 1000;
 const SINGLE_SESSION_MAX = 1000;
 
-function rememberSingleMenu(botId, wecomUserid, rows) {
+function rememberSingleMenu(botId, wecomUserid, rows, extra = {}) {
   if (singleSession.size >= SINGLE_SESSION_MAX) {
     // 简单淘汰:删除最早插入的一批,防内存无限增长
     const keys = [...singleSession.keys()].slice(0, Math.ceil(SINGLE_SESSION_MAX * 0.1));
     for (const k of keys) singleSession.delete(k);
   }
-  singleSession.set(`${botId}:${wecomUserid}`, { rows, ts: Date.now(), current: null });
+  singleSession.set(`${botId}:${wecomUserid}`, { rows, ts: Date.now(), current: null, ...extra });
 }
 
 function takeSingleMenu(botId, wecomUserid) {
@@ -1007,6 +1618,11 @@ function takeSingleMenu(botId, wecomUserid) {
     return null;
   }
   return s;
+}
+
+// 测试专用:清空单聊会话状态(P0-3 新增 action/pendingAction 会跨用例残留;生产代码不得调用)
+export function __resetSingleSessionForTest() {
+  singleSession.clear();
 }
 
 // 拆「序号+功能」输入:支持「3」「3 价格」「价格3」三种形态,拆出序号与剩余功能词
@@ -1023,10 +1639,14 @@ function splitDrillNumber(text) {
 // 单店查询分发:按 intent 调对应 deps 并渲染,返回文案;非单店意图返回 null
 async function runSingleHotelIntent(intent, identity, deps, target) {
   switch (intent) {
-    case 'price':
-    case 'stock': {
+    case 'price': {
       const p = await deps.getTodayPrice(identity.userId, target.hotelId);
       return fmtPriceBlock(p, target, { minPrice: p?.prevMinPrice });
+    }
+    case 'stock': {
+      // 单聊「库存」应看房态散布,不能与「价格」同文(群聊走 fmtStockBlock)
+      const p = await deps.getTodayPrice(identity.userId, target.hotelId);
+      return fmtStockBlock(p, target);
     }
     case 'future': {
       const f = typeof deps.getFuturePrices === 'function'
@@ -1046,6 +1666,17 @@ async function runSingleHotelIntent(intent, identity, deps, target) {
       const alerts = await deps.getRecentAlerts(identity.userId, target.hotelId, 5);
       return fmtAlertsBlock(alerts, target);
     }
+    case 'scrape_now': {
+      // 企微二期 P0:单聊立即采集(会话选中店/第一家),同一套防重与配额口径
+      const nowMs = typeof deps.now === 'function' ? deps.now().getTime() : Date.now();
+      if (scrapeNowInCooldown(identity.userId, nowMs)) {
+        return '⏳ 刚触发过采集，请 1 分钟后再试。';
+      }
+      const r = typeof deps.triggerScrapeNow === 'function'
+        ? await deps.triggerScrapeNow(identity.userId, target.hotelId) : null;
+      if (r?.ok) scrapeNowMark(identity.userId, nowMs);
+      return fmtScrapeNowBlock(r, target.hotelName);
+    }
     case 'overview': {
       const o = typeof deps.getOverview === 'function'
         ? await deps.getOverview(identity.userId, target.hotelId) : null;
@@ -1054,6 +1685,17 @@ async function runSingleHotelIntent(intent, identity, deps, target) {
     default:
       return null;
   }
+}
+
+// 单聊进会话欢迎语(enter_chat 分流用):简短引导,详情交给「帮助」。
+// 群聊欢迎语用 helpText()(群版指令表);单聊用户首次进会话不应收到群指令(绑定口令等)。
+export function singleChatWelcome() {
+  return [
+    '👋 我是 HotelRadar 酒店助手（个人版）',
+    '· 发送「帮助」查看全部指令',
+    '· 发送「全部门店」一屏看所有门店',
+    '· 发送「概览」「价格」查当前门店明细',
+  ].join('\n');
 }
 
 // 单聊命令派生帮助文案(人视角)
@@ -1073,6 +1715,12 @@ function singleHelpText() {
     '⚙️ **设置**',
     '- 告警设置 —— 查看/切换告警通知模式（双通知 / 仅群通知）',
     '- 我的酒店 —— 门店列表',
+    '- 套餐 —— 当前档位与配额剩余',
+    '- 采集 —— 立即触发当前门店数据采集（计日配额）',
+    '- 添加酒店 —— 搜索并添加门店到你的账号（计套餐店数）',
+    '- 移除酒店 —— 移除名下门店（需二次确认）',
+    '- 添加竞对 —— 搜索并加入当前门店的竞争圈（计名额/冷却）',
+    '- 移除竞对 —— 从当前门店的竞争圈移除对手（需二次确认）',
     '',
     '💡 绑定门店、切换门店等群指令，请在门店群内 @机器人 使用',
   ].join('\n');
@@ -1142,7 +1790,9 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
       const price = r.minPrice != null ? `¥${Math.round(r.minPrice)}` : '—';
       const sold = r.soldOutRate != null ? ` ｜ 售罄率 ${Math.round(r.soldOutRate)}%` : '';
       const alert = r.alertCount > 0 ? ` ｜ 🔴 ${r.alertCount} 条告警` : ' ｜ —';
-      lines.push(`${i + 1}. ${r.hotelName || r.hotelId}：最低 ${price}${sold}${alert}`);
+      // 长店名截断:一家店 22 字就能把整行推到 88 显示宽(手机一屏 ~44),导致折行难读
+      const name = clipText(r.hotelName || r.hotelId, 22);
+      lines.push(`${i + 1}. ${name}：最低 ${price}${sold}${alert}`);
     }
     lines.push('', '💡 回复序号可查单店详情，也可「序号+功能」直查（如「2」「2 价格」「2告警」）');
     rememberSingleMenu(frameInfo?.botId, wecomUserid,
@@ -1150,9 +1800,81 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     return { kind: 'reply', content: lines.join('\n') };
   }
 
+  // 企微二期 P0-3:多轮状态消费(确认/取消/action 序号)优先于普通下钻。
+  // 单聊会话只有本人,无发起人校验问题;其余消息静默覆盖悬挂状态(§5.1)。
+  const sess = takeSingleMenu(frameInfo?.botId, wecomUserid);
+  if (sess?.pendingAction && /^(确认|确定|取消|算了)$/.test(text.replace(/\s+/g, ''))) {
+    if (/^(取消|算了)$/.test(text.replace(/\s+/g, ''))) {
+      sess.pendingAction = null;
+      return { kind: 'reply', content: '已取消，未做任何改动。' };
+    }
+    const pa = sess.pendingAction;
+    sess.pendingAction = null;
+    if (pa.type === 'competitor_remove') {
+      const r = typeof deps.updateCompetitors === 'function'
+        ? await deps.updateCompetitors(pa.userId, pa.hotelId, pa.remainingRows || []) : null;
+      return { kind: 'reply', content: fmtCompetitorRemoveResult(r, pa.competitorName, pa.hotelName) };
+    }
+    const r = typeof deps.removeMonitorHotel === 'function'
+      ? await deps.removeMonitorHotel(pa.userId, pa.hotelId) : null;
+    return { kind: 'reply', content: fmtHotelRemoveResult(r, pa.hotelName, false) };
+  }
+  {
+    const aDrill = splitDrillNumber(text);
+    if (aDrill && sess?.action) {
+      const idx = aDrill.n - 1;
+      if (idx >= sess.rows.length) {
+        return { kind: 'reply', content: `序号超出范围（共 ${sess.rows.length} 项），回复「取消」放弃。` };
+      }
+      if (sess.action === 'hotel_add') {
+        const row = sess.rows[idx];
+        sess.action = null;
+        const r = typeof deps.addMonitorHotel === 'function'
+          ? await deps.addMonitorHotel(identity.userId, row) : null;
+        return { kind: 'reply', content: fmtHotelAddResult(r) };
+      }
+      if (sess.action === 'hotel_remove') {
+        const h = sess.rows[idx];
+        sess.action = null;
+        sess.pendingAction = { type: 'hotel_remove', userId: identity.userId, hotelId: h.hotelId, hotelName: h.hotelName || h.hotelId };
+        return { kind: 'reply', content: fmtHotelRemoveConfirm(h.hotelName || h.hotelId) };
+      }
+      if (sess.action === 'competitor_add') {
+        const row = sess.rows[idx];
+        const existingRows = sess.competitorRows || [];
+        sess.action = null;
+        if (existingRows.some((c) => String(c.hotelId) === String(row.hotelId))) {
+          return { kind: 'reply', content: `「${row.name}」已在「${sess.targetHotelName}」的竞争圈中，无需重复添加。` };
+        }
+        const r = typeof deps.updateCompetitors === 'function'
+          ? await deps.updateCompetitors(identity.userId, sess.targetHotelId, [...existingRows, row]) : null;
+        return { kind: 'reply', content: fmtCompetitorAddResult(r, row.name, sess.targetHotelName) };
+      }
+      if (sess.action === 'competitor_remove') {
+        const c = sess.rows[idx];
+        sess.action = null;
+        const remainingRows = sess.rows.filter((x) => String(x.hotelId) !== String(c.hotelId));
+        sess.pendingAction = {
+          type: 'competitor_remove',
+          userId: identity.userId,
+          hotelId: sess.targetHotelId,
+          hotelName: sess.targetHotelName,
+          competitorHotelId: c.hotelId,
+          competitorName: c.name,
+          remainingRows,
+        };
+        return { kind: 'reply', content: fmtCompetitorRemoveConfirm(c.name, sess.targetHotelName) };
+      }
+    }
+    if (sess) {
+      // 其余消息:静默覆盖悬挂状态
+      sess.action = null;
+      sess.pendingAction = null;
+    }
+  }
+
   // 简版下钻:「3」「3 价格」「价格3」命中上一次「全部门店」列表;
   // 会话记住「当前选中门店」,后续裸功能词(如「价格」)也查这家
-  const sess = takeSingleMenu(frameInfo?.botId, wecomUserid);
   const drill = splitDrillNumber(text);
   if (drill && sess) {
     const idx = drill.n - 1;
@@ -1195,8 +1917,134 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     ].join('\n') };
   }
 
-  if (intent === 'help' || intent === 'unknown') {
+  if (intent === 'my_plan') {
+    // 企微二期 P0:单聊查套餐(纯读,需已配对——走到这里 identity 已必存在)
+    if (typeof deps.getMyPlan !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const plan = await deps.getMyPlan(identity.userId);
+    return { kind: 'reply', content: fmtMyPlanBlock(plan) };
+  }
+
+  if (intent === 'hotel_add') {
+    // 企微二期 P0-3:搜索酒店→多轮序号选择→添加到本人账号(同 H5 口径)
+    if (typeof deps.searchHotelRows !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const kw = stripIntentKeyword(text, 'hotel_add');
+    const r = await deps.searchHotelRows(identity.userId, kw);
+    if (r?.ok) {
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, r.rows, { action: 'hotel_add', pendingAction: null });
+    }
+    return { kind: 'reply', content: fmtHotelAddSearchList(r, kw) };
+  }
+
+  if (intent === 'hotel_remove') {
+    // 企微二期 P0-3:列名下店→序号→二次确认→移除(本人名下)
+    if (typeof deps.listUserHotels !== 'function' || typeof deps.removeMonitorHotel !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const hotels = await deps.listUserHotels(identity.userId);
+    if (!hotels || !hotels.length) {
+      return { kind: 'reply', content: '你还没有监控中的门店。' };
+    }
+    if (hotels.length === 1) {
+      const h = hotels[0];
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, hotels, {
+        action: null,
+        pendingAction: { type: 'hotel_remove', userId: identity.userId, hotelId: h.hotelId, hotelName: h.hotelName || h.hotelId },
+      });
+      return { kind: 'reply', content: fmtHotelRemoveConfirm(h.hotelName || h.hotelId) };
+    }
+    rememberSingleMenu(frameInfo?.botId, wecomUserid, hotels, { action: 'hotel_remove', pendingAction: null });
+    return { kind: 'reply', content: fmtHotelRemovePickList(hotels) };
+  }
+
+  if (intent === 'competitor_add') {
+    // 企微二期 P0-4:搜索→序号→加入会话选中店(或名下第一家)的竞争圈(同 H5 PUT 口径)
+    if (typeof deps.getMonitorCompetitors !== 'function'
+      || typeof deps.searchHotelRows !== 'function' || typeof deps.listUserHotels !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const hotels = await deps.listUserHotels(identity.userId);
+    if (!hotels || !hotels.length) {
+      return { kind: 'reply', content: '你还没有监控中的门店，请先发「添加酒店」或到 App 添加。' };
+    }
+    const picked = sess?.current != null ? sess.rows[sess.current] : null;
+    const target = picked || hotels[0];
+    const targetCtx = { hotelId: target.hotelId, hotelName: target.hotelName || target.hotelId };
+    const cur = await deps.getMonitorCompetitors(identity.userId, targetCtx.hotelId);
+    const gate = fmtCompetitorGate(cur);
+    if (gate) return { kind: 'reply', content: gate };
+    if (cur.rows.length >= cur.competitorLimit) {
+      return { kind: 'reply', content: `⚠️ 「${targetCtx.hotelName}」的竞争圈已满（${cur.competitorLimit} 家）。\n先发「移除竞对」腾出名额，或升级套餐增加名额。` };
+    }
+    const kw = stripIntentKeyword(text, 'competitor_add');
+    const r = await deps.searchHotelRows(identity.userId, kw, targetCtx.hotelId);
+    if (r?.ok) {
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, r.rows, {
+        action: 'competitor_add',
+        pendingAction: null,
+        targetHotelId: targetCtx.hotelId,
+        targetHotelName: targetCtx.hotelName,
+        competitorRows: cur.rows,
+      });
+    }
+    return { kind: 'reply', content: fmtCompetitorAddSearchList(r, kw, cur, targetCtx.hotelName) };
+  }
+
+  if (intent === 'competitor_remove') {
+    // 企微二期 P0-4:列配置圈→序号→二次确认→写剩余集(会话选中店或名下第一家)
+    if (typeof deps.getMonitorCompetitors !== 'function' || typeof deps.listUserHotels !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const hotels = await deps.listUserHotels(identity.userId);
+    if (!hotels || !hotels.length) {
+      return { kind: 'reply', content: '你还没有监控中的门店，请先发「添加酒店」或到 App 添加。' };
+    }
+    const picked = sess?.current != null ? sess.rows[sess.current] : null;
+    const target = picked || hotels[0];
+    const targetCtx = { hotelId: target.hotelId, hotelName: target.hotelName || target.hotelId };
+    const cur = await deps.getMonitorCompetitors(identity.userId, targetCtx.hotelId);
+    const gate = fmtCompetitorGate(cur);
+    if (gate) return { kind: 'reply', content: gate };
+    if (!cur.rows.length) {
+      return { kind: 'reply', content: `「${targetCtx.hotelName}」的竞争圈还没有对手，发送「添加竞对 关键词」先圈一家。` };
+    }
+    if (cur.rows.length === 1) {
+      const c = cur.rows[0];
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, cur.rows, {
+        action: null,
+        pendingAction: {
+          type: 'competitor_remove',
+          userId: identity.userId,
+          hotelId: targetCtx.hotelId,
+          hotelName: targetCtx.hotelName,
+          competitorHotelId: c.hotelId,
+          competitorName: c.name,
+          remainingRows: [],
+        },
+      });
+      return { kind: 'reply', content: fmtCompetitorRemoveConfirm(c.name, targetCtx.hotelName) };
+    }
+    rememberSingleMenu(frameInfo?.botId, wecomUserid, cur.rows, {
+      action: 'competitor_remove',
+      pendingAction: null,
+      targetHotelId: targetCtx.hotelId,
+      targetHotelName: targetCtx.hotelName,
+    });
+    return { kind: 'reply', content: fmtCompetitorRemovePickList(cur, targetCtx.hotelName) };
+  }
+
+  // 单聊 help 回文字帮助(方案 D 卡片交互已回退:企微事件帧回应仅支持
+  // update_template_card、推送通道渲染方言与流式不一致,交互体验不过关,
+  // 2026-10-11 用户拍板回归纯关键词)。
+  if (intent === 'help') {
     return { kind: 'reply', content: singleHelpText() };
+  }
+  if (intent === 'unknown') {
+    // 引导语+全量帮助(与群聊 unknownHint 同构;群用 renderUnknownText 拼 catalog 版,单聊拼人话版)
+    return { kind: 'reply', content: `🤔 没太听懂，你可以这样说：\n${singleHelpText()}` };
   }
   // 群语义指令在单聊屏蔽:告知需在群里使用
   if (GROUP_ONLY_INTENTS.has(intent)) {

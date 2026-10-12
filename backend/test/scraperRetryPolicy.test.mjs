@@ -557,9 +557,10 @@ describe('fetchWithRetry retry budget and backoff invariants', () => {
       assert.match(res.error, /SCRAPE_CHAIN_FAILED/);
       assert.deepEqual(
         Object.keys(res.meta).sort(),
-        ['channelChain', 'channelUsed', 'cooldownHit'],
-        'meta 只保留既有的三个字段',
+        ['authCode', 'channelChain', 'channelUsed', 'cooldownHit'],
+        'meta 保留既有三字段 + T4 会话码透传字段（authCode 默认空串，非 ctrip 错误不携带额外信息）',
       );
+      assert.equal(res.meta.authCode, '', '非会话类错误 authCode 必须为空串（不误触发重绑）');
       assert.deepEqual(res.meta.channelChain, ['H5', 'PC']);
       assert.equal(res.meta.channelUsed, 'jj_h5');
       assert.equal(res.meta.cooldownHit, false);

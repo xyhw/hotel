@@ -239,13 +239,19 @@ describe('v2 M4 advice core consumes compare signals', () => {
 });
 
 describe('v2 M4 entitlements double gating fields', () => {
-  test('plan definitions expose compareAnalyticsEnabled and premiumCompareEnabled', async () => {
+  test('plan definitions expose premium gating for three-tier plans', async () => {
     const mod = await import('../src/services/entitlements.mjs');
-    assert.equal(mod.DEFAULT_PLAN_DEFINITIONS.length, 4);
+    assert.equal(mod.DEFAULT_PLAN_DEFINITIONS.length, 3, '三档制：free/pro/enterprise');
+    assert.ok(mod.DEFAULT_PLAN_DEFINITIONS.every((p) => p.code !== 'api'), 'api 档已删除');
     for (const p of mod.DEFAULT_PLAN_DEFINITIONS) {
-      assert.equal(p.compareAnalyticsEnabled, true, `${p.code} 基础对比（价格矩阵+动态流）默认放行`);
       assert.equal(p.premiumCompareEnabled, p.code !== 'free', `${p.code} 高级对比门控`);
+      assert.equal(p.stockFieldVisible, p.code !== 'free', `${p.code} 库存字段可见门控`);
+      assert.equal(p.reportsAdvancedEnabled, p.code !== 'free', `${p.code} 周月报门控`);
+      assert.equal(p.aiDailyReportEnabled, p.code !== 'free', `${p.code} AI 日报门控`);
+      assert.equal(p.wecomGroupNotifyEnabled, p.code !== 'free', `${p.code} 企微群消息门控`);
     }
+    assert.equal(mod.DEFAULT_PLAN_DEFINITIONS[1].alertCustomRuleEnabled, true, 'pro 可自建告警规则');
+    assert.equal(mod.DEFAULT_PLAN_DEFINITIONS[0].alertCustomRuleEnabled, false, 'free 仅系统预设');
     const merged = mod.mergePlanDefinition(
       mod.DEFAULT_PLAN_DEFINITIONS[0],
       { premiumCompareEnabled: true },

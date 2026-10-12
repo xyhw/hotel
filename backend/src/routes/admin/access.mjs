@@ -370,22 +370,49 @@ export function createAdminAccessRouter() {
           }
           nextPlan.monitorIntervalMin = Math.floor(n);
         }
-        if (req.body?.advancedAlertEnabled !== undefined) {
-          nextPlan.advancedAlertEnabled = req.body.advancedAlertEnabled === true;
-        }
         if (req.body?.multiChannelEnabled !== undefined) {
           nextPlan.multiChannelEnabled = req.body.multiChannelEnabled === true;
+        }
+        if (req.body?.stockFieldVisible !== undefined) {
+          nextPlan.stockFieldVisible = req.body.stockFieldVisible === true;
+        }
+        if (req.body?.competitorCrossBrandEnabled !== undefined) {
+          nextPlan.competitorCrossBrandEnabled = req.body.competitorCrossBrandEnabled === true;
+        }
+        if (req.body?.alertCustomRuleEnabled !== undefined) {
+          nextPlan.alertCustomRuleEnabled = req.body.alertCustomRuleEnabled === true;
+        }
+        if (req.body?.aiDailyReportEnabled !== undefined) {
+          nextPlan.aiDailyReportEnabled = req.body.aiDailyReportEnabled === true;
+        }
+        if (req.body?.wecomGroupNotifyEnabled !== undefined) {
+          nextPlan.wecomGroupNotifyEnabled = req.body.wecomGroupNotifyEnabled === true;
+        }
+        if (req.body?.reportsAdvancedEnabled !== undefined) {
+          nextPlan.reportsAdvancedEnabled = req.body.reportsAdvancedEnabled === true;
         }
         if (req.body?.competitorLimit !== undefined) {
           const n = Number(req.body.competitorLimit);
           if (!Number.isFinite(n) || n < 1) return res.status(400).json({ error: 'competitorLimit 必须>=1' });
           nextPlan.competitorLimit = Math.floor(n);
         }
-        if (req.body?.compareAnalyticsEnabled !== undefined) {
-          nextPlan.compareAnalyticsEnabled = req.body.compareAnalyticsEnabled === true;
-        }
         if (req.body?.premiumCompareEnabled !== undefined) {
           nextPlan.premiumCompareEnabled = req.body.premiumCompareEnabled === true;
+        }
+        if (req.body?.competitorChangeCooldownDays !== undefined) {
+          const n = Number(req.body.competitorChangeCooldownDays);
+          if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: 'competitorChangeCooldownDays 必须>=0' });
+          nextPlan.competitorChangeCooldownDays = Math.floor(n);
+        }
+        if (req.body?.alertActiveRuleLimit !== undefined) {
+          const n = Number(req.body.alertActiveRuleLimit);
+          if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: 'alertActiveRuleLimit 必须>=0' });
+          nextPlan.alertActiveRuleLimit = Math.floor(n);
+        }
+        if (req.body?.wecomBotLimit !== undefined) {
+          const n = Number(req.body.wecomBotLimit);
+          if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: 'wecomBotLimit 必须>=0' });
+          nextPlan.wecomBotLimit = Math.floor(n);
         }
         plans[idx] = nextPlan;
         await savePlanDefinitions(plans);

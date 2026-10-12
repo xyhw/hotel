@@ -1,6 +1,6 @@
 // src/routes/monitor.mjs - 采集触发与状态查询
 import { Router } from 'express';
-import { authenticate, requirePlan } from '../middleware/auth.mjs';
+import { authenticate } from '../middleware/auth.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import OperationLog from '../models/OperationLog.mjs';
@@ -14,14 +14,13 @@ import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToA
 import { buildRangeAdviceCore } from '../services/adviceCore.mjs';
 import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom, aggregateDaily, buildWeekendPremium, buildGapTrend, buildStockCompare, isMainFormRecord } from '../services/compareService.mjs';
 import { cacheGet, cacheSet } from '../config/redis.mjs';
-import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap, getUserEntitlements } from '../services/entitlements.mjs';
+import { getUserEntitlements } from '../services/entitlements.mjs';
 import { normalizeProviderContext } from '../services/providerCatalog.mjs';
 import { buildNearbyDisplayItem, buildNearbyDisplayRows, resolveNearbySourceRows } from '../services/nearbyContext.mjs';
 import dayjs from 'dayjs';
 
 const router = Router();
 
-const PLAN_DEFAULTS = Object.fromEntries(DEFAULT_PLAN_DEFINITIONS.map((x) => [x.code, x]));
 
 function sanitizeRoomList(rooms, canSeeStock) {
   const arr = Array.isArray(rooms) ? rooms : [];
@@ -167,10 +166,9 @@ router.get('/status', authenticate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// POST /api/monitor/refresh - 手动触发采集（专业版+，含次数限制）
+// POST /api/monitor/refresh - 手动触发采集（各档按 instantScrapeDailyLimit 日配额：free 5 / pro 50 / 连锁 200，B3 判定统一后中间件删除、配额自然生效）
 router.post('/refresh',
   authenticate,
-  requirePlan('pro', 'enterprise', 'api'),
   opLog('scrape.trigger', (req) => ({ target: req.body.hotelId || 'all', hotelId: req.body.hotelId })),
   async (req, res, next) => {
     try {
@@ -181,10 +179,12 @@ router.post('/refresh',
 
       if (hotels.length === 0) return res.status(404).json({ error: '未找到监控酒店' });
 
-      // 专业版限制“立即采集”日次数（enterprise/api 不限）
+      // 套餐档位限制“立即采集”日次数（各档按 instantScrapeDailyLimit 计；enterprise 200/日同样生效）
       const entitlements = await getUserEntitlements(req.user);
       const dailyLimit = Number(entitlements?.instantScrapeDailyLimit ?? 0);
-      if (Number.isFinite(dailyLimit) && dailyLimit > 0 && req.user.plan !== 'enterprise' && req.user.plan !== 'api') {
+      // B4：响应携带当日配额（对齐 llmMeta.quota 口径），前端弹窗展示剩余次数；超限文案带升级引导
+      let quota = null;
+      if (Number.isFinite(dailyLimit) && dailyLimit > 0) {
         const dayStart = dayjs().startOf('day').toDate();
         const used = await OperationLog.countDocuments({
           userId: req.user._id,
@@ -192,13 +192,18 @@ router.post('/refresh',
           createdAt: { $gte: dayStart },
           result: 'success',
         });
+        quota = { limit: dailyLimit, used: used + 1, remaining: Math.max(dailyLimit - used - 1, 0), resetAt: dayjs().endOf('day').toISOString() };
         if (used >= dailyLimit) {
-          return res.status(429).json({ error: `${req.user.plan === 'pro' ? '专业版' : '当前套餐'}今日立即采集次数已用完（${dailyLimit}次）` });
+          const upgradeHint = entitlements?.code === 'free' ? '升级专业版可解锁更多次数' : '升级连锁版可解锁更多次数';
+          return res.status(429).json({
+            error: `今日立即采集次数已用完（${dailyLimit} 次/日），${upgradeHint}`,
+            quota: { limit: dailyLimit, used, remaining: 0, exhausted: true, resetAt: dayjs().endOf('day').toISOString() },
+          });
         }
       }
 
       triggerScrape(req.user, hotels, { manual: true }).catch(e => console.error('[scrape]', e.message));
-      res.json({ ok: true, message: `已触发立即采集（${hotels.length} 家），结果将在1-3分钟内更新` });
+      res.json({ ok: true, message: `已触发立即采集（${hotels.length} 家），结果将在1-3分钟内更新`, quota });
     } catch (err) { next(err); }
   }
 );
@@ -215,8 +220,8 @@ router.get('/history/:hotelId', authenticate, async (req, res, next) => {
       { sort: { date: -1, scrapedAt: -1 } }
     ).lean();
 
-    const planMap = await getPlanDefinitionsMap();
-    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
+    // B3 判定统一：planDef 改经 getUserEntitlements（过期付费档按 free 结算，原 planMap 直读不做过期判断）
+    const planDef = await getUserEntitlements(req.user);
     const canSeeStock = planDef.stockFieldVisible === true;
 
     res.json({ records: records.map((r) => sanitizeRecord(r, canSeeStock)) });
@@ -280,8 +285,8 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       selected = records.find(r => new Date(r.scrapedAt).toISOString() === slotIso) || selected;
     }
 
-    const planMap = await getPlanDefinitionsMap();
-    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
+    // B3 判定统一：planDef 改经 getUserEntitlements（过期付费档按 free 结算，原 planMap 直读不做过期判断）
+    const planDef = await getUserEntitlements(req.user);
     const canSeeStock = planDef.stockFieldVisible === true;
 
     const pointAdvice = selected?.pointAdvice || { summary: '', trend: '', inventory: '', action: '', generatedAt: null };
@@ -404,7 +409,8 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       extra: {
         futurePrices: (futurePrices || []).slice(0, 7),
         slot: selected?.scrapedAt || null,
-      }
+      },
+      user: req.user,
     });
     const rangeAdvice = applyFeedbackSignalToAdvice({ ...rangeAdviceRaw, scope: feedbackScope, dynamicThresholds: rangeDynamicThresholds }, {
       feedbackSummary: feedback.summary,
@@ -675,6 +681,24 @@ function stripPremiumFields(payload) {
   return next;
 }
 
+// B4 补漏：stockFieldVisible=false 时竞对/本店房型库存同样不传（对齐 sanitizeRoomList 语义，防抓包）
+export function stripStockFields(payload) {
+  const next = { ...payload };
+  const cleanRooms = (rooms) => (Array.isArray(rooms) ? rooms : []).map(r => {
+    const x = { ...r };
+    delete x.stock;
+    if (x.status === '售罄' || x.status === '紧张' || x.status === '偏少') x.status = '';
+    return x;
+  });
+  const cleanedCompetitorRooms = {};
+  for (const [id, list] of Object.entries(next.competitorRooms || {})) {
+    cleanedCompetitorRooms[id] = cleanRooms(list);
+  }
+  next.competitorRooms = cleanedCompetitorRooms;
+  next.myRooms = cleanRooms(next.myRooms);
+  return next;
+}
+
 async function getComparePayloadWithCache(userId, hotelId, user) {
   const cacheKey = makeCompareCacheKey(userId, hotelId);
   let payload = await cacheGet(cacheKey);
@@ -684,7 +708,10 @@ async function getComparePayloadWithCache(userId, hotelId, user) {
   }
   const entitlements = await getUserEntitlements(user);
   if (!entitlements?.premiumCompareEnabled) {
-    return stripPremiumFields(payload);
+    payload = stripPremiumFields(payload);
+  }
+  if (entitlements?.stockFieldVisible !== true) {
+    payload = stripStockFields(payload);
   }
   return payload;
 }

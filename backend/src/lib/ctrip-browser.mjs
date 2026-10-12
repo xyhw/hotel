@@ -1,0 +1,466 @@
+// src/lib/ctrip-browser.mjs
+// 携程采集核心（T2）：CloakBrowser 单例 + 详情页房态接口监听 + 响应解析归一化。
+// 设计文档: docs/superpowers/specs/2026-10-08-ctrip-provider-design.md §5
+//
+// 真机实测结论（2026-10-10，酒店 132615689，复用登录 profile）：
+//   - 房态接口: https://m.ctrip.com/restapi/soa2/33278/getHotelRoomListInland
+//     （老链路 soa2/15397/json/getHotelRoomList 作兜底匹配）
+//   - 响应根: { data: {...}, ResponseStatus: { Ack: 'Success', ... } }
+//   - saleRoomMap: 对象（key=saleId，21 项售卖方案）；name 字段为空，
+//     房型名必须经 physicalRoomId → physicRoomMap 映射
+//   - 价格: priceInfo.price / displayPrice；登录失效时 isHidePrice:true + buttonText「登录看低价」
+//   - 库存: bookingStatusInfo.remainRoomQuantity（9999=不限量占位，非真实余量）；
+//     售罄看 isFullRoom / buttonText（已订完/订满/满房/售罄）
+//
+// 安全边界: 复用登录 profile（ctrip-session），不打印 cookie/票据；单浏览器串行采集；
+//           频率控制由通道配置（delay）+ 调度层（T4）承担。
+
+import { CTRIP_PROFILE_DIR, CLOAKBROWSER_FIX_ARGS } from './ctrip-session.mjs';
+
+// ---- 常量 ----
+export const CTRIP_ROOM_LIST_URL_PATTERN =
+  /getHotelRoomListInland|soa2\/15397\/json\/getHotelRoomList/;
+
+const RESULT_WAIT_TIMEOUT_MS = 35_000;
+const RESULT_POLL_INTERVAL_MS = 500;
+const PAGE_NAV_TIMEOUT_MS = 60_000;
+
+const SOLD_OUT_TEXT_PATTERN = /已订完|订完|订满|满房|售罄/;
+
+// ---- 纯函数判定（供单测） ----
+
+// 库存推导：售罄态（isFullRoom/按钮文案）→ 0；否则取 remainRoomQuantity（9999=不限量占位，向下兼容原样透出）
+export function deriveRoomStock(bookingStatusInfo = {}) {
+  const text = String(bookingStatusInfo?.buttonText || '');
+  if (bookingStatusInfo?.isFullRoom === true || SOLD_OUT_TEXT_PATTERN.test(text)) return 0;
+  const n = Number(bookingStatusInfo?.remainRoomQuantity);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// 价格推导：门禁（isHidePrice/按钮含「登录」）→ price 0 + hidden 标记；正常取 priceInfo.price
+export function deriveRoomPrice(bookingStatusInfo = {}, priceInfo = {}) {
+  const text = String(bookingStatusInfo?.buttonText || '');
+  if (bookingStatusInfo?.isHidePrice === true || text.includes('登录')) {
+    return { price: 0, hidden: true };
+  }
+  const n = Number(priceInfo?.price);
+  return { price: Number.isFinite(n) && n > 0 ? n : 0, hidden: false };
+}
+
+// 价格方案名：餐食·取消政策（同房型多方案区分用；与 jinjiang rates[].name 语义对齐）
+export function deriveRatePlanName(sale = {}) {
+  const meal = String(sale?.mealInfo?.title || '').trim();
+  const cancel = String(sale?.cancelInfo?.title || '').trim();
+  return [meal, cancel].filter(Boolean).join('·') || '标准价';
+}
+
+// ---- 响应解析（getHotelRoomListInland → scraper 归一化 rooms 形状） ----
+// 输出 rooms 与 lib/scraper.mjs _normalizeRooms 形状对齐：
+//   { roomType, area, bedType, window, floor, maxRoom, rates: [{ name, price, quota }] }
+// scrapeService.buildRoomsStats 据此计算 minPrice/avgPrice/maxPrice/soldOutRate（零模型改动）。
+export function parseRoomListResponse(json) {
+  const data = json?.data && typeof json.data === 'object' ? json.data : json;
+  const saleRaw = data?.saleRoomMap;
+  if (!saleRaw) {
+    return { ok: false, code: 'EMPTY_ROOM_LIST', rooms: [] };
+  }
+  const sales = Array.isArray(saleRaw) ? saleRaw : Object.values(saleRaw);
+  if (!sales.length) {
+    return { ok: false, code: 'EMPTY_ROOM_LIST', rooms: [] };
+  }
+
+  const physRaw = data?.physicRoomMap;
+  const physList = Array.isArray(physRaw) ? physRaw : Object.values(physRaw || {});
+  const physById = new Map(physList.map((p) => [String(p?.id ?? ''), p]));
+
+  let hiddenCount = 0;
+  const rooms = sales.map((sale) => {
+    const bsi = sale?.bookingStatusInfo || {};
+    const pi = sale?.priceInfo || {};
+    const phys = physById.get(String(sale?.physicalRoomId ?? '')) || {};
+
+    const stock = deriveRoomStock(bsi);
+    const { price, hidden } = deriveRoomPrice(bsi, pi);
+    if (hidden && stock > 0) hiddenCount++;
+
+    return {
+      roomType: String(phys.name || sale?.name || '').trim() || '未知房型',
+      area: String(phys.areaInfo?.title || ''),
+      bedType: String(phys.bedInfo?.title || ''),
+      window: String(phys.windowInfo?.title || ''),
+      floor: String(phys.floorInfo?.title || ''),
+      maxRoom: stock,
+      rates: [{ name: deriveRatePlanName(sale), price, quota: stock }],
+    };
+  });
+
+  // 登录门禁：任一在售方案价格被隐藏（价格层由服务端按登录态下发，属全局门禁）
+  const loginWall =
+    hiddenCount > 0 || sales.some((s) => s?.bookingStatusInfo?.isHidePrice === true);
+
+  return {
+    ok: true,
+    loginWall,
+    rooms,
+    hotelName: String(data?.hotelBasicInfo?.name || '').trim(),
+    isLogin: data?.isLogin === true,
+    isRoomListSoldOut: data?.isRoomListSoldOut === true,
+  };
+}
+
+// ---- 详情页 URL（路径式，实测形态） ----
+// https://hotels.ctrip.com/hotels/{id}.html?checkIn=...&checkOut=...&crn=1&adult=2&children=0
+export function buildCtripDetailUrl(providerHotelId, checkIn, checkOut) {
+  const id = String(providerHotelId || '').replace(/^ctrip:/, '').trim();
+  if (!id) return '';
+  let url;
+  try {
+    url = new URL(`https://hotels.ctrip.com/hotels/${encodeURIComponent(id)}.html`);
+  } catch {
+    return ''; // 构造失败视同无效 hotelId，由调用方按 INVALID_HOTEL_ID 处理
+  }
+  if (checkIn) url.searchParams.set('checkIn', String(checkIn));
+  if (checkOut) url.searchParams.set('checkOut', String(checkOut));
+  url.searchParams.set('crn', '1');
+  url.searchParams.set('adult', '2');
+  url.searchParams.set('children', '0');
+  return url.toString();
+}
+
+// ---- 搜索（T3.2）：首页搜索框联想候选 ----
+// 对标 MetaInFLow/ctrip-hotel-price-collector：www.ctrip.com 首页
+//   #_allSearchKeyword 输入 → #search_button_global 点击 → .search_list_hotel 联想候选。
+//   候选属性：type(hotel 过滤)/word(名称)/url(详情页)/district(省-市-商圈)。
+//   注：直接拼 hotels.ctrip.com/hotels/list?keyword= 不会触发搜索（探针 v1/v2 实证）。
+export const CTRIP_HOME_URL = 'https://www.ctrip.com/';
+const CTRIP_SEARCH_INPUT = '#_allSearchKeyword';
+const CTRIP_SEARCH_BUTTON = '#search_button_global';
+const CTRIP_SUGGEST_SELECTOR = '.search_list_hotel';
+const SEARCH_WAIT_TIMEOUT_MS = 30_000;
+
+// 详情/联想 URL → providerHotelId（/hotels/{id}.html 与 /hotel/{id}.html 均兼容）
+export function extractCtripHotelId(url) {
+  let u;
+  try {
+    u = new URL(String(url || '').trim());
+  } catch {
+    return '';
+  }
+  const m = u.pathname.match(/\/hotels?\/(\d+)/);
+  return m ? m[1] : '';
+}
+
+// district「河南-洛阳-洛邑古城/丽景门十字街」→ { province, city, landmark }
+// 直辖市/区名变体容错：不足两段时 city 为空，由调用方用搜索词城市兑底
+export function parseCtripDistrict(district) {
+  const parts = String(district || '').split('-').map((s) => s.trim());
+  return {
+    province: parts[0] || '',
+    city: parts[1] || '',
+    landmark: parts.slice(2).join('-'),
+  };
+}
+
+// 联想候选快照 → 规范化酒店条目（纯函数，供单测）
+// 输入元素属性：{ type, word, url, district }；type=hotel 才是酒店（其余为城市/景点/关键词联想）
+export function parseSearchCandidates(snapshot, { city = '', limit = 10 } = {}) {
+  const seen = new Set();
+  const rows = [];
+  for (const item of Array.isArray(snapshot) ? snapshot : []) {
+    const type = String(item?.type || '').trim().toLowerCase();
+    if (type !== 'hotel') continue;
+    const name = String(item?.word || '').trim();
+    const url = String(item?.url || '').trim();
+    const providerHotelId = extractCtripHotelId(url);
+    if (!name || !providerHotelId || seen.has(providerHotelId)) continue;
+    seen.add(providerHotelId);
+    const { city: districtCity, province } = parseCtripDistrict(item?.district);
+    let cityId = '';
+    try {
+      cityId = String(new URL(url).searchParams.get('cityid') || '');
+    } catch {
+      /* url 已通过 extractCtripHotelId 校验；此处防御 */
+    }
+    rows.push({
+      providerHotelId,
+      name,
+      city: districtCity,
+      province,
+      cityId,
+      district: String(item?.district || ''),
+      detailUrl: url,
+    });
+  }
+  // city 过滤：district 全文包含城市名（兼容直轿市/区名变体），或酒店名包含
+  const filtered = city
+    ? rows.filter(
+        (r) =>
+          String(r.district || '').includes(city) || String(r.name || '').includes(city)
+      )
+    : rows;
+  return filtered.slice(0, Math.max(1, Number(limit) > 0 ? Number(limit) : 10));
+}
+
+// ---- 浏览器单例（全进程一个实例；free 版限单 session） ----
+let _browser = null;
+let _browserPromise = null;
+// 当前单例绑定的 profile 目录（T4 per-user 切换判据）
+let _browserProfileDir = CTRIP_PROFILE_DIR;
+// 串行互斥：CloakBrowser 单会话，采集请求队列化（天然实现「全店串行」批次语义）
+let _chain = Promise.resolve();
+
+// 获取（或按需切换 profile 后重建）浏览器单例。
+// profileDir 传空/缺省 → 系统 profile（搜索/探测/无登录态链路）；
+// 与当前实例不一致 → 先关旧实例（free 版单 session + profile 目录锁），再按新目录重启。
+// 调用点均在 _chain 串行段内（search/scrape）或登录流程（独立浏览器实例、启动前已 closeCtripBrowser），无并发切档。
+export async function getBrowser({ profileDir, launchPersistentContext } = {}) {
+  const dir =
+    profileDir && String(profileDir).trim() ? String(profileDir).trim() : CTRIP_PROFILE_DIR;
+  if (_browser && _browserProfileDir === dir) return _browser;
+  if (_browser && _browserProfileDir !== dir) {
+    await closeCtripBrowser(); // 释放旧 profile 目录锁 + 单 session 占用
+  }
+  if (!_browserPromise) {
+    _browserPromise = (async () => {
+      const launchFn =
+        launchPersistentContext || (await import('cloakbrowser')).launchPersistentContext;
+      // NAS 无显示器 → headless；CloakBrowser 定制指纹 + 登录态已实测 headless 可用（2026-10-10）
+      const browser = await launchFn({
+        userDataDir: dir,
+        headless: true,
+        locale: 'zh-CN',
+        timezoneId: 'Asia/Shanghai',
+        viewport: { width: 1440, height: 900 },
+        args: CLOAKBROWSER_FIX_ARGS,
+      });
+      _browser = browser;
+      _browserProfileDir = dir;
+      return browser;
+    })();
+  }
+  try {
+    return await _browserPromise;
+  } catch (err) {
+    _browserPromise = null; // 启动失败允许下次重试
+    throw err;
+  }
+}
+
+export async function closeCtripBrowser() {
+  const browser = _browser;
+  _browser = null;
+  _browserPromise = null;
+  _browserProfileDir = CTRIP_PROFILE_DIR;
+  await browser?.close?.().catch(() => {});
+}
+
+// 当前单例绑定的 profile 目录（观测/测试用）
+export function currentCtripBrowserProfileDir() {
+  return _browserProfileDir;
+}
+
+// 进程退出兜底：关闭浏览器防 profile 锁残留（同步尽力而为）
+process.on('exit', () => {
+  try {
+    _browser?.close?.();
+  } catch {
+    /* 忽略 */
+  }
+});
+
+// ---- 搜索入口（ctripProvider.searchHotels 调用）----
+// 返回 { ok, rows?, code?, error? }；失败码：INVALID_KEYWORD / SEARCH_FAILED / SEARCH_TIMEOUT
+export async function searchCtripHotels(
+  keyword,
+  { city = '', limit = 10, launchPersistentContext } = {}
+) {
+  const kw = String(keyword || '').trim();
+  if (!kw) {
+    return { ok: false, code: 'INVALID_KEYWORD', error: 'empty_keyword', rows: [] };
+  }
+  // 串行互斥：与采集共用 _chain（CloakBrowser 单会话）
+  const run = _chain.then(() => _searchOnce(kw, { city, limit, launchPersistentContext }));
+  _chain = run.then(
+    () => {},
+    () => {}
+  );
+  return run;
+}
+
+// 联想候选 DOM 快照提取（可序列化，不回传元素句柄；隐藏项跳过）
+async function _extractCandidateSnapshot(page) {
+  return page.evaluate((selector) => {
+    const nodes = document.querySelectorAll(selector);
+    const out = [];
+    for (const n of nodes) {
+      if (!(n instanceof HTMLElement) || !n.offsetParent) continue;
+      out.push({
+        type: n.getAttribute('type') || n.querySelector('[type]')?.getAttribute('type') || '',
+        word: n.getAttribute('word') || n.querySelector('p')?.textContent?.trim() || '',
+        url: n.getAttribute('url') || '',
+        district: n.getAttribute('district') || '',
+      });
+    }
+    return out;
+  }, CTRIP_SUGGEST_SELECTOR);
+}
+
+async function _searchOnce(keyword, { city, limit, launchPersistentContext }) {
+  let browser;
+  try {
+    browser = await getBrowser({ launchPersistentContext });
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SEARCH_FAILED',
+      error: `浏览器启动失败: ${err?.message || err}`,
+    };
+  }
+
+  const page = await browser.newPage();
+  try {
+    await page.goto(CTRIP_HOME_URL, {
+      waitUntil: 'domcontentloaded',
+      timeout: PAGE_NAV_TIMEOUT_MS,
+    });
+    await page.waitForSelector(CTRIP_SEARCH_INPUT, { timeout: 30_000 });
+    await page.fill(CTRIP_SEARCH_INPUT, keyword);
+    await page.click(CTRIP_SEARCH_BUTTON, { timeout: 5_000 }).catch(() => {});
+
+    // 轮询等联想候选；点击后下拉可能被关闭 → 重填同一关键词可再打开（对标技能 fallback）
+    const deadline = Date.now() + SEARCH_WAIT_TIMEOUT_MS;
+    let refilled = false;
+    let snapshot = [];
+    while (Date.now() < deadline) {
+      // 候选可能在原页或点击后新开的页签，跨页找
+      for (const p of browser.pages?.() || [page]) {
+        snapshot = await _extractCandidateSnapshot(p).catch(() => []);
+        if (snapshot.length) break;
+      }
+      if (snapshot.length) break;
+      if (!refilled) {
+        refilled = true;
+        await page.fill(CTRIP_SEARCH_INPUT, keyword).catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, RESULT_POLL_INTERVAL_MS));
+    }
+    if (!snapshot.length) {
+      return {
+        ok: false,
+        code: 'SEARCH_TIMEOUT',
+        error: 'ctrip搜索联想30s内未出候选（可能风控/网络/无匹配）',
+      };
+    }
+    return { ok: true, rows: parseSearchCandidates(snapshot, { city, limit }) };
+  } catch (err) {
+    return { ok: false, code: 'SEARCH_FAILED', error: err?.message || String(err) };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+// ---- 采集入口（scraper.mjs ctrip 分支调用） ----
+// 返回 { ok, rooms?, hotelName?, error?, code?, loginWall? }
+// 失败码：INVALID_HOTEL_ID / NOT_FOUND / TIMEOUT / CTRIP_LOGIN_WALL / SCRAPE_FAILED / EMPTY_ROOM_LIST
+// profileDir：per-user 登录态目录（T4，由 scraper 解析后传入；缺省系统 profile）
+export async function scrapeCtripHotel({
+  providerHotelId,
+  checkIn,
+  checkOut,
+  profileDir,
+  launchPersistentContext,
+} = {}) {
+  const url = buildCtripDetailUrl(providerHotelId, checkIn, checkOut);
+  if (!url) {
+    return { ok: false, code: 'INVALID_HOTEL_ID', error: 'missing_provider_hotel_id' };
+  }
+  // 串行互斥：链式排队，前一个完成（无论成败）才执行下一个
+  const run = _chain.then(() => _scrapeOnce(url, { profileDir, launchPersistentContext }));
+  _chain = run.then(
+    () => {},
+    () => {}
+  );
+  return run;
+}
+
+async function _scrapeOnce(url, { profileDir, launchPersistentContext } = {}) {
+  let browser;
+  try {
+    browser = await getBrowser({ profileDir, launchPersistentContext });
+  } catch (err) {
+    return { ok: false, code: 'SCRAPE_FAILED', error: `浏览器启动失败: ${err?.message || err}` };
+  }
+
+  const page = await browser.newPage();
+  let captured = null;
+
+  const onRoomList = async (res) => {
+    if (captured) return; // 首个成功解析的响应为准（页面可能重复请求同一接口）
+    try {
+      if (!CTRIP_ROOM_LIST_URL_PATTERN.test(res.url())) return;
+      const ct = String(res.headers()['content-type'] || '');
+      if (!ct.includes('json')) return;
+      const text = await res.text();
+      if (!text || text.length < 200) return;
+      const parsed = parseRoomListResponse(JSON.parse(text));
+      if (parsed.ok) captured = parsed;
+    } catch {
+      /* 非 JSON/解析失败 → 忽略，等下一个响应 */
+    }
+  };
+  page.on('response', onRoomList);
+
+  try {
+    const nav = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_NAV_TIMEOUT_MS });
+    if (nav && typeof nav.status === 'function' && nav.status() >= 400) {
+      return {
+        ok: false,
+        code: 'NOT_FOUND',
+        error: `ctrip详情页加载失败 HTTP ${nav.status()}`,
+      };
+    }
+
+    // 轮询等待房态接口返回（≤35s）
+    const deadline = Date.now() + RESULT_WAIT_TIMEOUT_MS;
+    while (!captured && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, RESULT_POLL_INTERVAL_MS));
+    }
+    if (!captured) {
+      return {
+        ok: false,
+        code: 'TIMEOUT',
+        error: 'ctrip房态接口35s内未返回（可能风控/网络）',
+      };
+    }
+    // 房态接口响应不含酒店名（实测 hotelBasicInfo 仅两个布尔字段），从 DOM title 兜底提取：
+    // 「喜鹊倾城酒店(...)预订价格,...」 → 「喜鹊倾城酒店(...)」
+    const pageTitle = await page.title().catch(() => '');
+    const nameFromTitle = String(pageTitle).split('预订')[0].trim();
+
+    if (captured.loginWall) {
+      return {
+        ok: false,
+        code: 'CTRIP_LOGIN_WALL',
+        error: 'ctrip_login_wall: 登录态失效，价格被服务端门禁隐藏',
+        loginWall: true,
+        hotelName: captured.hotelName || nameFromTitle,
+      };
+    }
+    return {
+      ok: true,
+      rooms: captured.rooms,
+      hotelName: captured.hotelName || nameFromTitle,
+      isLogin: captured.isLogin,
+      isRoomListSoldOut: captured.isRoomListSoldOut,
+    };
+  } catch (err) {
+    return { ok: false, code: 'SCRAPE_FAILED', error: err?.message || String(err) };
+  } finally {
+    try {
+      page.off?.('response', onRoomList);
+    } catch {
+      /* 忽略 */
+    }
+    await page.close().catch(() => {});
+  }
+}

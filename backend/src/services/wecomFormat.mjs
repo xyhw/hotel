@@ -72,6 +72,7 @@ export function formatForAibot(content) {
     .join('\n');
 }
 
+
 // ---- webhook 出站适配:webhook markdown 渲染成熟,基本透传 ----
 // 仅兜底:去掉 markdown 之外的转义符、保证换行统一。当前为透传,留作演进点。
 export function formatForWebhook(content) {

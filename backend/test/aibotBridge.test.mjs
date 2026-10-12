@@ -10,6 +10,7 @@ import {
   sendViaBridge,
   sendAibotMarkdown,
   sendAibotUserMsg,
+  sendAibotUserImageMsg,
   sendAibotAlertCard,
   buildAlertCardPayload,
 } from '../src/aibot/outbound.mjs';
@@ -108,6 +109,77 @@ describe('推送桥 startBridge', () => {
     const r = await sendViaBridge('', 'chatid-x', 'x');
     assert.equal(r.ok, false);
     assert.match(r.error, /不完整/);
+  });
+
+  it('kind=image：走 uploadMedia + sendMediaMessage 发图 → ok:true', async () => {
+    const uploaded = [];
+    pool.add('bot-img', {
+      alive: true,
+      uploadMedia: async (buf, opts) => {
+        uploaded.push({ buf, opts });
+        return { media_id: 'MEDIA-1' };
+      },
+      sendMediaMessage: async (target, type, mediaId) => {
+        pool.sent.push({ target, media: { type, mediaId } });
+        return { errcode: 0 };
+      },
+    });
+    const r = await sendViaBridge('bot-img', 'WangMingLe', '', {
+      kind: 'image',
+      imageBase64: Buffer.from('PNGDATA').toString('base64'),
+    });
+    assert.equal(r.ok, true);
+    assert.equal(uploaded.length, 1);
+    assert.equal(uploaded[0].opts.type, 'image');
+    assert.equal(uploaded[0].opts.filename, 'qrcode.png', 'filename 必填应透传默认值');
+    assert.equal(uploaded[0].buf.toString(), 'PNGDATA');
+    assert.equal(pool.sent[0].target, 'WangMingLe');
+    assert.deepEqual(pool.sent[0].media, { type: 'image', mediaId: 'MEDIA-1' });
+  });
+
+  it('kind=image：uploadMedia 未返回 media_id → ok:false', async () => {
+    pool.add('bot-img2', {
+      alive: true,
+      uploadMedia: async () => ({ errcode: 40001, errmsg: 'bad' }),
+      sendMediaMessage: async () => ({ errcode: 0 }),
+    });
+    const r = await sendViaBridge('bot-img2', 'u', '', { kind: 'image', imageBase64: 'AAAA' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /上传临时素材失败/);
+  });
+
+  it('kind=image：sendMediaMessage errcode 非 0 → ok:false', async () => {
+    pool.add('bot-img3', {
+      alive: true,
+      uploadMedia: async () => ({ media_id: 'M' }),
+      sendMediaMessage: async () => ({ errcode: 9300, errmsg: 'no' }),
+    });
+    const r = await sendViaBridge('bot-img3', 'u', '', { kind: 'image', imageBase64: 'AAAA' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /9300/);
+  });
+
+  it('kind=image 但缺 imageBase64 → ok:false（不依赖桥）', async () => {
+    const r = await sendViaBridge('b', 'c', '', { kind: 'image' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /imageBase64/);
+  });
+
+  it('图片超过 2MB → ok:false（服务端拦）', async () => {
+    pool.add('bot-big', {
+      alive: true,
+      uploadMedia: async () => ({ media_id: 'M' }),
+      sendMediaMessage: async () => ({ errcode: 0 }),
+    });
+    const big = Buffer.alloc(2 * 1024 * 1024 + 16, 1).toString('base64');
+    const res = await fetch(`http://127.0.0.1:${boot.server.address().port}/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botId: 'bot-big', target: 'u', kind: 'image', imageBase64: big }),
+    });
+    const data = await res.json();
+    assert.equal(data.ok, false);
+    assert.match(data.error, /2MB/);
   });
 
   it('配置 token 后：token 不匹配 → HTTP 401', async () => {
@@ -211,6 +283,64 @@ describe('出站函数（经桥）', () => {
     const r = await sendAibotUserMsg({ botId: 'bot-b' }, { content: 'dm' });
     assert.equal(r.ok, false);
     assert.match(r.error, /不完整/);
+  });
+
+  it('sendAibotUserImageMsg：单聊发图（botId + userid）', async () => {
+    const uploaded = [];
+    pool.add('bot-d', {
+      alive: true,
+      uploadMedia: async (buf, opts) => {
+        uploaded.push({ buf, opts });
+        return { media_id: 'M2' };
+      },
+      sendMediaMessage: async (target, type, mediaId) => {
+        pool.sent.push({ target, media: { type, mediaId } });
+        return { errcode: 0 };
+      },
+    });
+    const r = await sendAibotUserImageMsg(
+      { botId: 'bot-d', userid: 'WangMingLe' },
+      { imageBase64: Buffer.from('QR').toString('base64') },
+    );
+    assert.equal(r.ok, true);
+    assert.equal(uploaded[0].buf.toString(), 'QR');
+    assert.equal(uploaded[0].opts.filename, 'qrcode.png');
+    assert.equal(pool.sent[0].target, 'WangMingLe');
+    assert.deepEqual(pool.sent[0].media, { type: 'image', mediaId: 'M2' });
+  });
+
+  it('sendAibotUserImageMsg：带 caption → 图后再补一条 markdown', async () => {
+    pool.add('bot-e', {
+      alive: true,
+      uploadMedia: async () => ({ media_id: 'M3' }),
+      sendMediaMessage: async (target, type, mediaId) => {
+        pool.sent.push({ target, media: { type, mediaId } });
+        return { errcode: 0 };
+      },
+      sendMessage: async (target, body) => {
+        pool.sent.push({ target, body });
+        return { errcode: 0 };
+      },
+    });
+    const r = await sendAibotUserImageMsg(
+      { botId: 'bot-e', userid: 'u1' },
+      { imageBase64: 'AAAA', caption: '扫码登录' },
+    );
+    assert.equal(r.ok, true);
+    assert.equal(pool.sent.length, 2);
+    assert.deepEqual(pool.sent[1].body.markdown, { content: '扫码登录' });
+  });
+
+  it('sendAibotUserImageMsg：缺 userid → ok:false', async () => {
+    const r = await sendAibotUserImageMsg({ botId: 'b' }, { imageBase64: 'AAAA' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /不完整/);
+  });
+
+  it('sendAibotUserImageMsg：缺 imageBase64 → ok:false', async () => {
+    const r = await sendAibotUserImageMsg({ botId: 'b', userid: 'u' }, {});
+    assert.equal(r.ok, false);
+    assert.match(r.error, /imageBase64/);
   });
 
   it('sendAibotAlertCard：active 绑定 → 走桥发送 chatid', async () => {

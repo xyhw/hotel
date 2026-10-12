@@ -13,6 +13,7 @@ import UserGroup from '../models/UserGroup.mjs';
 import AibotIdentity from '../models/AibotIdentity.mjs';
 import { generateBindingCode, hashBindingCode, BINDING_CODE_TTL_MS } from '../aibot/bindingCode.mjs';
 import { normalizeWecomBotKey, maskWecomBotKey, sendGroupBindingTestMessage } from '../services/wecomBotService.mjs';
+import { getUserEntitlements } from '../services/entitlements.mjs';
 
 const router = Router();
 
@@ -169,6 +170,13 @@ router.post('/bots', authenticate, async (req, res, next) => {
       });
     }
 
+    // B2 套餐门控：自建机器人数量上限（组织共享机器人不受此限）
+    const planDef = await getUserEntitlements(req.user);
+    const ownBotCount = await AibotBot.countDocuments({ userId: req.user._id, shared: { $ne: true } });
+    if (ownBotCount >= Math.max(0, Number(planDef.wecomBotLimit ?? 0))) {
+      return res.status(403).json({ error: '自建机器人数量已达当前套餐上限，可升级套餐或使用组织共享机器人', code: 'wecom_bot_limit_reached' });
+    }
+
     const bot = await AibotBot.create({
       userId: req.user._id,
       botId: id,
@@ -284,6 +292,12 @@ router.post('/bindings', authenticate, async (req, res, next) => {
     const hid = String(hotelId || '').trim();
     if (!hid) return res.status(400).json({ error: '请选择要绑定通知群的酒店' });
 
+    // B2 套餐门控：群消息通知为付费档权益，免费档不可新建群绑定
+    const planDef = await getUserEntitlements(req.user);
+    if (planDef.wecomGroupNotifyEnabled !== true) {
+      return res.status(403).json({ error: '群消息通知为专业版及以上权益，升级后可绑定门店通知群', code: 'group_notify_not_enabled' });
+    }
+
     const hotel = await assertOwnedHotel(req.user._id, hid);
     if (!hotel) return res.status(400).json({ error: '该酒店不在你的监控列表中' });
 
@@ -381,6 +395,13 @@ router.patch('/bindings/:id/alert-mode', authenticate, async (req, res, next) =>
     if (mode !== null && !['private', 'both'].includes(mode)) {
       return res.status(400).json({ error: 'mode 仅支持 private / both 或 null' });
     }
+    // B2 套餐门控：免费档不可切换 both（强制私聊）
+    if (mode === 'both') {
+      const planDef = await getUserEntitlements(req.user);
+      if (planDef.wecomGroupNotifyEnabled !== true) {
+        return res.status(403).json({ error: '群消息通知为专业版及以上权益', code: 'group_notify_not_enabled' });
+      }
+    }
     await AibotBinding.updateOne({ _id: binding._id }, { $set: { alertMode: mode } });
     res.json({ ok: true, alertMode: mode });
   } catch (err) {
@@ -453,6 +474,13 @@ router.patch('/alert-mode', authenticate, async (req, res, next) => {
   try {
     const { mode } = req.body || {};
     if (!['private', 'both'].includes(mode)) return res.status(400).json({ error: 'mode 仅支持 private / both' });
+    // B2 套餐门控：免费档告警通知锁定私聊
+    if (mode === 'both') {
+      const planDef = await getUserEntitlements(req.user);
+      if (planDef.wecomGroupNotifyEnabled !== true) {
+        return res.status(403).json({ error: '群消息通知为专业版及以上权益', code: 'group_notify_not_enabled' });
+      }
+    }
     await User.updateOne({ _id: req.user._id }, { $set: { alertPushMode: mode } });
     res.json({ ok: true, mode });
   } catch (err) {

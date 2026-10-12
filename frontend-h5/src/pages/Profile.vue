@@ -56,6 +56,38 @@
       </template>
     </div>
 
+    <!-- B4 卡片1.5: 套餐对比（三档 × 8 权益组，数据源 GET /api/credits/plans） -->
+    <div v-if="plans.length" class="card plan-card">
+      <div class="section-title plan-card-title">套餐对比</div>
+      <div class="plan-grid">
+        <div class="plan-grid-row plan-grid-head">
+          <div class="plan-grid-c pg-label">权益</div>
+          <div v-for="p in plans" :key="p.code" class="plan-grid-c pg-head" :class="{ cur: p.code === currentPlanCode }">
+            <div class="pg-name">{{ planName(p.code) }}<span v-if="p.code === currentPlanCode" class="pg-cur">当前</span></div>
+            <div class="pg-price">{{ p.creditCostMonthly ? `${p.creditCostMonthly} 积分/月` : '免费' }}</div>
+          </div>
+        </div>
+        <template v-for="g in planGroups" :key="g.title">
+          <div class="plan-grid-group">{{ g.title }}</div>
+          <div v-for="r in g.rows" :key="r.field" class="plan-grid-row">
+            <div class="plan-grid-c pg-label">{{ r.label }}</div>
+            <div v-for="p in plans" :key="p.code" class="plan-grid-c" :class="{ cur: p.code === currentPlanCode }">{{ fmtCell(r, p) }}</div>
+          </div>
+        </template>
+      </div>
+      <van-button
+        v-if="currentPlanCode !== 'enterprise'"
+        block
+        type="primary"
+        size="small"
+        plain
+        style="margin-top: 12px"
+        @click="router.push('/orders')"
+      >
+        {{ currentPlanCode === 'pro' ? '升级连锁版' : '升级专业版' }}
+      </van-button>
+    </div>
+
     <!-- 卡片2: 功能入口 -->
     <div class="card">
       <div class="section-group">
@@ -67,6 +99,9 @@
           </van-cell>
           <van-cell title="智能机器人与群通知" is-link to="/robot-notice">
             <template #value><span class="menu-hint">按店配置群</span></template>
+          </van-cell>
+          <van-cell title="携程账号绑定" is-link to="/ctrip-binding">
+            <template #value><span class="menu-hint">扫码绑价格采集</span></template>
           </van-cell>
           <van-cell title="积分/套餐" is-link to="/orders" />
           <van-cell title="账户安全" is-link to="/settings" />
@@ -131,6 +166,7 @@ import { logout } from '../services/auth'
 import { getProfile, sendEmailVerification, updateEmail, updatePassword, updateProfile } from '../services/profile'
 import { getMonitorList } from '../services/hotels'
 import { getAlertSummary } from '../services/alerts'
+import { getPlanDefinitions } from '../services/credits'
 
 const router = useRouter()
 const profile = reactive<any>({})
@@ -150,11 +186,64 @@ const passwordVisible = ref(false)
 
 const planText = computed(() => {
   const p = String(profile.plan || 'free')
-  if (p === 'enterprise') return '企业版'
+  if (p === 'enterprise') return '连锁版'
   if (p === 'pro') return '专业版'
-  if (p === 'api') return 'API版'
   return '免费版'
 })
+
+// ---- B4 套餐对比（三档 × 8 权益组；数据源 GET /api/credits/plans，高亮当前档） ----
+const plans = ref<any[]>([])
+const planGroups = [
+  { title: '监控规模', rows: [
+    { field: 'hotelLimit', label: '监控酒店数', type: 'unit', unit: '家' },
+    { field: 'monitorIntervalMin', label: '采集间隔', type: 'interval' },
+  ] },
+  { title: '立即采集', rows: [
+    { field: 'instantScrapeDailyLimit', label: '每日立即采集', type: 'unit', unit: '次' },
+  ] },
+  { title: '竞争圈', rows: [
+    { field: 'competitorLimit', label: '竞争圈上限', type: 'unit', unit: '家' },
+    { field: 'competitorCrossBrandEnabled', label: '跨品牌加入', type: 'bool' },
+    { field: 'competitorChangeCooldownDays', label: '变更冷却', type: 'cooldown' },
+  ] },
+  { title: '对比深度', rows: [
+    { field: 'stockFieldVisible', label: '库存字段可见', type: 'bool' },
+    { field: 'premiumCompareEnabled', label: '周末溢价深度对比', type: 'bool' },
+  ] },
+  { title: 'AI 研判', rows: [
+    { field: 'aiAdviceMonthlyLimit', label: '每月 AI 研判', type: 'unit', unit: '次' },
+    { field: 'aiDailyReportEnabled', label: 'AI 定价日报', type: 'bool' },
+  ] },
+  { title: '告警', rows: [
+    { field: 'alertActiveRuleLimit', label: '生效规则数', type: 'unit', unit: '条' },
+    { field: 'alertCustomRuleEnabled', label: '自定义规则', type: 'bool' },
+  ] },
+  { title: '机器人与群', rows: [
+    { field: 'wecomBotLimit', label: '自建机器人', type: 'unit', unit: '个', zeroDash: true },
+    { field: 'wecomGroupNotifyEnabled', label: '群通知（一店一群）', type: 'bool' },
+    { field: 'multiChannelEnabled', label: '多通道预留', type: 'bool' },
+  ] },
+  { title: '报表', rows: [
+    { field: 'reportsAdvancedEnabled', label: '周报/月报导出', type: 'bool' },
+  ] },
+]
+
+const currentPlanCode = computed(() => String(profile.entitlements?.code || profile.plan || 'free'))
+
+function planName(code: string) {
+  if (code === 'enterprise') return '连锁版'
+  if (code === 'pro') return '专业版'
+  return '免费版'
+}
+
+function fmtCell(r: any, p: any) {
+  const v = p?.[r.field]
+  if (r.type === 'bool') return v ? '✓' : '—'
+  if (r.type === 'cooldown') return Number(v) > 0 ? `${v} 天` : '无冷却'
+  if (r.type === 'interval') return v ? `${v} 分钟` : '—'
+  if (r.zeroDash && !Number(v)) return '—'
+  return `${v ?? '—'}${r.unit || ''}`
+}
 
 const isDirty = computed(() => form.nickname !== origin.nickname)
 const hasPassword = computed(() => {
@@ -176,14 +265,16 @@ function openEdit() {
 async function load() {
   loading.value = true
   try {
-    const [p, monitors, alertsResp] = await Promise.all([
+    const [p, monitors, alertsResp, planDefs] = await Promise.all([
       getProfile(),
       getMonitorList().catch(() => []),
       getAlertSummary().catch(() => ({ unreadCount: 0, pendingCount: 0 })),
+      getPlanDefinitions().catch(() => [] as any[]),
     ])
 
     Object.assign(profile, p)
     syncForm(p)
+    plans.value = planDefs
     stats.monitorCount = Array.isArray(monitors) ? monitors.length : 0
     stats.pendingAlerts = Number(alertsResp?.pendingCount || 0)
     stats.unreadAlerts = Number(alertsResp?.unreadCount || 0)
@@ -423,5 +514,81 @@ onMounted(load)
 .menu-hint {
   font-size: 11px;
   color: #8a919f;
+}
+
+/* B4 套餐对比卡 */
+.plan-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #222;
+}
+
+.plan-grid {
+  border: 1px solid #eef0f4;
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 11px;
+}
+
+.plan-grid-row {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr 1fr;
+}
+
+.plan-grid-row > .plan-grid-c {
+  padding: 7px 6px;
+  border-top: 1px solid #eef0f4;
+  border-left: 1px solid #eef0f4;
+  text-align: center;
+  color: #555;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.plan-grid-row > .plan-grid-c:first-child {
+  border-left: none;
+}
+
+.plan-grid-head .plan-grid-c {
+  border-top: none;
+}
+
+.pg-label {
+  text-align: left;
+}
+
+.pg-head .pg-name {
+  font-size: 12px;
+  color: #222;
+  font-weight: 600;
+}
+
+.pg-head .pg-price {
+  font-size: 10px;
+  color: #fa8c16;
+  margin-top: 2px;
+}
+
+.pg-cur {
+  font-size: 9px;
+  color: #fff;
+  background: #1989fa;
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: 3px;
+}
+
+.plan-grid-c.cur {
+  background: #f0f7ff;
+  color: #1677ff;
+  font-weight: 600;
+}
+
+.plan-grid-group {
+  background: #fafbfc;
+  color: #888;
+  font-size: 11px;
+  padding: 6px 8px;
+  border-top: 1px solid #eef0f4;
 }
 </style>

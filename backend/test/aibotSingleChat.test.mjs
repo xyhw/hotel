@@ -220,6 +220,51 @@ describe('单聊指令集（已配对）', () => {
     await handleSingleChat(singleFrame('我的酒店'), deps);
     assert.equal(seen, 'u1');
   });
+
+  it('单聊「库存」与「价格」分流:库存看房态散布,不输出价格块', async () => {
+    const rooms = [
+      { name: '大床房', minPrice: 300, stock: 0, status: '售罄' },
+      { name: '标间', minPrice: 320, stock: 12, status: '充足' },
+    ];
+    const deps = depsWithActive({
+      listUserHotels: async () => [{ hotelId: 'h1', hotelName: '甲店' }],
+      getTodayPrice: async () => ({ hotelName: '甲店', minPrice: 300, avgPrice: 310, soldOutRate: 8, rooms }),
+    });
+    const price = await handleSingleChat(singleFrame('价格'), deps);
+    const stock = await handleSingleChat(singleFrame('库存'), deps);
+    assert.match(price.content, /今日房价/, '「价格」仍是价格块');
+    assert.match(stock.content, /库存房态/, '「库存」应走房态块,不能与价格同文');
+    assert.doesNotMatch(stock.content, /今日房价/);
+  });
+
+  it('竞对解读统计全部对手(不因 slice(1) 漏掉首个)', async () => {
+    // mine 是逐行重复的我方价字段;rows 全是对手。首个对手 ¥96 是最低价:
+    // 若误用 slice(1) 会算出最低 ¥249,解读口径就错了。
+    const deps = depsWithActive({
+      listUserHotels: async () => [{ hotelId: 'h1', hotelName: '甲店' }],
+      getCompetitorCompare: async () => ({
+        rows: [
+          { name: '对手A', minPrice: 96, mine: 185 },
+          { name: '对手B', minPrice: 250, mine: 185 },
+        ],
+      }),
+    });
+    const out = await handleSingleChat(singleFrame('竞对'), deps);
+    assert.match(out.content, /¥96/, '解读应看到首个对手的价格 96');
+    assert.match(out.content, /¥96 到 ¥250/, '区间下限应是 96 而非 249');
+  });
+
+  it('长店名列表行截断,不把整行撑过手机屏', async () => {
+    const deps = depsWithActive({
+      listAllHotelsOverview: async () => ([
+        { hotelId: 'h1', hotelName: '维也纳酒店（5.0深化版平顶山卫东区万达广场店）', minPrice: 250, soldOutRate: 11, alertCount: 1 },
+      ]),
+    });
+    const out = await handleSingleChat(singleFrame('全部门店'), deps);
+    const listLine = out.content.split('\n').find((l) => l.startsWith('1.'));
+    assert.ok(listLine.length < 60, `列表行不应过长,实为 ${listLine.length} 字符`);
+    assert.match(listLine, /…/, '长店名应被截断');
+  });
 });
 
 describe('单聊内配对', () => {

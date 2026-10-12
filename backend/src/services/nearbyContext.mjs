@@ -21,7 +21,9 @@ export function buildNearbyDisplayItem(row = {}, selectedScrapedAt = null) {
 }
 
 export function normalizeCompetitorRows(rows = [], limit = 3) {
-  const maxCount = Number.isFinite(Number(limit)) ? Math.max(1, Math.floor(Number(limit))) : 3;
+  // 显式传 Infinity = 不截断（PUT 需先看真实行数再判超限，避免静默截断);
+  // 不传参默认 3 保持旧兼容
+  const maxCount = Number.isFinite(Number(limit)) ? Math.max(1, Math.floor(Number(limit))) : Infinity;
   return (rows || [])
     .map((row) => {
       const provider = normalizeProviderContext(row);
@@ -42,7 +44,7 @@ export function normalizeCompetitorRows(rows = [], limit = 3) {
 }
 
 export function normalizeNearbyCandidateRows(rows = [], currentHotelId = '') {
-  return (rows || [])
+  const normalized = (rows || [])
     .map((row) => {
       const provider = normalizeProviderContext(row);
       return {
@@ -61,8 +63,16 @@ export function normalizeNearbyCandidateRows(rows = [], currentHotelId = '') {
       };
     })
     .filter((row) => row.hotelId && row.hotelId !== String(currentHotelId || '') && row.name)
-    .sort((a, b) => Number(a.distance ?? Number.POSITIVE_INFINITY) - Number(b.distance ?? Number.POSITIVE_INFINITY))
-    .slice(0, 10);
+    .sort((a, b) => Number(a.distance ?? Number.POSITIVE_INFINITY) - Number(b.distance ?? Number.POSITIVE_INFINITY));
+
+  const byProvider = new Map();
+  for (const row of normalized) {
+    const providerId = row.providerId || 'jinjiang';
+    const providerRows = byProvider.get(providerId) || [];
+    if (providerRows.length < 10) providerRows.push(row);
+    byProvider.set(providerId, providerRows);
+  }
+  return [...byProvider.values()].flat();
 }
 
 export function resolveNearbySourceRows(selected = null, monitorItem = null) {

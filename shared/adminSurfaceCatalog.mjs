@@ -126,6 +126,15 @@ export const adminCapabilityCatalog = [
     },
   },
   {
+    key: 'ctrip-login',
+    title: '携程登录',
+    description: '绑定携程登录态（企微扫码）以解锁价格采集。',
+    surfaces: {
+      web: { enabled: true, id: 'ctrip-login', path: '/ctrip-login', name: 'CtripLogin', icon: 'Key' },
+      h5: { enabled: false },
+    },
+  },
+  {
     key: 'robotGroups',
     title: '机器人分组',
     description: '按企微组织划分用户组,每组分配对应机器人;与套餐、角色权限互不影响。',

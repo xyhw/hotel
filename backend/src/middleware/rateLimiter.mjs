@@ -20,7 +20,9 @@ function withLimiterDefaults(config) {
 export const apiLimiter = rateLimit(withLimiterDefaults({
   windowMs: 15 * 60 * 1000, // 15分钟
   max: 200,
-  message: { error: '请求过于频繁，请稍后再试' }
+  message: { error: '请求过于频繁，请稍后再试' },
+  // 健康检查探针豁免限流：避免监控/验收脚本被同 IP 的高频业务请求挤爆窗口后误伤
+  skip: (req) => req.path === '/health' || req.originalUrl === '/api/health'
 }));
 
 export const authLimiter = process.env.NODE_ENV === 'test'

@@ -25,7 +25,8 @@
           :min-price="currentPrice"
           :trend-pct="currentTrendPct"
           :fresh-text="freshText"
-          :multi-hotel="claimedHotels.length > 1"
+          :multi-hotel="claimedHotels.length > 0"
+          :switch-label="claimedHotels.length > 1 ? '切换酒店' : '管理酒店'"
           @switch="showPicker = true"
         />
       </div>
@@ -56,9 +57,13 @@
                   </div>
                   <div class="room-right">
                     <span class="price-text">¥{{ row.minPrice ?? '-' }}</span>
-                    <span v-if="canSeeStock" class="stock-tag" :class="{ soldout: row.stock === 0 }">
-                      {{ row.stock === 0 ? '售罄' : `余${row.stock ?? '-'}` }}
-                    </span>
+                    <!-- B4.2：免费版用锁图标占位（位置即原库存 tag 位，语义=功能被锁；点击 toast 引导升级） -->
+                    <van-icon
+                      v-if="!canSeeStock"
+                      name="lock"
+                      class="stock-lock-icon"
+                      @click="toastStockUpgrade"
+                    />
                   </div>
                 </div>
               </div>
@@ -117,10 +122,14 @@
                       </div>
                     </div>
                     <div class="daily-right">
-                      <span v-if="d.maxSoldOutRate > 0" class="risk-badge" :class="{ hot: d.maxSoldOutRate >= 80 }">
-                        峰值售罄 {{ d.maxSoldOutRate }}%
-                      </span>
-                      <span v-else class="ok-badge">库存宽松</span>
+                      <template v-if="canSeeStock">
+                        <span v-if="d.maxSoldOutRate > 0" class="risk-badge" :class="{ hot: d.maxSoldOutRate >= 80 }">
+                          峰值售罄 {{ d.maxSoldOutRate }}%
+                        </span>
+                        <span v-else class="ok-badge">库存宽松</span>
+                      </template>
+                      <!-- B4.2：免费版售罄率被裁剪，不显示假「库存宽松」→ 带语义占位 -->
+                      <span v-else class="stock-tag stock-lock" @click="router.push('/orders')">库存 · 专业版</span>
                     </div>
                   </div>
 
@@ -130,9 +139,11 @@
                     <div v-for="(s, idx) in d.scrapes" :key="idx" class="scrape-record-row">
                       <span class="scrape-time">{{ s.time }}</span>
                       <span class="scrape-price">¥{{ s.minPrice ?? '-' }}</span>
-                      <span class="scrape-stock" :class="{ hot: s.soldOutRate >= 80 }">
+                      <span v-if="canSeeStock" class="scrape-stock" :class="{ hot: s.soldOutRate >= 80 }">
                         售罄率 {{ s.soldOutRate ?? 0 }}%
                       </span>
+                      <!-- B4：免费版售罄率被裁剪，不显示假 0% → 升级占位 -->
+                      <span v-else class="scrape-stock stock-lock" @click="router.push('/orders')">售罄率 · 专业版</span>
                     </div>
                   </div>
                 </div>
@@ -146,23 +157,33 @@
       <van-popup v-model:show="showPicker" position="bottom" round teleport="body" :style="{ maxHeight: '64%' }">
         <div class="hotel-picker">
           <div class="picker-head">
-            <div class="picker-title">选择我的酒店</div>
+            <div class="picker-title">{{ claimedHotels.length > 1 ? '选择我的酒店' : '我的酒店' }}</div>
             <button class="picker-close" type="button" @click="showPicker = false">关闭</button>
           </div>
-          <button
-            v-for="hotel in claimedHotels"
-            :key="hotel.hotelId"
-            type="button"
-            class="picker-row"
-            :class="{ selected: String(hotel.hotelId) === currentHotelId }"
-            @click="selectHotel(String(hotel.hotelId))"
-          >
-            <span class="picker-copy">
-              <span class="picker-name">{{ hotel.name }}</span>
-              <span v-if="hotelMeta(hotel)" class="picker-meta">{{ hotelMeta(hotel) }}</span>
-            </span>
-            <span v-if="String(hotel.hotelId) === currentHotelId" class="picker-check">✓</span>
-          </button>
+          <div class="picker-row-wrap" v-for="hotel in claimedHotels" :key="hotel.hotelId">
+            <button
+              type="button"
+              class="picker-row"
+              :class="{ selected: String(hotel.hotelId) === currentHotelId }"
+              @click="selectHotel(String(hotel.hotelId))"
+            >
+              <span class="picker-copy">
+                <span class="picker-name">{{ hotel.name }}</span>
+                <span v-if="hotelMeta(hotel)" class="picker-meta">{{ hotelMeta(hotel) }}</span>
+              </span>
+              <span v-if="String(hotel.hotelId) === currentHotelId" class="picker-check">✓</span>
+            </button>
+            <van-button
+              class="picker-delete"
+              size="small"
+              plain
+              type="danger"
+              icon="delete-o"
+              title="删除酒店"
+              aria-label="删除酒店"
+              @click.stop="confirmRemoveHotel(hotel)"
+            />
+          </div>
         </div>
       </van-popup>
     </template>
@@ -177,8 +198,9 @@
 // 数据获取：与 Home.vue 相同的接口与竞态防护范式
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { showToast } from 'vant'
-import { getMonitorList } from '../services/hotels'
+import { showConfirmDialog, showToast } from 'vant'
+import { getMonitorList, removeMonitor } from '../services/hotels'
+import { providerLabel } from '../utils/providers'
 import { getMonitorDetail, getMonitorStatus, getHistory, triggerRefresh, getLatestJob } from '../services/monitor'
 import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
 import HotelHeaderCard from '../components/HotelHeaderCard.vue'
@@ -364,10 +386,6 @@ const roomRows = computed(() => {
   }))
 })
 
-function providerLabel(providerId?: string) {
-  return providerId === 'huazhu' ? '华住' : '锦江'
-}
-
 function hotelMeta(hotel: any) {
   const location = String(hotel?.city || hotel?.brand || '').trim()
   return [providerLabel(hotel?.providerId), location].filter(Boolean).join(' · ')
@@ -394,6 +412,30 @@ function selectHotel(id: string) {
   showPicker.value = false
   if (currentHotelId.value === id) return
   switchHotel(id)
+}
+
+async function confirmRemoveHotel(hotel: any) {
+  const hotelId = String(hotel?.hotelId || '')
+  if (!hotelId) return
+  try {
+    await showConfirmDialog({
+      title: '移除我的酒店',
+      message: `确认移除「${hotel.name || hotelId}」？`,
+      confirmButtonText: '移除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+
+  try {
+    await removeMonitor(hotelId)
+    showPicker.value = false
+    await load()
+    showToast('酒店已移除')
+  } catch (e: any) {
+    showToast(e.message || '移除失败')
+  }
 }
 
 function switchHotel(id: string) {
@@ -449,12 +491,20 @@ watch(activeTab, (tab) => {
 // ---- 立即采集 ----
 let jobPollTimer: any = null
 
+// B4.2：免费版库存锁图标点击引导（语义明确：什么被锁 + 如何解锁）
+function toastStockUpgrade() {
+  showToast('库存与售罄状态为专业版权益，升级专业版可解锁')
+}
+
 async function rescrapeNow() {
   if (!currentHotelId.value || scraping.value) return
   scraping.value = true
   try {
     const res = await triggerRefresh(currentHotelId.value)
-    showToast(res.message || '已触发立即采集')
+    // B4：后端返回当日配额，弹窗体现剩余次数（免费版 5 次/日可见）
+    const q = (res as any)?.quota
+    const remainText = q && q.remaining != null && q.limit > 0 ? `，今日还剩 ${q.remaining}/${q.limit} 次` : ''
+    showToast((res.message || '已触发立即采集') + remainText)
     startJobPolling()
   } catch (e: any) {
     showToast(e.message || '触发失败')
@@ -499,7 +549,15 @@ const load = async () => {
       : (claimedHotels.value.some(h => String(h.hotelId) === globalHotelId.value) ? globalHotelId.value : fallbackId)
     
     currentHotelId.value = targetId
-    if (targetId) setCurrentHotelId(targetId)
+    setCurrentHotelId(targetId)
+    if (!targetId) {
+      currentDetail.value = null
+      monitorStatuses.value = []
+      historyRecords.value = []
+      historyLoadedHotelId = ''
+      expandedDate.value = ''
+      return
+    }
 
     if (claimedHotels.value.length) {
       const statuses = await getMonitorStatus({ status: 'active', includeTrend: true }).catch(() => [])
@@ -586,6 +644,20 @@ onMounted(() => {
 .stock-tag.soldout {
   background: #fff1f0;
   color: #cf1322;
+}
+/* B4 免费版库存升级占位 */
+.stock-lock {
+  color: #fa8c16 !important;
+  border: 1px solid #fa8c16 !important;
+  background: transparent !important;
+  cursor: pointer;
+  white-space: nowrap;
+}
+/* B4.2 房型行免费版锁图标占位（替代文字 tag，不挤占价格布局，点击 toast 引导） */
+.stock-lock-icon {
+  font-size: 13px;
+  color: #fa8c16;
+  cursor: pointer;
 }
 
 /* 紧凑型历史聚合列表与展开流水 */
@@ -675,6 +747,10 @@ onMounted(() => {
 .scrape-stock.hot { color: #cf1322; font-weight: 600; }
 
 .hotel-picker { padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
+.picker-row-wrap { display: flex; align-items: center; border-bottom: 1px solid var(--surface-border); }
+.picker-row-wrap .picker-row { flex: 1; min-width: 0; border-bottom: 0; }
+.picker-delete { flex: 0 0 36px; width: 36px; height: 36px; padding: 0; }
+.picker-delete :deep(.van-button__icon) { font-size: 18px; }
 .picker-head {
   position: sticky;
   top: 0;
@@ -694,7 +770,6 @@ onMounted(() => {
   gap: 12px;
   padding: 13px 10px;
   border: 0;
-  border-bottom: 1px solid var(--surface-border);
   background: transparent;
   text-align: left;
 }

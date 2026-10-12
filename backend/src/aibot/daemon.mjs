@@ -5,9 +5,10 @@
 // 部署形态:PM2 第四应用(hotelradar-aibot),与 backend 同库不同进程。
 
 import mongoose from 'mongoose';
-import { handleAibotCommand, HANDLER_NO_REPLY, helpText } from './commandRouter.mjs';
+import { handleAibotCommand, HANDLER_NO_REPLY, helpText, singleChatWelcome } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
 import { shanghaiDayStart } from '../services/scrapeReportService.mjs';
+import { validateCompetitorChange } from '../services/competitorGuard.mjs';
 import { startBridge } from './bridge.mjs';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
@@ -42,7 +43,6 @@ async function buildAdviceInsights(userId, hotelId, todayRec) {
 
   // 上海时区日界(与播报/日报口径一致)
   const dayStart = shanghaiDayStart();
-  const yesterdayStart = new Date(dayStart.getTime() - 24 * 3600 * 1000);
   const lastWeekStart = new Date(dayStart.getTime() - 7 * 24 * 3600 * 1000);
 
   // 昨日末采 / 上周同日末采(主形态:带 rooms)
@@ -112,7 +112,8 @@ async function loadModels() {
   const AibotBinding = mongoose.models.AibotBinding || (await import('../models/AibotBinding.mjs')).default;
   const AibotIdentity = mongoose.models.AibotIdentity || (await import('../models/AibotIdentity.mjs')).default;
   const User = mongoose.models.User || (await import('../models/User.mjs')).default;
-  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User };
+  const OperationLog = mongoose.models.OperationLog || (await import('../models/OperationLog.mjs')).default;
+  return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User, OperationLog };
 }
 
 async function buildDbDeps() {
@@ -124,7 +125,7 @@ async function buildDbDeps() {
 // 数据作用域铁律:所有查询必须带 userId —— 群内查询的数据归属 = 绑定归属账号。
 // 生产上同一 hotelId 常被多账号同时监控(各账号独立采集),不带 userId 会随机
 // 拿到别人的采集/告警/建议(数据串号)。
-export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User }) {
+export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User, OperationLog }) {
   return {
     // 按口令找 pending 绑定:口令哈希是查询键
     findPendingByCode: async (code) => {
@@ -392,6 +393,287 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
         identityCodeHash: codeHash,
       }).select('+identityCodeHash +identityCodeExpireAt').lean();
     },
+    // 企微二期 P0:我的套餐/配额查询(纯读)。
+    // 套餐结算与 H5 同源(动态 import entitlements.getUserEntitlements),
+    // 计数口径与路由侧一致:立采 scrape.trigger 当日 success、AI 建议 ai.advice.generate 当月。
+    getMyPlan: async (userId) => {
+      if (!OperationLog || !User) return null;
+      const user = await User.findById(userId).lean();
+      if (!user) return null;
+      const { getUserEntitlements } = await import('../services/entitlements.mjs');
+      const ent = await getUserEntitlements(user);
+      const dayStart = shanghaiDayStart();
+      const scrapeUsed = await OperationLog.countDocuments({
+        userId,
+        action: 'scrape.trigger',
+        createdAt: { $gte: dayStart },
+        result: 'success',
+      }).catch(() => 0);
+      const { shanghaiMonthStart } = await import('../services/aiAdviceLlm.mjs');
+      const monthStart = shanghaiMonthStart();
+      const aiUsed = await OperationLog.countDocuments({
+        userId,
+        action: 'ai.advice.generate',
+        createdAt: { $gte: monthStart },
+      }).catch(() => 0);
+      const hotelCount = await MonitorList.countDocuments({ userId, isActive: true }).catch(() => 0);
+      return {
+        planName: ent?.name || '免费版',
+        planCode: ent?.code || 'free',
+        planExpiry: user.planExpiry || null,
+        hotelLimit: Number(ent?.hotelLimit) || 0,
+        hotelCount,
+        instantScrapeDailyLimit: Number(ent?.instantScrapeDailyLimit) || 0,
+        instantScrapeUsed: scrapeUsed,
+        aiAdviceMonthlyLimit: Number(ent?.aiAdviceMonthlyLimit) || 0,
+        aiAdviceUsed: aiUsed,
+        competitorLimit: Number(ent?.competitorLimit) || 0,
+      };
+    },
+    // 企微二期 P0:立即采集(计配额)。配额口径与 refresh 路由完全一致:
+    // 当日 scrape.trigger success 计数 >= instantScrapeDailyLimit 则拒。
+    // 关键:路由侧的 scrape.trigger 日志是 opLog 中间件写的,daemon 不经路由
+    // 必须自记同口径日志,否则企微立采会绕过 free 5 次/日防呆。
+    triggerScrapeNow: async (userId, hotelId) => {
+      if (!OperationLog || !User) return null;
+      const user = await User.findById(userId);
+      if (!user) return { ok: false, error: 'user_not_found' };
+      const hotel = await MonitorList.findOne({ userId, hotelId, isActive: true }).lean();
+      if (!hotel) return { ok: false, error: 'hotel_not_found' };
+      const { getUserEntitlements } = await import('../services/entitlements.mjs');
+      const ent = await getUserEntitlements(user);
+      const dailyLimit = Number(ent?.instantScrapeDailyLimit ?? 0);
+      let used = 0;
+      if (Number.isFinite(dailyLimit) && dailyLimit > 0) {
+        const dayStart = shanghaiDayStart();
+        used = await OperationLog.countDocuments({
+          userId,
+          action: 'scrape.trigger',
+          createdAt: { $gte: dayStart },
+          result: 'success',
+        });
+        if (used >= dailyLimit) {
+          return { ok: false, error: 'quota_exhausted', planCode: ent?.code || 'free', limit: dailyLimit, used };
+        }
+      }
+      const { triggerScrape } = await import('../services/scrapeService.mjs');
+      triggerScrape(user, [hotel], { manual: true, source: 'aibot' })
+        .catch((e) => console.error('[aibot] triggerScrape failed:', e.message));
+      // 自记同口径日志(字段与 opLog 中间件一致,detail.channel 标记企微来源)
+      await OperationLog.create({
+        userId,
+        openid: user.openid,
+        action: 'scrape.trigger',
+        target: hotelId,
+        detail: { target: hotelId, hotelId, channel: 'aibot' },
+        ip: '',
+        result: 'success',
+        message: '',
+      }).catch(() => {});
+      const remaining = dailyLimit > 0 ? Math.max(dailyLimit - used - 1, 0) : null;
+      return { ok: true, hotelName: hotel.name || hotel.hotelName || hotelId, remaining, limit: dailyLimit };
+    },
+    // 企微二期 P0-3:搜索酒店(添加多轮第①步)。跨全部 active provider 扫,过滤测试形态,取 top5。
+    // city 优先级:cityHint 店的 city → 用户名下第一家店的 city → searchHotels 默认。
+    searchHotelRows: async (userId, keyword, cityHintHotelId) => {
+      if (!User) return null;
+      const kw = String(keyword || '').trim();
+      if (!kw) return { ok: false, error: 'missing_keyword' };
+      let city = '';
+      const hintHotel = cityHintHotelId
+        ? await MonitorList.findOne({ userId, hotelId: cityHintHotelId }).lean().catch(() => null)
+        : null;
+      if (hintHotel?.city) city = hintHotel.city;
+      if (!city) {
+        const first = await MonitorList.findOne({ userId, isActive: true }).lean().catch(() => null);
+        if (first?.city) city = first.city;
+      }
+      const { searchHotels } = await import('../services/hotelSearch.mjs');
+      const { rows } = await searchHotels(kw, city || '上海', {});
+      const { isTestHotel } = await import('../services/scrapeQueue.mjs');
+      const filtered = (rows || []).filter((r) => r.hotelId && r.name && !isTestHotel(r)).slice(0, 5);
+      if (!filtered.length) return { ok: false, error: 'no_result', keyword: kw, city: city || '上海' };
+      return { ok: true, rows: filtered, city: city || '上海' };
+    },
+    // 企微二期 P0-3:添加监控酒店(口径复刻 POST /hotels/monitor):
+    // 测试形态拦截 → normalizeProviderContext → hotelLimit 门 → 查重 →
+    // 默认竞对圈(有坐标时 searchNearbyCrossBrand) → upsert → 首采 + 自记 monitor.add 日志。
+    addMonitorHotel: async (userId, row) => {
+      if (!MonitorList || !User || !OperationLog) return null;
+      const { isTestHotel } = await import('../services/scrapeQueue.mjs');
+      if (isTestHotel(row || {})) return { ok: false, error: 'test_hotel' };
+      const user = await User.findById(userId);
+      if (!user) return { ok: false, error: 'user_not_found' };
+      const { normalizeProviderContext } = await import('../services/providerCatalog.mjs');
+      const ctx = normalizeProviderContext(row || {});
+      if (!ctx.providerHotelId || !row?.name) return { ok: false, error: 'missing_info' };
+      const count = await MonitorList.countDocuments({ userId, isActive: true });
+      const { getUserEntitlements } = await import('../services/entitlements.mjs');
+      const ent = await getUserEntitlements(user);
+      const hotelLimit = Number(ent?.hotelLimit ?? 1);
+      if (count >= hotelLimit) {
+        return { ok: false, error: 'limit', hotelLimit, planCode: ent?.code || 'free' };
+      }
+      const dup = await MonitorList.findOne({ userId, hotelId: ctx.hotelId }).lean().catch(() => null);
+      if (dup) return { ok: false, error: 'duplicate', hotelName: dup.name };
+      let nearbyCandidates = [];
+      let defaultCompetitors = [];
+      if (row.lat != null && row.lng != null) {
+        const { searchNearbyCrossBrand } = await import('../services/geoHotelSearch.mjs');
+        const { normalizeNearbyCandidateRows, normalizeCompetitorRows } = await import('../services/nearbyContext.mjs');
+        const nearbyRows = await searchNearbyCrossBrand({
+          lat: row.lat,
+          lng: row.lng,
+          radiusKm: 10,
+          city: String(row.city || ''),
+          cityCode: String(row.cityCode || '').trim(),
+          providerId: ctx.providerId,
+          providerHotelId: ctx.providerHotelId,
+          hotelId: ctx.hotelId,
+        }).catch(() => []);
+        nearbyCandidates = normalizeNearbyCandidateRows(nearbyRows, ctx.hotelId);
+        defaultCompetitors = normalizeCompetitorRows(nearbyCandidates, Number(ent?.competitorLimit) || 3);
+      }
+      const { buildHotelDetailUrl } = await import('../utils/hotel-url.mjs');
+      const resolvedDetailUrl = String(row.detailUrl || row.rateUrl || '').trim()
+        || buildHotelDetailUrl(ctx.hotelId, { providerId: ctx.providerId, providerHotelId: ctx.providerHotelId });
+      const item = await MonitorList.findOneAndUpdate(
+        { userId, hotelId: ctx.hotelId },
+        {
+          hotelId: ctx.hotelId,
+          providerId: ctx.providerId,
+          providerHotelId: ctx.providerHotelId,
+          name: row.name,
+          brand: row.brand,
+          brandCode: String(row.brandCode || '').trim(),
+          city: row.city,
+          cityCode: String(row.cityCode || '').trim(),
+          lat: row.lat,
+          lng: row.lng,
+          address: String(row.address || '').trim(),
+          detailUrl: resolvedDetailUrl,
+          rateUrl: String(row.rateUrl || '').trim(),
+          metaUpdatedAt: new Date(),
+          isActive: true,
+          addedAt: new Date(),
+          nearbyCandidates,
+          competitorHotels: defaultCompetitors,
+          nearbyHotelIds: defaultCompetitors.map((x) => x.hotelId).filter(Boolean),
+        },
+        { upsert: true, new: true }
+      );
+      const { triggerScrape } = await import('../services/scrapeService.mjs');
+      triggerScrape(user, [item], { manual: true, source: 'monitor_add' })
+        .catch((e) => console.error('[aibot] monitor.add immediate scrape failed:', e?.message || e));
+      await OperationLog.create({
+        userId,
+        openid: user.openid,
+        action: 'monitor.add',
+        target: row.name || ctx.hotelId,
+        detail: { target: row.name || ctx.hotelId, hotelId: ctx.hotelId, channel: 'aibot' },
+        ip: '',
+        result: 'success',
+        message: '',
+      }).catch(() => {});
+      return { ok: true, hotelName: item.name, hotelId: item.hotelId, competitorCount: defaultCompetitors.length };
+    },
+    // 企微二期 P0-3:移除监控酒店(口径复刻 DELETE /hotels/monitor/:hotelId,
+    // action 对齐路由侧 monitor.remove;群绑定不自动清理,与 H5 删除行为一致)
+    removeMonitorHotel: async (userId, hotelId) => {
+      if (!MonitorList || !User || !OperationLog) return null;
+      const user = await User.findById(userId);
+      if (!user) return { ok: false, error: 'user_not_found' };
+      const removed = await MonitorList.findOneAndDelete({ userId, hotelId });
+      if (!removed) return { ok: false, error: 'not_found' };
+      await OperationLog.create({
+        userId,
+        openid: user.openid,
+        action: 'monitor.remove',
+        target: hotelId,
+        detail: { target: hotelId, hotelId, channel: 'aibot' },
+        ip: '',
+        result: 'success',
+        message: '',
+      }).catch(() => {});
+      return { ok: true, hotelName: removed.name, hadCompetitors: (removed.competitorHotels || []).length };
+    },
+    // 企微二期 P0-4:竞争圈列表+冷却状态(纯读,增删流程的数据源。
+    // 注意操作对象是 MonitorList.competitorHotels 配置圈,与「竞对」比价视图渲染的
+    // nearby 采集快照是两回事——快照无 hotelId 无法下钻,配置圈才可增删)
+    getMonitorCompetitors: async (userId, hotelId) => {
+      if (!MonitorList || !User) return null;
+      const user = await User.findById(userId);
+      if (!user) return { ok: false, error: 'user_not_found' };
+      const item = await MonitorList.findOne({ userId, hotelId }).lean();
+      if (!item) return { ok: false, error: 'not_found' };
+      const { getUserEntitlements } = await import('../services/entitlements.mjs');
+      const ent = await getUserEntitlements(user);
+      const competitorLimit = Number(ent?.competitorLimit) || 3;
+      const cooldownDays = Math.max(0, Number(ent?.competitorChangeCooldownDays) || 0);
+      const nextAt = item.competitorNextAdjustAt ? new Date(item.competitorNextAdjustAt).getTime() : 0;
+      const rows = (item.competitorHotels || []).map((r, i) => ({
+        idx: i + 1,
+        hotelId: r.hotelId,
+        providerId: r.providerId,
+        providerHotelId: r.providerHotelId || '',
+        name: r.name,
+        brand: r.brand || '',
+        distance: r.distance ?? null,
+      }));
+      return {
+        ok: true,
+        hotelName: item.name || hotelId,
+        rows,
+        competitorLimit,
+        cooldownDays,
+        canAdjustNow: !nextAt || nextAt <= Date.now(),
+        nextAdjustAt: nextAt || null,
+      };
+    },
+    // 企微二期 P0-4:竞争圈整体写入(口径复刻 PUT /hotels/monitor/:hotelId/competitors,
+    // 四道门走共享 competitorGuard;action 用 monitor.competitors 供 admin 审计)
+    updateCompetitors: async (userId, hotelId, incomingRows) => {
+      if (!MonitorList || !User || !OperationLog) return null;
+      const user = await User.findById(userId);
+      if (!user) return { ok: false, error: 'user_not_found' };
+      const item = await MonitorList.findOne({ userId, hotelId });
+      if (!item) return { ok: false, error: 'not_found' };
+      const { getUserEntitlements } = await import('../services/entitlements.mjs');
+      const ent = await getUserEntitlements(user);
+      const verdict = validateCompetitorChange({ entitlements: ent, item, incomingRows });
+      if (!verdict.ok) {
+        return {
+          ok: false,
+          error: verdict.error,
+          code: verdict.code,
+          remainDays: verdict.remainDays ?? null,
+          competitorLimit: verdict.competitorLimit,
+        };
+      }
+      item.competitorHotels = verdict.rows;
+      item.nearbyHotelIds = verdict.rows.map((x) => x.hotelId).filter(Boolean);
+      item.competitorUpdatedAt = new Date();
+      item.competitorNextAdjustAt = verdict.competitorNextAdjustAt;
+      await item.save();
+      await OperationLog.create({
+        userId,
+        openid: user.openid,
+        action: 'monitor.competitors',
+        target: item.name || hotelId,
+        detail: { hotelId, target: item.name || hotelId, count: verdict.rows.length, channel: 'aibot' },
+        ip: '',
+        result: 'success',
+        message: '',
+      }).catch(() => {});
+      return {
+        ok: true,
+        hotelName: item.name || hotelId,
+        rows: verdict.rows.map((r) => ({ hotelId: r.hotelId, name: r.name })),
+        competitorLimit: verdict.competitorLimit,
+        cooldownDays: verdict.cooldownDays,
+        nextAdjustAt: verdict.competitorNextAdjustAt,
+      };
+    },
     isBindingCodeValid,
   };
 }
@@ -469,12 +751,15 @@ export function createDaemon({ pool, models } = {}) {
       return;
     }
 
-    // 进群欢迎不依赖命令路由:真实 enter_chat 事件帧无 text 内容,走 handleAibotCommand 会返回 NO_REPLY,
-    // 欢迎语永远发不出。这里直接用欢迎语接口推菜单(企微要求进会话必须用 replyWelcome)。
+    // 进会话欢迎不依赖命令路由:真实 enter_chat 事件帧无 text 内容,走 handleAibotCommand 会返回 NO_REPLY,
+    // 欢迎语永远发不出。这里直接用欢迎语接口(企微要求进会话必须用 replyWelcome)。
+    // 按 chattype 分流:单聊发个人版简短引导(群指令对单聊用户是噪音),群聊发群版指令表。
     if (frameInfo.event === 'enter_chat') {
       try {
         if (typeof client.replyWelcome === 'function') {
-          await client.replyWelcome(frameInfo.frame, { msgtype: 'text', text: { content: helpText() } });
+          const content = frameInfo.frame?.body?.chattype === 'single'
+            ? singleChatWelcome() : helpText();
+          await client.replyWelcome(frameInfo.frame, { msgtype: 'text', text: { content } });
         }
       } catch (err) {
         console.error('[aibot] 欢迎语发送失败:', err.message);
@@ -483,12 +768,18 @@ export function createDaemon({ pool, models } = {}) {
     }
 
     const deps = await getDeps();
+
+    // template_card_event(卡片按钮点击):方案 D 卡片交互已回退(企微事件帧回应仅
+    // 支持 update_template_card、推送通道渲染方言与流式不一致,2026-10-11 用户拍板
+    // 回归纯关键词)。历史卡片残留点击静默忽略,不报错不回复。
+    if (frameInfo.event === 'template_card_event') return;
+
     const out = await handleAibotCommand(frameInfo, deps);
     if (out === HANDLER_NO_REPLY) return;
     const frame = frameInfo.frame;
     try {
-      // 进入会话只能用欢迎语接口(replyWelcome),普通流式回复会被企微丢弃
       if (frameInfo.event === 'enter_chat' && typeof client.replyWelcome === 'function') {
+        // 进入会话只能用欢迎语接口(replyWelcome),普通流式回复会被企微丢弃
         await client.replyWelcome(frame, { msgtype: 'text', text: { content: out.content } });
       } else {
         // 单帧完成式回复(finish=true):命令查询是短事务,不开长流
@@ -496,7 +787,7 @@ export function createDaemon({ pool, models } = {}) {
         await client.replyStream(frame, streamId, out.content, true);
       }
     } catch (err) {
-      console.error('[aibot] 回复失败:', err.message);
+      console.error('[aibot] 回复失败:', err?.message || JSON.stringify(err));
     }
     // 活跃度维护(尽力而为)
     try {

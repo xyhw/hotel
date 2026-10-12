@@ -30,7 +30,9 @@ describe('api smoke test isolation', () => {
 describe('scheduler test hotel guard', () => {
   test('scheduler and queue skip test hotel ids', () => {
     const schedSrc = read('../src/services/scheduler.mjs');
-    assert.ok(schedSrc.includes('TEST_HOTEL_ID_PATTERN') || schedSrc.includes('TEST-HOTEL'), '调度器必须跳过测试形态 hotelId');
+    // 调度器通过 isTestHotel() 过滤测试酒店（其内部即 TEST_HOTEL_ID_PATTERN）；
+    // 断言任一存在即可：函数调用是过滤逻辑存在的事实，字面量是直接引用。
+    assert.ok(schedSrc.includes('isTestHotel') || schedSrc.includes('TEST_HOTEL_ID_PATTERN') || schedSrc.includes('TEST-HOTEL'), '调度器必须跳过测试形态 hotelId');
     const queueSrc = read('../src/services/scrapeQueue.mjs');
     assert.ok(queueSrc.includes('TEST_HOTEL_ID_PATTERN') || queueSrc.includes('TEST-HOTEL'), '队列入队/消费侧同样跳过（双保险）');
   });

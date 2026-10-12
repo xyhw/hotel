@@ -5,7 +5,7 @@ import MonitorList from '../models/MonitorList.mjs';
 import { checkScrapeWindowAsync } from '../utils/scheduleHelper.mjs';
 import { checkAlerts, checkCompareAlerts } from './alertService.mjs';
 import { cacheDel } from '../config/redis.mjs';
-import { searchNearby } from './hotelSearch.mjs';
+import { searchNearbyCrossBrand } from './geoHotelSearch.mjs';
 import { normalizeProviderContext } from './providerCatalog.mjs';
 import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
 import dayjs from 'dayjs';
@@ -48,6 +48,7 @@ function normalizeErrorLayer(err) {
   const msg = String(err?.message || '');
   if (String(err?.code || '').toUpperCase() === 'EXPIRED') return 'QUEUE';
   if (msg.includes('SCRAPE_CHAIN_FAILED')) {
+    if (msg.includes('CTRIP_BROWSER:')) return 'CTRIP';
     if (msg.includes('BROWSER:')) return 'BROWSER';
     if (msg.includes('URL_BROWSER:')) return 'URL_BROWSER';
     if (msg.includes('API_PC:')) return 'PC';
@@ -55,6 +56,7 @@ function normalizeErrorLayer(err) {
     if (msg.includes('API_H5:')) return 'H5';
     return 'UNKNOWN';
   }
+  if (msg.includes('ctrip_login_wall') || msg.includes('empty_room_list:ctrip_browser')) return 'CTRIP';
   if (msg.includes('API_HUAZHU') || msg.includes('HUAZHU')) return 'HUAZHU';
   if (msg.includes('browser_fallback') || msg.includes('data_not_ready') || msg.includes('BROWSER')) return 'BROWSER';
   if (msg.includes('URL_BROWSER')) return 'URL_BROWSER';
@@ -331,6 +333,7 @@ async function collectFuture7d(scraper, hotel, today) {
         {
           id: hotel.hotelId,
           hotelId: hotel.hotelId,
+          userId: String(hotel.userId || ''), // T4：per-user 登录态采集
           providerId: hotelCtx.providerId,
           providerHotelId: hotelCtx.providerHotelId,
           name: hotel.name,
@@ -435,11 +438,16 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
         || (String(snapshot?.address || '').match(/^(北京|上海|天津|重庆)/)?.[1] || '');
       if (lat != null && lng != null) {
         try {
-          const nearbyRows = await searchNearby(lat, lng, 3, inferredCity, {
+          const nearbyRows = await searchNearbyCrossBrand({
+            // 跨品牌：本店品牌参考店检索 + 其他品牌 geo 检索
+            lat,
+            lng,
+            radiusKm: 3,
+            city: inferredCity,
+            cityCode: hotel.cityCode || '',
             providerId: hotelCtx.providerId,
             providerHotelId: hotelCtx.providerHotelId,
             hotelId: hotelCtx.hotelId,
-            cityCode: hotel.cityCode || '',
           });
           nearby = (nearbyRows || []).map(n => ({
             hotelId: n.hotelId || '',
@@ -506,6 +514,7 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
           {
             id: n.hotelId,
             hotelId: n.hotelId,
+            userId: String(user._id), // T4：竞对采集也走 per-user 登录态（会话归属 = 任务归属人）
             providerId: n.providerId || hotelCtx.providerId,
             providerHotelId: n.providerHotelId || '',
             name: n.name || '',
@@ -622,6 +631,7 @@ async function fetchHotelSnapshot(hotel, { manual, checkIn, checkOut, jobIds = [
           {
             id: hotel.hotelId,
             hotelId: hotel.hotelId,
+            userId: String(hotel.userId || ''), // T4：per-user 登录态采集（哪个用户绑定，就用谁的登录态）
             providerId: hotelCtx.providerId,
             providerHotelId: hotelCtx.providerHotelId,
             name: hotel.name,
@@ -652,6 +662,11 @@ async function fetchHotelSnapshot(hotel, { manual, checkIn, checkOut, jobIds = [
           scrapeErr.channelUsed = result.meta.channelUsed || '';
           scrapeErr.channelChain = Array.isArray(result.meta.channelChain) ? result.meta.channelChain : [];
           scrapeErr.cooldownHit = result.meta.cooldownHit === true;
+        }
+        // T4：会话类错误码透传（CTRY 携程 fail-fast 预检：CTRIP_LOGIN_WALL/CTRIP_NO_SESSION）
+        if (result?.meta?.authCode) {
+          scrapeErr.code = result.meta.authCode;
+          scrapeErr.authCode = result.meta.authCode;
         }
         throw scrapeErr;
       }

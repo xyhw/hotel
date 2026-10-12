@@ -4,6 +4,8 @@ import crypto from 'crypto';
 import { getAiEngineConfig } from './aiEngineConfig.mjs';
 import RangeAdviceCache from '../models/RangeAdviceCache.mjs';
 import RangeAdviceLog from '../models/RangeAdviceLog.mjs';
+import OperationLog from '../models/OperationLog.mjs';
+import { getUserEntitlements } from './entitlements.mjs';
 
 function pickText(v) {
   return typeof v === 'string' ? v.trim() : '';
@@ -179,7 +181,47 @@ export async function testAiModel(configInput = null) {
 /**
  * 生成缓存 key：hotelId + scope + promptVersion + baseAdvice 摘要
  */
-function makeCacheKey({ hotelId, scope, promptVersion, baseAdvice }) {
+// B2.3 配额窗口：北京时间（UTC+8）自然月/自然日边界（酒店运营按北京时间看账期）
+export function shanghaiMonthStart(now = new Date(), offsetMonths = 0) {
+  const bj = new Date(now.getTime() + 8 * 3600 * 1000);
+  return new Date(Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth() + offsetMonths, 1) - 8 * 3600 * 1000);
+}
+export function shanghaiDayStart(now = new Date()) {
+  const bj = new Date(now.getTime() + 8 * 3600 * 1000);
+  return new Date(Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate()) - 8 * 3600 * 1000);
+}
+
+// B2.3 月度 AI 研判配额上下文；exhausted=true 表示本月已用满（回退规则版建议）。
+// 仅在即将真实调用 LLM 前调用：缓存命中 / LLM 未启用路径不查不记。
+// user 缺省（无 _id）不限不记，防御内部无 user 调用点；读取失败 fail-open 不阻塞建议生成。
+async function resolveAiQuota(user) {
+  if (!user?._id) return null;
+  try {
+    const ent = await getUserEntitlements(user);
+    const limit = Math.max(0, Math.floor(Number(ent?.aiAdviceMonthlyLimit) || 0));
+    if (limit <= 0) return null; // 0 = 不限
+    const monthStart = shanghaiMonthStart();
+    const used = await OperationLog.countDocuments({
+      userId: user._id,
+      action: 'ai.advice.generate',
+      createdAt: { $gte: monthStart },
+    });
+    if (used >= limit) {
+      return {
+        limit,
+        used,
+        exhausted: true,
+        resetAt: shanghaiMonthStart(new Date(), 1).toISOString(),
+        message: '本月 AI 研判次数已用完，升级专业版可解锁更多次数',
+      };
+    }
+    return { limit, used, exhausted: false };
+  } catch (_) {
+    return null;
+  }
+}
+
+export function makeCacheKey({ hotelId, scope, promptVersion, baseAdvice }) {
   const digest = crypto
     .createHash('sha1')
     .update(JSON.stringify({ hotelId, scope, promptVersion, summary: baseAdvice?.summary || '', sampleCount: baseAdvice?.sampleCount }))
@@ -200,7 +242,7 @@ async function writeLog(fields) {
 /**
  * 带缓存 + 日志的 rangeAdvice 生成入口
  */
-export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra = {} }) {
+export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra = {}, user = null }) {
   const cfg = await getAiAdviceConfig();
   const hotelId = hotel?.hotelId || '';
   const hotelName = hotel?.hotelName || '';
@@ -246,6 +288,21 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
         };
       }
     } catch (_) {}
+  }
+
+  // --- 2.5 B2.3 月度 AI 配额（缓存命中在上一节已返回，此处仅约束真实 LLM 调用）---
+  const quotaCtx = await resolveAiQuota(user);
+  if (quotaCtx?.exhausted) {
+    await writeLog({
+      hotelId, hotelName, scope, cacheKey, promptVersion,
+      cacheHit: false, usedLlm: false,
+      status: 'fallback', reason: 'quota_exhausted',
+      model: cfg.model,
+    });
+    return {
+      ...baseAdvice,
+      llmMeta: { used: false, reason: 'quota_exhausted', quota: quotaCtx },
+    };
   }
 
   // --- 3. 调用 LLM ---
@@ -326,6 +383,29 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
         );
       } catch (_) {}
     }
+
+    // B2.3 记账：LLM 生成成功计 1 次月配额；同 (user, hotel, 自然日) 去重，
+    // 避免同店当天反复刷新（缓存过期后）连续烧配额。fire-and-forget，不阻塞返回。
+    try {
+      if (user?._id) {
+        const dayStart = shanghaiDayStart();
+        const dup = await OperationLog.findOne({
+          userId: user._id,
+          action: 'ai.advice.generate',
+          'detail.hotelId': hotelId,
+          createdAt: { $gte: dayStart },
+        }).select('_id').lean();
+        if (!dup) {
+          await OperationLog.create({
+            userId: user._id,
+            action: 'ai.advice.generate',
+            target: hotelName || hotelId,
+            detail: { hotelId, scope, promptVersion },
+            result: 'success',
+          });
+        }
+      }
+    } catch (_) {}
 
     await writeLog({
       hotelId, hotelName, scope, cacheKey, promptVersion,

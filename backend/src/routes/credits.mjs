@@ -47,6 +47,16 @@ function formatRechargeRequest(row, user = {}) {
   };
 }
 
+router.get('/plans', authenticate, async (_req, res, next) => {
+  try {
+    // B4：三档套餐定义（8 权益组 × 17 字段）下发，供 H5 套餐对比页与权益门控使用
+    const plans = await getPlanDefinitions();
+    res.json({ plans });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/overview', authenticate, async (req, res, next) => {
   try {
     const [account, recentLedgers, recentOrders, recentRechargeRequests, planDefinitions] = await Promise.all([

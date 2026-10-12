@@ -6,6 +6,7 @@ import User from '../models/User.mjs';
 import dayjs from 'dayjs';
 import * as wecomBot from './wecomBotService.mjs';
 import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
+import { getPlanDefinition, getUserEntitlements } from './entitlements.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { buildCompareAlertSignals, buildCompetitorAlertSignals } from './compareService.mjs';
 
@@ -31,8 +32,15 @@ function roundAlertValue(n) {
 // 应用内始终保存告警记录；企微提醒按全局/门店策略发送。
 export async function pushAlertNotification(user, rule, value, latest, prev, deps = defaultPushDeps()) {
   const binding = await deps.findActiveBindingByHotel?.(user?._id, latest?.hotelId);
-  const legacyBoth = user?.alertPushMode === 'both' || user?.alertPushMode === 'group';
-  const mode = binding?.alertMode || (legacyBoth ? 'both' : 'private');
+  // B2 套餐门控：群消息通知按套餐限制，免费档强制私聊；
+  // deps 未注入权益读取时回退旧逻辑（兼容既有测试桩与降级场景）
+  let groupAllowed = true;
+  try {
+    const planDef = deps.getPlanDefinition ? await deps.getPlanDefinition(user?.plan || 'free') : null;
+    if (planDef) groupAllowed = planDef.wecomGroupNotifyEnabled === true;
+  } catch { groupAllowed = true; }
+  const legacyBoth = groupAllowed && (user?.alertPushMode === 'both' || user?.alertPushMode === 'group');
+  const mode = (groupAllowed && binding?.alertMode) || (legacyBoth ? 'both' : 'private');
   if (mode === 'private') {
     const single = await pushSingleNotification(user, rule, value, latest, prev, deps);
     return single || { success: false, skipped: 'no_private_identity' };
@@ -43,6 +51,8 @@ export async function pushAlertNotification(user, rule, value, latest, prev, dep
 // aibot 通道依赖注入(守护进程外生产默认实现;测试注入桩)
 function defaultPushDeps() {
   return {
+    // B2：套餐权益读取（免费档强制私聊等）
+    getPlanDefinition: (plan) => getPlanDefinition(plan),
     // 找该用户某酒店的群绑定(userId+hotelId 双键,防多用户同店互串),
     // 并解析出该绑定使用的集团机器人
     findActiveBindingByHotel: async (userId, hotelId) => {
@@ -299,13 +309,14 @@ export function buildMetricValue(metric, ctx) {
  * @param {string} hotelId
  * @param {Object} latest - 最新采集记录
  */
-// 对比类预警：竞对补采落库后触发。对比 metric 对所有套餐开放（免费留存钩子），
-// 因此这里不做 user.plan === 'free' 排除；主店类指标仍由 checkAlerts 保留 pro+ 限制。
+// 对比类预警：竞对补采落库后触发。对比 metric 对所有套餐开放（免费留存钩子）。
+// B2 套餐重设计：checkAlerts 已对免费版开放（企微私聊通道），此处同步传入档位定义。
 export async function checkCompareAlerts(userId, hotelId, latest) {
   const user = await User.findById(userId);
   if (!user || !user.isPlanActive()) return;
 
-  await ensureBaselineAlertRules(userId);
+  const planDef = await getUserEntitlements(user);
+  await ensureBaselineAlertRules(userId, planDef);
 
   const monitor = await MonitorList.findOne({ userId, hotelId: String(hotelId) }).lean();
   if (!monitor) return;
@@ -534,9 +545,11 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
 
 export async function checkAlerts(userId, hotelId, latest) {
   const user = await User.findById(userId);
-  if (!user || !user.isPlanActive() || user.plan === 'free') return;
+  if (!user || !user.isPlanActive()) return;
 
-  await ensureBaselineAlertRules(userId);
+  // B2 套餐重设计：免费版解锁告警检测（企微私聊通道全员开放），种子规则按档位预算
+  const planDef = await getUserEntitlements(user);
+  await ensureBaselineAlertRules(userId, planDef);
 
   const yesterday = dayjs().subtract(1, 'day').format('YYYY-MM-DD');
   const prev = await ScrapeRecord.findOne(

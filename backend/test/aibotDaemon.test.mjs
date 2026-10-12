@@ -140,6 +140,28 @@ describe('aibot daemon 接线契约', () => {
     assert.equal(client.replyStreamCalls?.length, 0, 'enter_chat 不应走 replyStream');
   });
 
+  it('单聊 enter_chat → 个人版简短引导(不发群指令表)', async () => {
+    await createBot('bot-welcome-single');
+    await daemon.syncBots();
+    const client = pool.get('bot-welcome-single');
+    const singleFrame = {
+      body: {
+        chatid: 'single-w',
+        chattype: 'single',
+        from: { userid: 'u1' },
+        msgtype: 'text',
+        text: { content: '' },
+      },
+      headers: { req_id: 'r-single-w' },
+    };
+    client.emitFrame('event.enter_chat', singleFrame);
+    await waitFor(() => (client.replyWelcomeCalls?.length || 0) > 0, { what: '单聊欢迎语' });
+    const text = client.replyWelcomeCalls[0].body?.text?.content || '';
+    assert.match(text, /个人版/, '单聊欢迎语带个人版标识');
+    assert.match(text, /帮助/, '引导发送「帮助」');
+    assert.ok(!/绑定|口令/.test(text), '单聊欢迎语不含群绑定指令(群指令对单聊用户是噪音)');
+  });
+
   it('pending 绑定所在机器人同样建连接(否则群里的绑定指令永远收不到)', async () => {
     const bot = await createBot('bot-pending');
     await AibotBinding.create({

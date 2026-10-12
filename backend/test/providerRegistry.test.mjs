@@ -9,7 +9,7 @@ import {
 
 describe('scrape provider registry', () => {
   it('normalizes provider ids with trimming, dedupe, and default fallback', () => {
-    assert.deepEqual(normalizeProviderIds(undefined), ['jinjiang', 'huazhu']);
+    assert.deepEqual(normalizeProviderIds(undefined), ['jinjiang', 'huazhu', 'ctrip']);
     assert.deepEqual(normalizeProviderIds(' jinjiang, jinjiang , test-chain '), ['jinjiang', 'test-chain']);
     assert.deepEqual(normalizeProviderIds(['', '  ', 'foo', 'foo', 'bar']), ['foo', 'bar']);
   });

@@ -81,20 +81,30 @@
             <div class="picker-title">选择我的酒店</div>
             <button class="picker-close" type="button" @click="showHotelSelector = false">关闭</button>
           </div>
-          <button
-            v-for="hotel in claimedHotels"
-            :key="hotel.hotelId"
-            type="button"
-            class="picker-row"
-            :class="{ selected: String(hotel.hotelId) === currentHotelId }"
-            @click="selectHotel(String(hotel.hotelId))"
-          >
-            <span class="picker-copy">
-              <span class="picker-name">{{ hotel.name }}</span>
-              <span v-if="hotelMeta(hotel)" class="picker-meta">{{ hotelMeta(hotel) }}</span>
-            </span>
-            <span v-if="String(hotel.hotelId) === currentHotelId" class="picker-check">✓</span>
-          </button>
+          <div class="picker-row-wrap" v-for="hotel in claimedHotels" :key="hotel.hotelId">
+            <button
+              type="button"
+              class="picker-row"
+              :class="{ selected: String(hotel.hotelId) === currentHotelId }"
+              @click="selectHotel(String(hotel.hotelId))"
+            >
+              <span class="picker-copy">
+                <span class="picker-name">{{ hotel.name }}</span>
+                <span v-if="hotelMeta(hotel)" class="picker-meta">{{ hotelMeta(hotel) }}</span>
+              </span>
+              <span v-if="String(hotel.hotelId) === currentHotelId" class="picker-check">✓</span>
+            </button>
+            <van-button
+              class="picker-delete"
+              size="small"
+              plain
+              type="danger"
+              icon="delete-o"
+              title="删除酒店"
+              aria-label="删除酒店"
+              @click.stop="confirmRemoveHotel(hotel)"
+            />
+          </div>
         </div>
       </van-popup>
     </template>
@@ -107,9 +117,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { showToast } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { getAlertSummary, getAlerts } from '../services/alerts'
-import { getMonitorList } from '../services/hotels'
+import { getMonitorList, removeMonitor } from '../services/hotels'
+import { providerLabel } from '../utils/providers'
 import { getMonitorStatus, getMonitorDetail } from '../services/monitor'
 import { getProfile } from '../services/profile'
 import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
@@ -170,10 +181,6 @@ function openAlert(a: any) {
   router.push(url)
 }
 
-function providerLabel(providerId?: string) {
-  return providerId === 'huazhu' ? '华住' : '锦江'
-}
-
 function hotelMeta(hotel: any) {
   const location = String(hotel?.city || hotel?.brand || '').trim()
   return [providerLabel(hotel?.providerId), location].filter(Boolean).join(' · ')
@@ -182,6 +189,30 @@ function hotelMeta(hotel: any) {
 function selectHotel(id: string) {
   showHotelSelector.value = false
   switchHotel(id)
+}
+
+async function confirmRemoveHotel(hotel: any) {
+  const hotelId = String(hotel?.hotelId || '')
+  if (!hotelId) return
+  try {
+    await showConfirmDialog({
+      title: '移除我的酒店',
+      message: `确认移除「${hotel.name || hotelId}」？`,
+      confirmButtonText: '移除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+
+  try {
+    await removeMonitor(hotelId)
+    showHotelSelector.value = false
+    await load()
+    showToast('酒店已移除')
+  } catch (e: any) {
+    showToast(e.message || '移除失败')
+  }
 }
 
 function switchHotel(id: string) {
@@ -225,7 +256,13 @@ const load = async () => {
     const hasGlobal = claimedHotels.value.some(h => String(h.hotelId) === globalHotelId.value)
     const targetId = hasGlobal ? globalHotelId.value : fallbackId
     currentHotelId.value = targetId
-    if (targetId) setCurrentHotelId(targetId)
+    setCurrentHotelId(targetId)
+    if (!targetId) {
+      currentDetail.value = null
+      monitorStatuses.value = []
+      latestAlerts.value = []
+      return
+    }
 
     // 已认领才拉：趋势/预警/套餐信息
     if (claimedHotels.value.length) {
@@ -287,6 +324,10 @@ onMounted(load)
 .selector-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; }
 .selector-arrow { flex-shrink: 0; color: var(--text-muted); }
 .hotel-picker { padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
+.picker-row-wrap { display: flex; align-items: center; border-bottom: 1px solid var(--surface-border); }
+.picker-row-wrap .picker-row { flex: 1; min-width: 0; border-bottom: 0; }
+.picker-delete { flex: 0 0 36px; width: 36px; height: 36px; padding: 0; }
+.picker-delete :deep(.van-button__icon) { font-size: 18px; }
 .picker-head {
   position: sticky;
   top: 0;
@@ -306,7 +347,6 @@ onMounted(load)
   gap: 12px;
   padding: 13px 10px;
   border: 0;
-  border-bottom: 1px solid var(--surface-border);
   background: transparent;
   text-align: left;
 }

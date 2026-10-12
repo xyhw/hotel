@@ -3,10 +3,11 @@
     <div class="card" style="margin-bottom:12px;">
       <div class="title">酒店搜索</div>
       <div class="source-row">
-        <div class="source-label">集团</div>
+        <div class="source-label">来源</div>
         <van-radio-group v-model="providerId" direction="horizontal">
           <van-radio name="jinjiang">锦江</van-radio>
           <van-radio name="huazhu">华住</van-radio>
+          <van-radio name="ctrip">携程</van-radio>
         </van-radio-group>
       </div>
       <van-field v-model="city" placeholder="城市" />
@@ -22,7 +23,7 @@
         <div v-for="item in results" :key="item.id || item.hotelId || item.name" class="result-row">
           <div class="result-left">
             <div class="result-title">{{ item.name }}</div>
-            <div class="result-sub">{{ item.providerLabel || '锦江' }} · {{ item.city || item.address || '' }}</div>
+            <div class="result-sub">{{ item.providerLabel || providerLabel(item.providerId) }} · {{ item.city || item.address || '' }}</div>
           </div>
           <div class="result-right">
             <van-button v-if="item._monitored" size="small" plain type="success" @click="goDetail(item)">查看详情</van-button>
@@ -40,6 +41,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { searchHotels, addMonitor, getMonitorList, type HotelSearchMeta } from '../services/hotels'
+import { providerLabel } from '../utils/providers'
 
 const route = useRoute()
 const router = useRouter()
@@ -51,9 +53,11 @@ const loading = ref(false)
 const monitoredIds = ref<Set<string>>(new Set())
 const searchMeta = ref<HotelSearchMeta | null>(null)
 
-const keywordPlaceholder = computed(() => (
-  providerId.value === 'huazhu' ? '优先输入酒店全称，也支持商圈/地标' : '酒店官网店名全称'
-))
+const keywordPlaceholder = computed(() => {
+  if (providerId.value === 'huazhu') return '优先输入酒店全称，也支持商圈/地标'
+  if (providerId.value === 'ctrip') return '输入酒店名称或关键词（携程站内联想）'
+  return '酒店官网店名全称'
+})
 
 const resultSummary = computed(() => {
   if (!results.value.length) return ''
@@ -63,11 +67,11 @@ const resultSummary = computed(() => {
 
 const resultHint = computed(() => String(searchMeta.value?.matchHint || '').trim())
 
-const emptyDescription = computed(() => (
-  providerId.value === 'huazhu'
-    ? '暂无结果，可先尝试酒店全称，再尝试商圈/地标词'
-    : '暂无结果，请尝试更完整店名'
-))
+const emptyDescription = computed(() => {
+  if (providerId.value === 'huazhu') return '暂无结果，可先尝试酒店全称，再尝试商圈/地标词'
+  if (providerId.value === 'ctrip') return '暂无结果，请尝试更完整的酒店名称'
+  return '暂无结果，请尝试更完整店名'
+})
 
 async function loadMonitored() {
   const list = await getMonitorList('all').catch(() => [])
@@ -82,7 +86,7 @@ function markResultsMonitored() {
 }
 
 const doSearch = async () => {
-  if (!providerId.value.trim()) return showToast('请先选择集团')
+  if (!providerId.value.trim()) return showToast('请先选择来源')
   if (!q.value.trim()) return showToast('请输入关键词')
   if (!city.value.trim()) return showToast('请选择城市')
   loading.value = true

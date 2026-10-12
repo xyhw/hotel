@@ -342,18 +342,20 @@ describe('采集播报:按通道分方言排版', () => {
 });
 
 describe('AI 日报:门控', () => {
-  it('14:00 前不生成', async () => {
+  it('08:00 前不生成', async () => {
     const deps = {
       findUser: async () => ({ _id: 'u1', isActive: true, plan: 'pro' }),
-      now: () => new Date('2026-10-02T01:00:00.000Z'), // 北京 09:00
+      getEntitlements: async () => ({ aiDailyReportEnabled: true }),
+      now: () => new Date('2026-10-01T23:00:00.000Z'), // 北京 10-02 07:00
     };
     const r = await generateDailyReport('u1', 'h1', deps);
-    assert.equal(r.skipped, 'before_14');
+    assert.equal(r.skipped, 'before_8');
   });
 
   it('当天已推过则跳过', async () => {
     const deps = {
       findUser: async () => ({ _id: 'u1', isActive: true, plan: 'pro' }),
+      getEntitlements: async () => ({ aiDailyReportEnabled: true }),
       now: () => new Date('2026-10-02T07:00:00.000Z'), // 北京 15:00
       countTodayPush: async () => 1,
     };
@@ -364,6 +366,7 @@ describe('AI 日报:门控', () => {
   it('无通道时跳过(不白跑 LLM)', async () => {
     const deps = {
       findUser: async () => ({ _id: 'u1', isActive: true, plan: 'pro' }),
+      getEntitlements: async () => ({ aiDailyReportEnabled: true }),
       now: () => new Date('2026-10-02T07:00:00.000Z'),
       countTodayPush: async () => 0,
       findActiveBindingByHotel: async () => null,

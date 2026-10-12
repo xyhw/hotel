@@ -12,9 +12,9 @@ import {
   normalizeCompetitorRows,
   normalizeNearbyCandidateRows,
 } from '../services/nearbyContext.mjs';
-import { searchGeoHotels } from '../services/geoHotelSearch.mjs';
+import { searchGeoHotels, searchNearbyCrossBrand } from '../services/geoHotelSearch.mjs';
+import { validateCompetitorChange } from '../services/competitorGuard.mjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
-import dayjs from 'dayjs';
 
 const router = Router();
 
@@ -147,23 +147,33 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
     }
 
     if (shouldRefreshCompetitorCandidates(item, forceRefresh)) {
-      let nearbyRows = [];
+      let nearbyRows = null;
       try {
-        nearbyRows = await searchNearby(Number(item.lat), Number(item.lng), 3, String(item.city || ''), {
+        // 跨品牌：本店品牌走参考店检索，其他品牌（如华住）走 geo/POI 检索，候选可跨集团。
+        nearbyRows = await searchNearbyCrossBrand({
+          lat: item.lat,
+          lng: item.lng,
+          radiusKm: 10,
+          city: String(item.city || ''),
+          cityCode: String(item.cityCode || '').trim(),
           providerId: String(item.providerId || '').trim(),
           providerHotelId: String(item.providerHotelId || '').trim(),
           hotelId: String(item.hotelId || '').trim(),
-          cityCode: String(item.cityCode || '').trim(),
         });
       } catch {
         if (forceRefresh) {
           return res.status(502).json({ error: '候选酒店刷新失败，请稍后重试' });
         }
+        nearbyCandidates = normalizedState.nearbyCandidates;
+        nearbySource = nearbyCandidates.length ? 'cache' : 'empty';
+        shouldPersist = false;
       }
-      nearbyCandidates = normalizeNearbyCandidateRows(nearbyRows, item.hotelId);
-      item.nearbyCandidates = nearbyCandidates;
-      nearbySource = 'live';
-      shouldPersist = true;
+      if (nearbyRows !== null) {
+        nearbyCandidates = normalizeNearbyCandidateRows(nearbyRows, item.hotelId);
+        item.nearbyCandidates = nearbyCandidates;
+        nearbySource = 'live';
+        shouldPersist = true;
+      }
     }
 
     if ((!Array.isArray(item.competitorHotels) || item.competitorHotels.length === 0) && nearbyCandidates.length) {
@@ -194,7 +204,10 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
       competitorUpdatedAt: item.competitorUpdatedAt || null,
       competitorNextAdjustAt: item.competitorNextAdjustAt || null,
       canAdjustNow,
-      competitorManageEnabled: entitlements?.competitorManageEnabled === true,
+      // B2 套餐门控：前端据此过滤跨品牌候选与冷却文案
+      competitorCrossBrandEnabled: entitlements?.competitorCrossBrandEnabled === true,
+      competitorChangeCooldownDays: Math.max(0, Number(entitlements?.competitorChangeCooldownDays) || 0),
+      providerId: String(item.providerId || ''),
       competitorLimit,
       nearbySource,
     });
@@ -205,31 +218,24 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
 router.put('/monitor/:hotelId/competitors', authenticate, async (req, res, next) => {
   try {
     const entitlements = await getUserEntitlements(req.user);
-    if (entitlements?.competitorManageEnabled !== true) {
-      return res.status(403).json({ error: '当前套餐暂不支持自定义竞争圈酒店' });
-    }
 
     const { competitors = [] } = req.body || {};
     const item = await MonitorList.findOne({ userId: req.user._id, hotelId: req.params.hotelId });
     if (!item) return res.status(404).json({ error: '我的酒店不存在' });
 
-    if (item.competitorNextAdjustAt && new Date(item.competitorNextAdjustAt).getTime() > Date.now()) {
-      return res.status(403).json({ error: '竞争圈酒店 7 天内仅可调整 1 次' });
+    // 四道门抽共享(企微二期 P0-4):冷却→限额→跨品牌→normalize,与 aibot 同一口径;
+    // 文案/状态码与原内联实现逐一保真(cooldown→429,其余→400)
+    const verdict = validateCompetitorChange({ entitlements, item, incomingRows: competitors });
+    if (!verdict.ok) {
+      return res.status(verdict.code === 'competitor_cooldown' ? 429 : 400)
+        .json({ error: verdict.error, code: verdict.code });
     }
 
-    const normalized = normalizeCompetitorRows(competitors);
-    const competitorLimit = Number(entitlements?.competitorLimit) || 3;
-    if (normalized.length > competitorLimit) {
-      return res.status(400).json({ error: `竞争圈酒店数量超出当前套餐上限（${competitorLimit}）` });
-    }
-    const expectedProviderId = normalizeProviderId(item.providerId);
-    if (normalized.some((row) => normalizeProviderId(row.providerId) !== expectedProviderId)) {
-      return res.status(400).json({ error: '当前版本仅支持同集团竞争圈对比' });
-    }
-    item.competitorHotels = normalized;
-    item.nearbyHotelIds = normalized.map((x) => x.hotelId).filter(Boolean);
+    item.competitorHotels = verdict.rows;
+    item.nearbyHotelIds = verdict.rows.map((x) => x.hotelId).filter(Boolean);
     item.competitorUpdatedAt = new Date();
-    item.competitorNextAdjustAt = dayjs().add(7, 'day').toDate();
+    // 冷却标记由 guard 按档位返回(0=不限并清空旧硬编码遗留标记)
+    item.competitorNextAdjustAt = verdict.competitorNextAdjustAt;
     await item.save();
 
     res.json({
@@ -237,7 +243,6 @@ router.put('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
       competitorHotels: item.competitorHotels,
       competitorUpdatedAt: item.competitorUpdatedAt,
       competitorNextAdjustAt: item.competitorNextAdjustAt,
-      competitorManageEnabled: true,
       message: '竞争圈酒店已更新',
     });
   } catch (err) { next(err); }
@@ -268,11 +273,16 @@ router.post('/monitor',
     let nearbyCandidates = [];
     let defaultCompetitors = [];
     if (lat != null && lng != null) {
-      const nearbyRows = await searchNearby(Number(lat), Number(lng), 3, String(city || ''), {
+      const nearbyRows = await searchNearbyCrossBrand({
+        // 跨品牌：本店品牌参考店检索 + 其他品牌 geo 检索（详见 geoHotelSearch.mjs）
+        lat,
+        lng,
+        radiusKm: 10,
+        city: String(city || ''),
+        cityCode: String(cityCode || '').trim(),
         providerId: ctx.providerId,
         providerHotelId: ctx.providerHotelId,
         hotelId: ctx.hotelId,
-        cityCode: String(cityCode || '').trim(),
       }).catch(() => []);
       nearbyCandidates = normalizeNearbyCandidateRows(nearbyRows, ctx.hotelId);
       defaultCompetitors = normalizeCompetitorRows(nearbyCandidates, Number(entitlements?.competitorLimit) || 3);

@@ -280,7 +280,7 @@ export function createAdminUsersRouter() {
         const { plan, months } = req.body;
         const monthsNum = Number(months);
 
-        if (!['free', 'pro', 'enterprise', 'api'].includes(plan)) {
+        if (!['free', 'pro', 'enterprise'].includes(plan)) {
           return res.status(400).json({ error: '无效套餐' });
         }
 

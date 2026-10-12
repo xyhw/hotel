@@ -8,13 +8,14 @@ function stubDeps(over = {}) {
   const sent = [];
   return {
     sent,
-    now: () => new Date('2026-10-04T07:00:00Z'), // 北京 15:00，过 14:00 门控
+    now: () => new Date('2026-10-04T07:00:00Z'), // 北京 15:00，过 08:00 门控
     findUser: async () => ({ _id: 'u1', isActive: true, scrapeNotifyMode: 'every' }),
     findActiveIdentity: async () => ({ botId: 'bot-raw', wecomUserid: 'wecom-1' }),
     countTodayPush: async () => 0,
     listMonitors: async () => ([
-      { userId: 'u1', hotelId: 'H1', hotelName: '雅朵外滩店' },
-      { userId: 'u1', hotelId: 'H2', hotelName: '雅朵静安店' },
+      // MonitorList 真实字段是 name（非 hotelName），桩必须与生产 schema 一致，防桩漂移掩盖 bug
+      { userId: 'u1', hotelId: 'H1', name: '雅朵外滩店' },
+      { userId: 'u1', hotelId: 'H2', name: '雅朵静安店' },
     ]),
     findLatestRecord: async (hotelId) => (hotelId === 'H1'
       ? { hotelId: 'H1', scrapedAt: new Date('2026-10-04T06:00:00Z'), minPrice: 380, soldOutRate: 0.2 }
@@ -26,9 +27,9 @@ function stubDeps(over = {}) {
 }
 
 describe('generateUserDigest 区级汇总日报', () => {
-  it('14:00 前 → skipped before_1400', async () => {
-    const r = await generateUserDigest('u1', stubDeps({ now: () => new Date('2026-10-04T03:00:00Z') }));
-    assert.equal(r.skipped, 'before_1400');
+  it('08:00 前 → skipped before_8', async () => {
+    const r = await generateUserDigest('u1', stubDeps({ now: () => new Date('2026-10-03T23:00:00Z') })); // 北京 10-04 07:00
+    assert.equal(r.skipped, 'before_8');
   });
 
   it('当日已推 → skipped already_pushed', async () => {
@@ -57,7 +58,7 @@ describe('generateUserDigest 区级汇总日报', () => {
     assert.equal(deps.sent[0].t.userid, 'wecom-1');
     assert.match(deps.sent[0].p.content, /雅朵外滩店/);
     assert.match(deps.sent[0].p.content, /雅朵静安店/);
-    assert.equal(logged.action, 'ai_daily_report.digest');
+    assert.equal(logged.action, 'ai_daily_report.push', '门控查询与写入 action 必须一致，否则「当日一次」失效');
   });
 
   it('名下无门店 → skipped no_hotels', async () => {

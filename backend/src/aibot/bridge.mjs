@@ -49,9 +49,19 @@ export function startBridge({
       bridgeTokenWarned = true;
     }
 
-    const { botId, target, content } = body || {};
-    if (!botId || !target || !content) {
-      return json(res, 200, { ok: false, error: 'botId/target/content 必填' });
+    const { botId, target, content, kind, imageBase64, filename } = body || {};
+    if (!botId || !target) {
+      return json(res, 200, { ok: false, error: 'botId/target 必填' });
+    }
+    const isImage = kind === 'image';
+    if (isImage && !imageBase64) {
+      return json(res, 200, { ok: false, error: 'kind=image 时需 imageBase64' });
+    }
+    if (isImage && kind !== 'image') {
+      return json(res, 200, { ok: false, error: `未知推送 kind: ${kind}` });
+    }
+    if (!isImage && !content) {
+      return json(res, 200, { ok: false, error: 'content 必填（文本推送）' });
     }
 
     const client = pool.get(botId);
@@ -60,6 +70,31 @@ export function startBridge({
     }
 
     try {
+      if (isImage) {
+        let buf;
+        try {
+          buf = Buffer.from(imageBase64, 'base64');
+        } catch {
+          return json(res, 200, { ok: false, error: '图片 base64 解码失败' });
+        }
+        if (!buf.length || buf.length > 2 * 1024 * 1024) {
+          return json(res, 200, { ok: false, error: '图片数据为空或超过 2MB 上限' });
+        }
+        // 企微要求 filename 必填（缺失会 errcode 40058），给默认占位名
+        const up = await client.uploadMedia(buf, { type: 'image', filename: filename || 'qrcode.png' });
+        if (!up?.media_id) {
+          return json(res, 200, {
+            ok: false,
+            error: `上传临时素材失败(errcode=${up?.errcode ?? '?'}): ${up?.errmsg || '未返回 media_id'}`,
+          });
+        }
+        const r = await client.sendMediaMessage(target, 'image', up.media_id);
+        if (r?.errcode === 0) return json(res, 200, { ok: true });
+        return json(res, 200, {
+          ok: false,
+          error: `aibot 图片推送失败(errcode=${r?.errcode}): ${r?.errmsg || '未知错误'}`,
+        });
+      }
       const r = await client.sendMessage(target, { msgtype: 'markdown', markdown: { content } });
       if (r?.errcode === 0) return json(res, 200, { ok: true });
       return json(res, 200, {

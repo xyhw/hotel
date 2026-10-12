@@ -7,6 +7,8 @@
 //   - text/markdown 消息支持 <@userid> 扩展语法;text 另支持 mentioned_mobile_list 手机号 @
 //   - errcode 9499 = key 失效;HTTP 450 / errcode 45002 = 频率超限
 
+import { createHash } from 'node:crypto';
+
 const WECOM_BOT_WEBHOOK_BASE = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send';
 export const WECOM_BOT_MAX_PER_MIN = 20;
 
@@ -85,6 +87,29 @@ export async function sendWecomBotText(key, { content, mentionedMobileList = [] 
 
 export async function sendWecomBotMarkdown(key, { content } = {}, opts = {}) {
   return postWebhook(key, { msgtype: 'markdown', markdown: { content: String(content || '') } }, opts);
+}
+
+// ---- image 消息:扫码/截图等图片推送 ----
+// 企微 webhook image 消息要求 base64 + md5(原始字节的 md5);base64 需 < 2MB。
+// 参考:https://developer.work.weixin.qq.com/document/path/91770#image%E7%B1%BB%E5%9E%8B
+
+// 输入 buffer → { base64, md5 };输入 { base64, md5 } 原样透传(便于测试直接构造)
+export function buildImagePayload(input) {
+  if (Buffer.isBuffer(input)) {
+    const md5 = createHash('md5').update(input).digest('hex');
+    return { base64: input.toString('base64'), md5 };
+  }
+  const b64 = String(input?.base64 || '');
+  if (!b64) return null;
+  const md5 = String(input?.md5 || '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(md5)) return null;
+  return { base64: b64, md5 };
+}
+
+export async function sendWecomBotImage(key, input, opts = {}) {
+  const img = buildImagePayload(input);
+  if (!img) return { success: false, errorType: 'bad_payload', error: '图片消息需 buffer 或 { base64, md5 }' };
+  return postWebhook(key, { msgtype: 'image', image: img }, opts);
 }
 
 // 绑定验证消息:用户在 H5 粘贴 key 后立即发送,群内亲见才算绑定成功

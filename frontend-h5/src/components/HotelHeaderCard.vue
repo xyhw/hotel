@@ -6,7 +6,8 @@ defineProps<{
   minPrice: number | null
   trendPct: number | null  // 近7次变化百分比
   freshText: string        // 数据新鲜度文案
-  multiHotel: boolean      // 是否多店（显示切换器）
+  multiHotel: boolean      // 是否有已认领酒店（显示管理/切换入口）
+  switchLabel?: string     // 按钮文案：多店「切换酒店」/ 单店「管理酒店」
 }>()
 const emit = defineEmits<{ (e: 'switch'): void }>()
 </script>
@@ -18,7 +19,7 @@ const emit = defineEmits<{ (e: 'switch'): void }>()
         <div class="name">{{ hotelName }}</div>
         <div class="meta">{{ hotelMeta }}</div>
       </div>
-      <van-button v-if="multiHotel" size="small" plain round @click="emit('switch')">切换酒店</van-button>
+      <van-button v-if="multiHotel" size="small" plain round @click="emit('switch')">{{ switchLabel || '切换酒店' }}</van-button>
     </div>
     <div class="price-row">
       <div class="price">

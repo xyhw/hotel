@@ -4,8 +4,11 @@
 // 故版式只依赖纯文本手段 —— 等宽对齐、分隔线、图标。
 // 所有函数为纯函数,便于单测;不做 IO。
 
-// 单条回复最大行数:超出后截断,避免手机端刷屏(细则见 spec 4.2)
-export const MAX_LINES = 15;
+// 单条回复最大行数:超出后截断,避免手机端刷屏(细则见 spec 4.2)。
+// 30 行 ≈ 手机 1.5 屏:覆盖「价格」(8 房型表+摘要+解读 ≈18 行)等核心查询不破表;
+// 日报推送同量级已验证通道无压力。曾设 15:核心查询被拦腰截断还引导去 App,
+// 违背机器人直接看结果的初衷(真机反馈 2026-10-11)。
+export const MAX_LINES = 30;
 // 分隔线默认宽度
 const DEFAULT_DIVIDER_WIDTH = 20;
 // 键值对之间的最小间隔
@@ -60,6 +63,26 @@ export function padEnd(str, width) {
 }
 
 // ---- 基础元素 ----
+
+// 按显示宽度截断长文本(店名等):超出加省略号。
+// 用途:企微手机一屏约 44 显示宽,长店名(如「维也纳酒店（5.0深化版平顶山卫东区万达广场店）」=46 宽)
+// 会把表格/列表撑出屏,表格列还会自动折行破坏对齐。
+// 规则:超宽则保留 maxWidth-1,末尾加「…」;按码点切,不劈开代理对。
+export function clipText(str, maxWidth) {
+  const s = String(str ?? '');
+  const max = Number(maxWidth);
+  if (!Number.isFinite(max) || max <= 0) return s;
+  if (displayWidth(s) <= max) return s;
+  let out = '';
+  let w = 0;
+  for (const ch of s) {
+    const cw = charWidth(ch.codePointAt(0));
+    if (w + cw > max - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return `${out}…`;
+}
 
 export function divider(width = DEFAULT_DIVIDER_WIDTH) {
   return '─'.repeat(Math.max(1, Number(width) || DEFAULT_DIVIDER_WIDTH));
@@ -122,11 +145,16 @@ export function bullets(items, { indent = 0 } = {}) {
 // ---- Markdown 表格基座 ----
 // 企微 markdown_v2 支持表格(客户端 4.1.38+):`| a | b |` 三行式。
 // 传空行自动省略;单元格内的 `|` 转义为 `\\|`,防店名带竖线破格。
-export function table(headers, rows) {
+// 表格单元格宽度上限(显示宽):防长店名(如「维也纳酒店（5.0深化版平顶山卫东区万达广场店）」=46 宽)
+// 把整行撑出手机屏、并因自动折行破坏列对齐。只截最宽的单元格,最短行仍完整。
+const TABLE_CELL_MAX = 22;
+
+export function table(headers, rows, { cellMax = TABLE_CELL_MAX } = {}) {
   const heads = (Array.isArray(headers) ? headers : []).map((h) => String(h ?? ''));
   const body = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r) && r.length);
   if (!heads.length || !body.length) return '';
-  const esc = (v) => String(v ?? '').replace(/\|/g, '\\|');
+  const limit = Number.isFinite(Number(cellMax)) && Number(cellMax) > 0 ? Number(cellMax) : Infinity;
+  const esc = (v) => clipText(String(v ?? '').replace(/\|/g, '\\|'), limit);
   const line = (cells) => `| ${cells.map(esc).join(' | ')} |`;
   return [
     line(heads),

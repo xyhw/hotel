@@ -8,6 +8,9 @@ import { createAdminMonitorsRouter } from './admin/monitors.mjs';
 import { createAdminOperationsRouter } from './admin/operations.mjs';
 import createAdminWechatRouter from './admin/wechat.mjs';
 import { createAdminRobotGroupsRouter } from './admin/robotGroups.mjs';
+import { createAdminChannelsRouter } from './admin/channels.mjs';
+import { createAdminCtripRouter } from './admin/ctrip.mjs';
+import { sendAibotUserImageMsg, sendAibotUserMsg } from '../aibot/outbound.mjs';
 import User from '../models/User.mjs';
 import Order from '../models/Order.mjs';
 import CreditOrder from '../models/CreditOrder.mjs';
@@ -34,6 +37,27 @@ router.use(createAdminAccessRouter());
 router.use(createAdminAiRouter());
 router.use(createAdminWechatRouter);
 router.use(createAdminRobotGroupsRouter());
+router.use(createAdminChannelsRouter());
+// 携程登录运维通道:二维码/提示必须真实经智能机器人私聊送达（先发图、再补引导 markdown）
+router.use(createAdminCtripRouter({
+  deps: {
+    // pushTarget = { botId, wecomUserid, userId, label }（ctrip.mjs 已解析好的私聊身份）
+    sendImage: async (pushTarget, buffer) => {
+      const r = await sendAibotUserImageMsg(
+        { botId: pushTarget.botId, userid: pushTarget.wecomUserid },
+        { imageBase64: buffer.toString('base64') },
+      );
+      return r.ok ? { success: true } : { success: false, error: r.error };
+    },
+    sendMarkdown: async (pushTarget, { content } = {}) => {
+      const r = await sendAibotUserMsg(
+        { botId: pushTarget.botId, userid: pushTarget.wecomUserid },
+        { content },
+      );
+      return r.ok ? { success: true } : { success: false, error: r.error };
+    },
+  },
+}));
 
 // GET /api/admin/options - 管理端选项元数据
 // GET /api/admin/stats - 统计数据（Dashboard用）

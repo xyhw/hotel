@@ -40,6 +40,8 @@ const routes: RouteRecordRaw[] = [
   { path: '/settings', name: 'Settings', component: () => import('../pages/Settings.vue') },
   { path: '/notify-settings', name: 'NotifySettings', component: () => import('../pages/NotifySettings.vue') },
   { path: '/robot-notice', name: 'RobotNotice', component: () => import('../pages/RobotNotice.vue') },
+  // T7：我的-携程账号绑定（扫码绑定 + 登录态失效检测）
+  { path: '/ctrip-binding', name: 'CtripBinding', component: () => import('../pages/CtripBinding.vue') },
   ...getAdminRouteRecords(),
   { path: '/:pathMatch(.*)*', redirect: '/' }
 ]

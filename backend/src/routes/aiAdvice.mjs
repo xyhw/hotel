@@ -11,32 +11,33 @@ import { getFeedbackBundle, applyFeedbackSignalToAdvice, getFeedbackSignalWeight
 import { buildRangeAdviceCore, extractSignalsFromCompare } from '../services/adviceCore.mjs';
 import { buildPriceCompareMatrix, isMainFormRecord } from '../services/compareService.mjs';
 import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
-import { DEFAULT_PLAN_DEFINITIONS, getPlanDefinitionsMap } from '../services/entitlements.mjs';
+import { getUserEntitlements } from '../services/entitlements.mjs';
 import { buildNearbyDisplayRows } from '../services/nearbyContext.mjs';
 
 const router = Router();
-const PLAN_DEFAULTS = Object.fromEntries(DEFAULT_PLAN_DEFINITIONS.map((x) => [x.code, x]));
 const OVERVIEW_CACHE_TTL_SEC = 120;
 const DETAIL_CACHE_TTL_SEC = 180;
 
-function planRank(plan) {
+// B3 判定统一：planRank 仅保留 UI 徽章用途（'api' 死分支已随档位删除清理）；导出供测试验证
+export function planRank(plan) {
   if (plan === 'enterprise') return 2;
-  if (plan === 'pro' || plan === 'api') return 1;
+  if (plan === 'pro') return 1;
   return 0;
 }
 
-function buildPlanPayload(planCode = 'free') {
-  const code = String(planCode || 'free');
-  const rank = planRank(code);
+// B3 判定统一：permissions 改读 entitlements（原 rank 推导）；过期付费档经 getUserEntitlements 按 free 结算；导出供测试验证
+export async function buildPlanPayload(user) {
+  const ent = await getUserEntitlements(user);
+  const code = String(ent?.code || user?.plan || 'free');
   return {
     code,
-    rank,
-    label: code === 'enterprise' ? '企业版' : code === 'pro' ? '专业版' : code === 'api' ? 'API版' : '免费版',
+    rank: planRank(code),
+    label: code === 'enterprise' ? '连锁版' : code === 'pro' ? '专业版' : '免费版',
     permissions: {
-      canSwitchHotel: rank >= 1,
-      canSeeFullDetail: rank >= 1,
-      canSeeAllOverview: rank >= 2,
-      overviewLimit: rank >= 2 ? 999 : rank >= 1 ? 3 : 1,
+      canSwitchHotel: Number(ent?.hotelLimit) > 1,
+      canSeeFullDetail: true,
+      canSeeAllOverview: true,
+      overviewLimit: Number(ent?.hotelLimit) || 1,
     },
   };
 }
@@ -725,7 +726,8 @@ export async function buildDetailForHotel(user, hotelId, planDef, statusItem = {
       futurePrices: (futurePrices || []).slice(0, 7),
       slot: selected?.scrapedAt || null,
       compareSignals,
-    }
+    },
+    user,
   });
 
   return {
@@ -755,9 +757,9 @@ router.get('/overview', authenticate, async (req, res, next) => {
       return res.json({ ...cached, cacheMeta: { hit: true, scope: 'overview' } });
     }
 
-    const planMap = await getPlanDefinitionsMap();
-    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
-    const plan = buildPlanPayload(req.user.plan || 'free');
+    // B3 判定统一：planDef 改经 getUserEntitlements（过期付费档按 free 结算，原 planMap 直读不做过期判断）
+    const planDef = await getUserEntitlements(req.user);
+    const plan = await buildPlanPayload(req.user);
     const statuses = (await getStatusList(req.user._id)).filter((x) => x.isActive !== false);
 
     const cards = await Promise.all(statuses.map(async (item) => {
@@ -820,9 +822,9 @@ router.get('/:hotelId', authenticate, async (req, res, next) => {
       return res.json({ ...cached, cacheMeta: { hit: true, scope: 'detail' } });
     }
 
-    const planMap = await getPlanDefinitionsMap();
-    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
-    const plan = buildPlanPayload(req.user.plan || 'free');
+    // B3 判定统一：planDef 改经 getUserEntitlements（过期付费档按 free 结算，原 planMap 直读不做过期判断）
+    const planDef = await getUserEntitlements(req.user);
+    const plan = await buildPlanPayload(req.user);
     const statuses = await getStatusList(req.user._id);
     const statusItem = statuses.find((x) => String(x.hotelId) === String(hotelId));
     if (!statusItem) return res.status(404).json({ error: '未找到该酒店的监控记录' });
@@ -855,8 +857,8 @@ router.post('/:hotelId/feedback', authenticate, async (req, res, next) => {
       return res.status(400).json({ error: 'feedback 必须是 like 或 dislike' });
     }
 
-    const planMap = await getPlanDefinitionsMap();
-    const planDef = planMap.get(String(req.user.plan || 'free')) || PLAN_DEFAULTS.free;
+    // B3 判定统一：planDef 改经 getUserEntitlements（过期付费档按 free 结算，原 planMap 直读不做过期判断）
+    const planDef = await getUserEntitlements(req.user);
     const statuses = await getStatusList(req.user._id);
     const statusItem = statuses.find((x) => String(x.hotelId) === String(hotelId));
     if (!statusItem) return res.status(404).json({ error: '未找到该酒店的监控记录' });

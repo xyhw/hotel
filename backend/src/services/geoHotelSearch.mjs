@@ -1,6 +1,10 @@
 import { getActiveProviders } from './scrapeProviders/registry.mjs';
 import { getProviderLabel, normalizeProviderId } from './providerCatalog.mjs';
 import { calculateDistance, formatDistance } from '../utils/geo.mjs';
+import { searchNearby } from './hotelSearch.mjs';
+
+// 竞争圈跨品牌支持的品牌集合（显式声明，不依赖 SCRAPE_SEARCH_PROVIDERS 环境变量）
+const CROSS_BRAND_PROVIDER_IDS = ['jinjiang', 'huazhu'];
 
 function toFiniteNumberOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -136,9 +140,78 @@ export async function searchGeoHotels(lat, lng, city = '', options = {}) {
   };
 }
 
+/**
+ * 把「本店品牌」与「其他品牌」拆开：本店品牌可走参考店驱动检索（精度最高），
+ * 其他品牌必须走 geo/POI 检索（华住 searchNearby 忽略坐标且需要华住参考店，异品牌 id 无效）。
+ */
+export function resolveCrossBrandProviderIds(providerId = '', allIds = CROSS_BRAND_PROVIDER_IDS) {
+  const ownProviderId = normalizeProviderId(providerId || '');
+  return {
+    ownProviderId,
+    otherProviderIds: allIds.filter((id) => id !== ownProviderId),
+  };
+}
+
+/**
+ * 竞争圈候选专用：跨品牌检索附近酒店。
+ * - 本店品牌：searchNearby（参考店驱动；华住靠它定位本店推荐源，不依赖城市信息）
+ * - 其他品牌：searchGeoHotels（geo/POI 驱动，无需参考店）
+ * 显式传 providerIds，不读 SCRAPE_SEARCH_PROVIDERS，保证跨品牌不受环境配置影响。
+ */
+export async function searchNearbyCrossBrand(ctx = {}, deps = {}) {
+  const searchNearbyFn = deps.searchNearby || searchNearby;
+  const searchGeoHotelsFn = deps.searchGeoHotels || searchGeoHotels;
+  const latNum = toFiniteNumberOrNull(ctx.lat);
+  const lngNum = toFiniteNumberOrNull(ctx.lng);
+  if (latNum == null || lngNum == null) return [];
+
+  const radiusKm = Number(ctx.radiusKm) > 0 ? Number(ctx.radiusKm) : 10;
+  const city = String(ctx.city || '').trim();
+  const cityCode = String(ctx.cityCode || '').trim();
+  const { ownProviderId } = resolveCrossBrandProviderIds(ctx.providerId || '');
+  const geoProviderIds = CROSS_BRAND_PROVIDER_IDS;
+
+  // 参考店检索补充本店品牌结果；geo 检索始终覆盖锦江与华住，避免同品牌 POI 只取推荐前三家。
+  const ownSearch = Promise.resolve()
+    .then(() => searchNearbyFn(latNum, lngNum, radiusKm, city, {
+      providerId: ownProviderId,
+      providerHotelId: String(ctx.providerHotelId || '').trim(),
+      hotelId: String(ctx.hotelId || '').trim(),
+      cityCode,
+    }))
+    .then((rows) => ({ ok: true, rows: Array.isArray(rows) ? rows : [] }))
+    .catch((error) => ({ ok: false, rows: [], error }));
+
+  const geoSearch = Promise.resolve()
+    .then(() => searchGeoHotelsFn(latNum, lngNum, city, {
+      cityCode,
+      radiusKm,
+      providerIds: geoProviderIds,
+    }))
+    .then((res) => {
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      if (Array.isArray(res?.errors) && res.errors.length && rows.length === 0) {
+        throw new Error(res.errors.join('; '));
+      }
+      return { ok: true, rows };
+    })
+    .catch((error) => ({ ok: false, rows: [], error }));
+
+  const [ownResult, geoResult] = await Promise.all([ownSearch, geoSearch]);
+  if (!ownResult.ok && !geoResult.ok) {
+    const error = new Error('所有酒店 provider 搜索均失败');
+    error.cause = { own: ownResult.error, geo: geoResult.error };
+    throw error;
+  }
+
+  return dedupeRows([...ownResult.rows, ...geoResult.rows]);
+}
+
 export default {
   normalizeGeoHotelRow,
   sortGeoHotelRows,
   buildGeoHotelSearchResponse,
   searchGeoHotels,
+  resolveCrossBrandProviderIds,
+  searchNearbyCrossBrand,
 };

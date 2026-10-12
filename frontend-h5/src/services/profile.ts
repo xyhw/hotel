@@ -1,5 +1,26 @@
 import http from './http'
 
+// B4 门控数据源：/api/auth/me 下发的 17 字段 entitlements（后端已做过期结算，过期付费档按 free）
+export interface ProfileEntitlements {
+  code?: string
+  hotelLimit?: number
+  monitorIntervalMin?: number
+  competitorLimit?: number
+  competitorCrossBrandEnabled?: boolean
+  competitorChangeCooldownDays?: number
+  instantScrapeDailyLimit?: number
+  stockFieldVisible?: boolean
+  premiumCompareEnabled?: boolean
+  alertActiveRuleLimit?: number
+  alertCustomRuleEnabled?: boolean
+  aiAdviceMonthlyLimit?: number
+  aiDailyReportEnabled?: boolean
+  wecomBotLimit?: number
+  wecomGroupNotifyEnabled?: boolean
+  multiChannelEnabled?: boolean
+  reportsAdvancedEnabled?: boolean
+}
+
 export async function getProfile() {
   const res = await http.get('/api/auth/me')
   return res.data as {
@@ -14,7 +35,7 @@ export async function getProfile() {
     planExpiry?: string
     planActive?: boolean
     hotelLimit?: number
-    competitorManageEnabled?: boolean
+    entitlements?: ProfileEntitlements
     authProviders?: string[]
   }
 }

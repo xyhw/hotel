@@ -49,6 +49,9 @@ async function createTestUser(extra = {}) {
     username: `abuser-${Date.now()}-${seq}`,
     nickname: '机器人路由测试',
     passwordHash: 'x',
+    // B2 后机器人/群绑定为付费档能力，默认 pro 有效户；免费档行为见专项负向用例
+    plan: 'pro',
+    planExpiry: new Date('2099-01-01'),
     ...extra,
   });
 }
@@ -147,6 +150,37 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
     await api('POST', '/api/aibot/bots', { token: tokenFor(u), body: { botId: 'bot-dup-x', botSecret: SECRET, label: '重复测试机器人' } });
     const res = await api('POST', '/api/aibot/bots', { token: tokenFor(u), body: { botId: 'bot-dup-x', botSecret: SECRET, label: '重复测试机器人' } });
     assert.equal(res.status, 409);
+  });
+
+  it('B2 套餐门控：免费档不可自建机器人(403 wecom_bot_limit_reached)', async () => {
+    const u = await createTestUser({ plan: 'free', planExpiry: null });
+    const res = await api('POST', '/api/aibot/bots', {
+      token: tokenFor(u),
+      body: { botId: `free-bot-${Date.now()}`, botSecret: SECRET, label: '免费档机器人' },
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.code, 'wecom_bot_limit_reached');
+  });
+
+  it('B2 套餐门控：免费档不可新建群绑定(403 group_notify_not_enabled)', async () => {
+    const u = await createTestUser({ plan: 'free', planExpiry: null });
+    const res = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-FREE-GATE' } });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.code, 'group_notify_not_enabled');
+  });
+
+  it('B2 套餐门控：免费档告警模式锁定私聊,切换 both 被拒(403)', async () => {
+    const u = await createTestUser({ plan: 'free', planExpiry: null });
+    const res = await api('PATCH', '/api/aibot/alert-mode', { token: tokenFor(u), body: { mode: 'both' } });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.code, 'group_notify_not_enabled');
+  });
+
+  it('B2 套餐门控：过期 pro 按免费档结算,不可新建群绑定(403)', async () => {
+    const u = await createTestUser({ plan: 'pro', planExpiry: new Date('2020-01-01') });
+    const res = await api('POST', '/api/aibot/bindings', { token: tokenFor(u), body: { hotelId: 'HOTEL-EXPIRED-GATE' } });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.code, 'group_notify_not_enabled');
   });
 
   it('绑定列表暴露逐店策略和机器人名称', async () => {

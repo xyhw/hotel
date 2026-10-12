@@ -96,8 +96,18 @@ export async function updatePlanDef(
     instantScrapeDailyLimit?: number
     aiAdviceMonthlyLimit?: number
     monitorIntervalMin?: number
-    advancedAlertEnabled?: boolean
+    stockFieldVisible?: boolean
+    premiumCompareEnabled?: boolean
+    competitorLimit?: number
+    competitorCrossBrandEnabled?: boolean
+    competitorChangeCooldownDays?: number
+    alertActiveRuleLimit?: number
+    alertCustomRuleEnabled?: boolean
+    aiDailyReportEnabled?: boolean
+    wecomBotLimit?: number
+    wecomGroupNotifyEnabled?: boolean
     multiChannelEnabled?: boolean
+    reportsAdvancedEnabled?: boolean
   }
 ) {
   const res = await http.patch(`/api/admin/plans/${code}`, payload)

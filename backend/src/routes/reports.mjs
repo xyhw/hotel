@@ -1,11 +1,25 @@
 // src/routes/reports.mjs - 日报/周报/月报
 import { Router } from 'express';
-import { authenticate, requirePlan } from '../middleware/auth.mjs';
+import { authenticate } from '../middleware/auth.mjs';
+import { getUserEntitlements } from '../services/entitlements.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import dayjs from 'dayjs';
 
 const router = Router();
+
+// B2：周报/月报按 reportsAdvancedEnabled 门控（替换旧 requirePlan；过期付费档经 getUserEntitlements 按 free 结算）
+function requireReportsAdvanced() {
+  return async (req, res, next) => {
+    try {
+      const ent = await getUserEntitlements(req.user);
+      if (ent?.reportsAdvancedEnabled !== true) {
+        return res.status(403).json({ code: 'reports_not_enabled', error: '周报/月报为专业版功能，升级专业版可解锁历史复盘' });
+      }
+      next();
+    } catch (err) { next(err); }
+  };
+}
 
 // GET /api/reports/daily/:hotelId?date=YYYY-MM-DD
 router.get('/daily/:hotelId', authenticate, async (req, res, next) => {
@@ -22,7 +36,7 @@ router.get('/daily/:hotelId', authenticate, async (req, res, next) => {
 });
 
 // GET /api/reports/weekly/:hotelId - 最近7天汇总
-router.get('/weekly/:hotelId', authenticate, requirePlan('pro', 'enterprise', 'api'), async (req, res, next) => {
+router.get('/weekly/:hotelId', authenticate, requireReportsAdvanced(), async (req, res, next) => {
   try {
     const { hotelId } = req.params;
     const since = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
@@ -37,7 +51,7 @@ router.get('/weekly/:hotelId', authenticate, requirePlan('pro', 'enterprise', 'a
 });
 
 // GET /api/reports/monthly/:hotelId - 本月汇总
-router.get('/monthly/:hotelId', authenticate, requirePlan('pro', 'enterprise', 'api'), async (req, res, next) => {
+router.get('/monthly/:hotelId', authenticate, requireReportsAdvanced(), async (req, res, next) => {
   try {
     const { hotelId } = req.params;
     const since = dayjs().startOf('month').format('YYYY-MM-DD');

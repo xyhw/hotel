@@ -20,6 +20,7 @@ import aiAdviceRoutes from './routes/aiAdvice.mjs';
 import uiRoutes from './routes/ui.mjs';
 import wechatRoutes from './routes/wechat.mjs';
 import aibotRoutes from './routes/aibot.mjs';
+import userCtripRoutes from './routes/ctrip.mjs';
 import { errorHandler } from './middleware/errorHandler.mjs';
 import { apiLimiter } from './middleware/rateLimiter.mjs';
 import adminRoutes from './routes/admin.mjs';
@@ -79,6 +80,8 @@ app.use('/api/ai-advice', aiAdviceRoutes);
 app.use('/api/ui', uiRoutes);
 app.use('/api/wechat', wechatRoutes);
 app.use('/api/aibot', aibotRoutes);
+// T7：用户端「我的-携程账号绑定」（会话状态/自助绑定/失效检测；鉴权在路由内）
+app.use('/api/ctrip', userCtripRoutes);
 app.use('/api/admin', adminRoutes);
 
 // 健康检查:版本号读取失败不阻断启动(仅用于展示)

@@ -12,6 +12,11 @@ import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
 function defaultDeps() {
   return {
     findUser: async (userId) => User.findById(userId).lean(),
+    // B2.3 套餐门控：aiDailyReportEnabled 短路读档位（可 stub 注入，保持轻量测试模式）
+    getEntitlements: async (user) => {
+      const { getUserEntitlements } = await import('./entitlements.mjs');
+      return getUserEntitlements(user);
+    },
     findMonitor: async (userId, hotelId) => MonitorList.findOne({ userId, hotelId }).lean(),
     // resolveReportChannel 需要 findActiveBindingByHotel；不提供会刷屏 TypeError。
     // 与 scrapeReportService.defaultDeps 同构，避免两份实现漂移。
@@ -121,9 +126,14 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
     const user = await deps.findUser(userId);
     if (!user || user.isActive === false) return { skipped: 'no_user' };
 
-    // 门控：北京时间 14:00 之后
+    // B2 套餐门控：aiDailyReportEnabled=false（免费档）不推 AI 定价日报。
+    // 过期付费档按 free 结算（无日报），与全站判定口径一致；经 deps 注入保持轻量 stub 测试模式。
+    const planDef = await deps.getEntitlements(user);
+    if (planDef?.aiDailyReportEnabled !== true) return { skipped: 'plan_disabled' };
+
+    // 门控：北京时间 08:00 之后（日报发送时点改为每日上午 8 点，见 scheduler 的 0 8 * * * 定时任务）
     const hour = shanghaiHour(deps.now());
-    if (hour < 14) return { skipped: 'before_14' };
+    if (hour < 8) return { skipped: 'before_8' };
 
     // 门控：当天该店未推过
     const dayStart = shanghaiDayStart(deps.now());
@@ -139,8 +149,8 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
     let advice = null;
     try {
       const aiAdvice = await import('../routes/aiAdvice.mjs');
-      const { getPlanDefinitionsMap } = await import('./entitlements.mjs');
-      const planDef = getPlanDefinitionsMap()[user.plan] || getPlanDefinitionsMap().free;
+      // planDef 已在入口通过 getUserEntitlements 取得（含过期档按 free 结算），
+      // stockFieldVisible / aiDailyReportEnabled 等字段口径与 /api/auth/me entitlements 一致。
       detail = await aiAdvice.buildDetailForHotel(user, hotelId, planDef, {});
       advice = aiAdvice.analyzeAdvice(detail, {});
     } catch (e) {
@@ -151,7 +161,7 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
     // 通道方言:aibot 用长连接方言(无 ** 加粗、— 分割线);webhook/markdown 全支持
     const viaChannel = channel.kind === 'aibot' ? 'aibot' : 'webhook';
     const content = buildDailyReportContent({
-      hotelName: detail?.hotelName || monitor?.hotelName || '门店',
+      hotelName: detail?.hotelName || monitor?.name || '门店',
       date: dayjs(deps.now()).format('YYYY-MM-DD HH:mm'),
       detail,
       advice,
@@ -171,7 +181,7 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
         if (wbKey) {
           // 回落 webhook:改用 webhook 方言重渲染(**加粗 + --- 分割线)
           const fbContent = buildDailyReportContent({
-            hotelName: detail?.hotelName || monitor?.hotelName || '门店',
+            hotelName: detail?.hotelName || monitor?.name || '门店',
             date: dayjs(deps.now()).format('YYYY-MM-DD HH:mm'),
             detail,
             advice,
@@ -204,7 +214,7 @@ export async function generateDailyReport(userId, hotelId, deps = defaultDeps())
 }
 
 // 区级汇总日报（单聊）：名下全店一行一店，纯数据渲染不调 LLM。
-// 门控：北京时间 14:00 后 + 当日一次（userId 维度，__digest__ 哨兵隔离）+ 非 alerts_only + 有 active 配对身份。
+// 门控：北京时间 08:00 后 + 当日一次（userId 维度，__digest__ 哨兵隔离）+ 非 alerts_only + 有 active 配对身份。
 export async function generateUserDigest(userId, deps = defaultDeps()) {
   try {
     const user = await deps.findUser(userId);
@@ -216,7 +226,7 @@ export async function generateUserDigest(userId, deps = defaultDeps()) {
 
     const now = deps.now ? deps.now() : new Date();
     const hour = shanghaiHour(now);
-    if (hour < 14) return { skipped: 'before_1400' };
+    if (hour < 8) return { skipped: 'before_8' };
 
     const dayStart = shanghaiDayStart(now);
     const pushed = await deps.countTodayPush(String(userId), '__digest__', dayStart);
@@ -228,21 +238,23 @@ export async function generateUserDigest(userId, deps = defaultDeps()) {
     const dateLabel = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
     const lines = [`**📊 全门店日报（${dateLabel}）**`, ''];
     // 异常点名:高售罄率 / 无数据的店单独拉出来,用户一眼看哪里要动手
+    // 门店名取 MonitorList.name（模型字段是 name；旧代码读 hotelName 恒 undefined，会显示成门店 id）
     const abnormal = [];
     for (const m of monitors) {
+      const hotelLabel = m.name || m.hotelId;
       const rec = await deps.findLatestRecord(m.hotelId);
       if (!rec) {
-        lines.push(`- ${m.hotelName || m.hotelId}：今日暂无采集数据`);
-        abnormal.push(`${m.hotelName || m.hotelId}（无采集数据）`);
+        lines.push(`- ${hotelLabel}：今日暂无采集数据`);
+        abnormal.push(`${hotelLabel}（无采集数据）`);
         continue;
       }
       const price = rec.minPrice ?? rec.price ?? null;
       const rate = typeof rec.soldOutRate === 'number'
         ? `${Math.round(rec.soldOutRate)}%`
         : '—';
-      lines.push(`- ${m.hotelName || m.hotelId}：最低价 ${price == null ? '—' : `¥${price}`}｜售罄 ${rate}`);
+      lines.push(`- ${hotelLabel}：最低价 ${price == null ? '—' : `¥${price}`}｜售罄 ${rate}`);
       if (typeof rec.soldOutRate === 'number' && rec.soldOutRate >= 50) {
-        abnormal.push(`${m.hotelName || m.hotelId}（售罄率 ${Math.round(rec.soldOutRate)}%）`);
+        abnormal.push(`${hotelLabel}（售罄率 ${Math.round(rec.soldOutRate)}%）`);
       }
     }
     if (abnormal.length) {
@@ -258,7 +270,9 @@ export async function generateUserDigest(userId, deps = defaultDeps()) {
 
     await deps.logOp({
       userId,
-      action: 'ai_daily_report.digest',
+      // action 必须与 countTodayPush 查询的 'ai_daily_report.push' 一致，否则「当日一次」门控永远放行
+      // （旧代码写 digest、查 push，8 点后每次采集都会重发全门店日报）。与单店日报靠 __digest__ 哨兵 target 隔离。
+      action: 'ai_daily_report.push',
       target: `${userId}:__digest__`,
       result: 'success',
       detail: { hotels: monitors.length },

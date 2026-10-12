@@ -47,6 +47,9 @@ async function createUser(extra = {}) {
     nickname: `测试用户${seq}`,
     passwordHash: 'x',
     role: 'user',
+    // B2 后群绑定/机器人操作为付费档能力，默认 pro 有效户
+    plan: 'pro',
+    planExpiry: new Date('2099-01-01'),
     ...extra,
   });
 }

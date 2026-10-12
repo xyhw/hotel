@@ -123,7 +123,9 @@ const currentHotel = ref(null)
 
 const fmt = (v) => (v ? new Date(v).toLocaleString('zh-CN') : '-')
 const jobTagType = (status) => ({ queued: 'info', running: 'warning', success: 'success', failed: 'danger' }[status] || 'info')
-const providerLabel = (providerId) => (providerId === 'huazhu' ? '华住' : '锦江')
+// 供应商标签：与后端 providerCatalog.mjs 对齐（jinjiang/huazhu/ctrip）；存量无前缀旧数据兑底锦江
+const PROVIDER_LABELS = { jinjiang: '锦江', huazhu: '华住', ctrip: '携程' }
+const providerLabel = (providerId) => PROVIDER_LABELS[String(providerId || '').trim()] || '锦江'
 
 async function loadHotels() {
   loading.value = true

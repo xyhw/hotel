@@ -13,6 +13,7 @@ describe('scraper provider-aware channel isolation', () => {
       'jj_browser',
       'hz_v2',
       'hz_legacy',
+      'ctrip_browser',
     ]);
     assert.deepEqual(Object.keys(scraper._channelStates), SCRAPER_CHANNEL_KEYS);
   });
@@ -26,10 +27,13 @@ describe('scraper provider-aware channel isolation', () => {
     assert.equal(scraper._allowChannel('hz_v2'), true);
     assert.equal(scraper._allowChannel('hz_legacy'), true);
     assert.equal(scraper._allowChannel('jj_browser'), false);
+    // ctrip 只有浏览器通道：api 模式下不可用，browser 模式下可用
+    assert.equal(scraper._allowChannel('ctrip_browser'), false);
 
     scraper.setMode('browser');
     assert.equal(scraper._allowChannel('jj_browser'), true);
     assert.equal(scraper._allowChannel('jj_h5'), false);
     assert.equal(scraper._allowChannel('hz_v2'), false);
+    assert.equal(scraper._allowChannel('ctrip_browser'), true);
   });
 });

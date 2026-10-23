@@ -76,4 +76,63 @@ describe('AibotIdentity 模型', () => {
     assert.equal(pending.isActive(), false);
     assert.equal(active.isActive(), true);
   });
+
+  it('飞书平台身份：创建与默认值正确', async () => {
+    const doc = await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      platform: 'feishu',
+      feishuAppRef: new mongoose.Types.ObjectId(),
+      feishuOpenId: 'ou_123456',
+      feishuUnionId: 'on_abcdef',
+      feishuTenantKey: 't_key_1',
+    });
+    assert.equal(doc.platform, 'feishu');
+    assert.equal(doc.status, 'pending');
+    assert.equal(doc.feishuOpenId, 'ou_123456');
+    assert.equal(doc.feishuUnionId, 'on_abcdef');
+    assert.equal(doc.feishuTenantKey, 't_key_1');
+    assert.equal(doc.botRef, undefined);
+  });
+
+  it('飞书平台身份：同一 feishuAppRef 下同一 feishuOpenId 的 active 身份唯一', async () => {
+    const feishuAppRef = new mongoose.Types.ObjectId();
+    await AibotIdentity.create({
+      userId: new mongoose.Types.ObjectId(),
+      platform: 'feishu',
+      feishuAppRef,
+      feishuOpenId: 'ou_dup',
+      status: 'active',
+    });
+    await assert.rejects(
+      () => AibotIdentity.create({
+        userId: new mongoose.Types.ObjectId(),
+        platform: 'feishu',
+        feishuAppRef,
+        feishuOpenId: 'ou_dup',
+        status: 'active',
+      }),
+      (err) => err.code === 11000,
+    );
+  });
+
+  it('飞书与企微 active 身份互不冲突，同用户可双平台并存', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const wecomDoc = await AibotIdentity.create({
+      userId,
+      platform: 'wecom',
+      botRef: new mongoose.Types.ObjectId(),
+      wecomUserid: 'shared_uname',
+      status: 'active',
+    });
+    const feishuDoc = await AibotIdentity.create({
+      userId,
+      platform: 'feishu',
+      feishuAppRef: new mongoose.Types.ObjectId(),
+      feishuOpenId: 'ou_shared_uname',
+      status: 'active',
+    });
+    assert.notEqual(String(wecomDoc._id), String(feishuDoc._id));
+    assert.equal(wecomDoc.platform, 'wecom');
+    assert.equal(feishuDoc.platform, 'feishu');
+  });
 });

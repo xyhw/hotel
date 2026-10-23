@@ -10,6 +10,8 @@ const componentLoaders = {
   scrape: () => import('../pages/AdminScrape.vue'),
   logs: () => import('../pages/AdminLogs.vue'),
   settings: () => import('../pages/AdminSettings.vue'),
+  'feishu-apps': () => import('../pages/AdminFeishuApps.vue'),
+  robots: () => import('../pages/AdminRobots.vue'),
 }
 
 export const adminFeatures = getAdminSurfaceEntries('h5').map((entry) => ({

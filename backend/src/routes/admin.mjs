@@ -8,9 +8,10 @@ import { createAdminMonitorsRouter } from './admin/monitors.mjs';
 import { createAdminOperationsRouter } from './admin/operations.mjs';
 import createAdminWechatRouter from './admin/wechat.mjs';
 import { createAdminRobotGroupsRouter } from './admin/robotGroups.mjs';
+import adminFeishuRouter from './admin/feishu.mjs';
 import { createAdminChannelsRouter } from './admin/channels.mjs';
 import { createAdminCtripRouter } from './admin/ctrip.mjs';
-import { sendAibotUserImageMsg, sendAibotUserMsg } from '../aibot/outbound.mjs';
+import { sendCtripPrivateImage, sendCtripPrivateText } from '../services/ctripSessionService.mjs';
 import User from '../models/User.mjs';
 import Order from '../models/Order.mjs';
 import CreditOrder from '../models/CreditOrder.mjs';
@@ -38,24 +39,15 @@ router.use(createAdminAiRouter());
 router.use(createAdminWechatRouter);
 router.use(createAdminRobotGroupsRouter());
 router.use(createAdminChannelsRouter());
+router.use('/feishu', adminFeishuRouter);
 // 携程登录运维通道:二维码/提示必须真实经智能机器人私聊送达（先发图、再补引导 markdown）
+// 2026-10-23 双平台：发送实现下沉到 ctripSessionService（按 target.platform 分发飞书/企微），
+// 管理后台一键登录的二维码同样可送达飞书用户。
 router.use(createAdminCtripRouter({
   deps: {
-    // pushTarget = { botId, wecomUserid, userId, label }（ctrip.mjs 已解析好的私聊身份）
-    sendImage: async (pushTarget, buffer) => {
-      const r = await sendAibotUserImageMsg(
-        { botId: pushTarget.botId, userid: pushTarget.wecomUserid },
-        { imageBase64: buffer.toString('base64') },
-      );
-      return r.ok ? { success: true } : { success: false, error: r.error };
-    },
-    sendMarkdown: async (pushTarget, { content } = {}) => {
-      const r = await sendAibotUserMsg(
-        { botId: pushTarget.botId, userid: pushTarget.wecomUserid },
-        { content },
-      );
-      return r.ok ? { success: true } : { success: false, error: r.error };
-    },
+    // pushTarget 由 ctrip.mjs 的 resolveCtripPushTarget 解析（platform:'feishu' 或 'wecom'）
+    sendImage: sendCtripPrivateImage,
+    sendMarkdown: async (pushTarget, { content } = {}) => sendCtripPrivateText(pushTarget, content),
   },
 }));
 

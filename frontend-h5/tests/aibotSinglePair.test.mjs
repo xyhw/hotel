@@ -21,12 +21,16 @@ describe('H5 单聊配对入口', () => {
     assert.match(s, /generateIdentityCode\(\s*targetBot\.id/);
   });
 
-  it('配对卡片根据可交互机器人数量呈现三态', () => {
+  it('配对卡片根据可交互机器人数量呈现多态', () => {
     const s = read('src/pages/RobotNotice.vue');
     assert.match(s, /listIdentityBots/);
     assert.match(s, /identityBots/);
-    assert.match(s, /暂无可交互机器人/);
-    assert.match(s, /identityBots\.length > 1/);
+    assert.match(s, /还没有可用的机器人/);
+    // 2026-10-17 拍板：「全部选择」=双平台都收，向导只列未配对平台的机器人
+    // （pairableBots），已全配对时显示提示而非重复配对入口。
+    assert.doesNotMatch(s, /identityBots\.length > 1/, '选择器不应只在多机器人时显示');
+    assert.match(s, /pairableBots/, '向导应基于未配对平台列表');
+    assert.match(s, /企微和飞书都能收到你的告警了/, '全配对时应有口语化提示而非重复配对入口');
   });
 
   it('aibot.ts 提供 identity/bots 数据源，identity/code 入参为安全 id', () => {

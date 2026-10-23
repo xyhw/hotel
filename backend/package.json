@@ -10,6 +10,7 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.75.0",
     "@wecom/aibot-node-sdk": "^1.0.7",
     "axios": "^1.6.8",
     "bcryptjs": "^2.4.3",

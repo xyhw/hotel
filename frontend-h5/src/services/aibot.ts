@@ -16,6 +16,12 @@ export interface AibotBotInfo {
   lastConnectedAt: string | null
   lastError: string
   createdAt: string | null
+  /** 平台:wecom(企微智能机器人) | feishu(飞书对外共享应用机器人) */
+  platform?: 'wecom' | 'feishu'
+  /** 飞书机器人唤起链接(Applink,仅 platform=feishu 时存在):点击直接打开与机器人的单聊 */
+  applink?: string
+  /** 企微机器人所属分组名(组织共享/分组隔离场景下后端返回) */
+  groupName?: string
 }
 
 export interface AibotBindingInfo {
@@ -127,16 +133,23 @@ export async function listIdentityBots(): Promise<AibotBotInfo[]> {
   return res.data.bots as AibotBotInfo[]
 }
 
-// 生成单聊配对口令：参数为机器人安全视图中的 Mongo _id。
-export async function generateIdentityCode(botDbId: string): Promise<{ code: string; expireAt: string }> {
-  const res = await http.post('/api/aibot/identity/code', { id: botDbId })
+// 生成单聊配对口令：企微传机器人安全视图中的 Mongo _id；飞书传飞书应用的 Mongo _id(或 appId)与 platform。
+export async function generateIdentityCode(
+  botDbId?: string,
+  platform: 'wecom' | 'feishu' = 'wecom',
+): Promise<{ code: string; expireAt: string; platform: 'wecom' | 'feishu'; applink?: string }> {
+  const res = await http.post('/api/aibot/identity/code', { id: botDbId, platform })
   return res.data
 }
 
 export interface AibotIdentityInfo {
   id: string
+  /** 平台:wecom | feishu */
+  platform: 'wecom' | 'feishu'
   botRef: string
+  feishuAppRef: string
   wecomUserid: string
+  feishuOpenId: string
   label: string
   status: 'pending' | 'active'
   boundAt: string | null

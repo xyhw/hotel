@@ -9,6 +9,7 @@ import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
 import { getPlanDefinition, getUserEntitlements } from './entitlements.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { buildCompareAlertSignals, buildCompetitorAlertSignals } from './compareService.mjs';
+import { scheduleOutboundRetry, shouldRetryResult } from './outboundRetry.mjs';
 
 const ALERT_TYPE_BY_METRIC = {
   price_change_pct: 'price_change',
@@ -68,16 +69,21 @@ function defaultPushDeps() {
       return { ...b, bot };
     },
     findActiveIdentity: async (userId) => {
-      const { default: AibotIdentity } = await import('../models/AibotIdentity.mjs');
-      const { default: AibotBot } = await import('../models/AibotBot.mjs');
-      const identity = await AibotIdentity.findOne({ userId, status: 'active' }).sort({ updatedAt: -1 }).lean();
-      if (!identity?.botRef || !identity.wecomUserid) return null;
-      const bot = await AibotBot.findById(identity.botRef).select('botId').lean();
-      return bot ? { ...identity, botId: bot.botId } : null;
+      const { findActiveUserIdentity } = await import('./userNotificationDispatch.mjs');
+      const identity = await findActiveUserIdentity(userId);
+      if (!identity) return null;
+      // 保持向后兼容：为既有企微单测与断言注入兼容字段
+      return identity;
+    },
+    // 双平台并存：告警向所有已配对平台扇出（H5 承诺「企微和飞书都能收到」）
+    findActiveIdentities: async (userId) => {
+      const { findAllActiveUserIdentities } = await import('./userNotificationDispatch.mjs');
+      return findAllActiveUserIdentities(userId);
     },
     sendAibotUserMsg: async (target, payload) => {
-      const { sendAibotUserMsg } = await import('../aibot/outbound.mjs');
-      return sendAibotUserMsg(target, payload);
+      // 三线统一接线：单源分发器按 target 平台形态自动选卡片/text + 方言降级
+      const { sendRichByTarget } = await import('./userNotificationDispatch.mjs');
+      return sendRichByTarget(target, payload);
     },
     sendAibotAlertCard: async (bindingCtx, payload) => {
       const { sendAibotAlertCard } = await import('./aibot/outbound.mjs');
@@ -125,30 +131,136 @@ function buildSingleAlertContent(rule, value, latest, prev, severity) {
 }
 
 async function pushSingleNotification(user, rule, value, latest, prev, deps) {
-  if (typeof deps.findActiveIdentity !== 'function' || typeof deps.sendAibotUserMsg !== 'function') return null;
-  const identity = await deps.findActiveIdentity(user?._id);
-  if (!identity?.botId || !identity.wecomUserid) return null;
+  if (typeof deps.sendAibotUserMsg !== 'function') return null;
+
+  // 双平台并存时向「所有」已配对平台扇出（H5 承诺「企微和飞书都能收到」）。
+  // 优先用复数接口 findActiveIdentities；旧 deps 只有单条接口时向后兼容。
+  let identities;
+  if (typeof deps.findActiveIdentities === 'function') {
+    identities = (await deps.findActiveIdentities(user?._id)) || [];
+  } else if (typeof deps.findActiveIdentity === 'function') {
+    const single = await deps.findActiveIdentity(user?._id);
+    identities = single ? [single] : [];
+  } else {
+    return null;
+  }
+  // 过滤掉未配对/凭证不全的形态
+  identities = identities.filter((id) => (id?.botId && id?.wecomUserid) || (id?.appId && id?.openId));
+  if (!identities.length) return null;
+
   const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
   const content = buildSingleAlertContent(rule, value, latest, prev, severity);
-  const result = await deps.sendAibotUserMsg(
-    { botId: identity.botId, userid: identity.wecomUserid },
-    { content },
-  );
-  if (result?.ok !== true) return null;
-  return { success: true, channel: 'single' };
+
+  // 逐个平台发送：一个平台挂了不能拖垮另一个（部分成功也算送达）
+  const results = [];
+  for (const identity of identities) {
+    const isFeishu = !!(identity.appId && identity.openId);
+    const platform = isFeishu ? 'feishu' : 'wecom';
+    const target = isFeishu
+      ? { appId: identity.appId, openId: identity.openId }
+      : { botId: identity.botId, userid: identity.wecomUserid };
+    try {
+      const r = await deps.sendAibotUserMsg(target, { content });
+      results.push({
+        platform,
+        ok: r?.ok === true || r?.success === true,
+        error: r?.error,
+        skipped: r?.skipped,
+        retryable: shouldRetryResult(r),
+      });
+    } catch (err) {
+      results.push({ platform, ok: false, error: err?.message || '发送异常', retryable: true });
+    }
+  }
+
+  const delivered = results.filter((r) => r.ok).map((r) => r.platform);
+  const failed = results.filter((r) => !r.ok);
+
+  if (delivered.length) {
+    if (failed.length) {
+      console.warn(
+        `[alert] 私聊告警部分平台送达 成功=[${delivered.join(',')}] 失败=[${failed.map((f) => `${f.platform}:${f.error || '未知'}`).join(',')}] 用户=${user?._id || '-'} 门店=${latest?.hotelName || latest?.hotelId || '-'}`,
+      );
+    }
+    return {
+      success: true,
+      channel: 'single',
+      channels: delivered,
+      ...(failed.length
+        ? { partial: true, failures: failed.map((f) => ({ platform: f.platform, error: f.error })) }
+        : {}),
+    };
+  }
+
+  // ---- 全部平台失败 ----
+  const retryableFailed = failed.filter((f) => f.retryable);
+  if (retryableFailed.length) {
+    // 2026-10-17 可靠性修复：真实发送失败（网络抖动/限流/机器人离线）不再永久丢失，
+    // 排入退避重试队列；重试时只重试当时失败的平台，不重复轰炸已送达的。
+    const ruleKey = String(rule?._id || rule?.metric || 'rule');
+    const hotelKey = String(latest?.hotelId || 'hotel');
+    const failedPlatforms = retryableFailed.map((f) => f.platform);
+    scheduleOutboundRetry({
+      // 同一分钟内同规则同门店告警只排一条：防多链路重复触发把用户埋了
+      key: `alert:${user?._id}:${hotelKey}:${ruleKey}:${Math.floor(Date.now() / 60000)}`,
+      context: {
+        userId: String(user?._id || ''),
+        hotelId: hotelKey,
+        hotelName: latest?.hotelName || hotelKey,
+        ruleName: rule?.name || ruleKey,
+        platforms: failedPlatforms,
+      },
+      // 重试时重新解析身份：用户可能在重试窗口内重新配对了机器人
+      send: async () => {
+        const fresh = typeof deps.findActiveIdentities === 'function'
+          ? ((await deps.findActiveIdentities(user?._id)) || [])
+          : [await deps.findActiveIdentity?.(user?._id)].filter(Boolean);
+        const targets = fresh.filter((id) => (
+          failedPlatforms.includes(id?.appId && id?.openId ? 'feishu' : 'wecom')
+          && ((id?.botId && id?.wecomUserid) || (id?.appId && id?.openId))
+        ));
+        if (!targets.length) return { ok: false, skipped: 'no_private_identity' };
+        let anyOk = false;
+        let lastError = '';
+        for (const id of targets) {
+          const t = id.appId && id.openId
+            ? { appId: id.appId, openId: id.openId }
+            : { botId: id.botId, userid: id.wecomUserid };
+          const r = await deps.sendAibotUserMsg(t, { content });
+          if (r?.ok === true || r?.success === true) anyOk = true;
+          else lastError = r?.error || lastError;
+        }
+        return { ok: anyOk, error: anyOk ? '' : (lastError || '重试发送失败') };
+      },
+    });
+  } else {
+    console.warn(
+      `[alert] 私聊告警未发出（非发送失败，重试无意义）用户=${user?._id || '-'} 门店=${latest?.hotelName || latest?.hotelId || '-'} 原因=${failed.map((f) => f.error || '未配对/无身份').join(',')}`,
+    );
+  }
+
+  return { success: false, failures: failed.map((f) => ({ platform: f.platform, error: f.error })) };
 }
 
 async function pushSingleSupplement(user, rule, value, latest, prev, deps) {
   const result = await pushSingleNotification(user, rule, value, latest, prev, deps);
-  if (!result) console.warn('[alert] 单聊告警发送失败或用户未配对');
+  // 失败已在 pushSingleNotification 内按「可重试/不可重试」分流并带上下文记日志，此处不再重复刷
   return result;
 }
 
 // 双通时仅向该门店绑定的群 Webhook 发消息；缺失/失败均由个人单聊兜底。
 async function pushViaAibot(user, rule, value, latest, prev, deps, bindingOverride) {
   const binding = bindingOverride ?? await deps.findActiveBindingByHotel(user?._id, latest?.hotelId);
-  const identity = await deps.findActiveIdentity?.(user?._id);
-  if (!identity?.botId || !identity.wecomUserid) return { success: false, skipped: 'no_private_identity' };
+  // 双平台并存：只要有任一已配对平台就继续（具体逐平台发送在 pushSingleNotification）
+  let hasIdentity = false;
+  if (typeof deps.findActiveIdentities === 'function') {
+    const list = (await deps.findActiveIdentities(user?._id)) || [];
+    hasIdentity = list.some((id) => (id?.botId && id?.wecomUserid) || (id?.appId && id?.openId));
+  } else {
+    const identity = await deps.findActiveIdentity?.(user?._id);
+    hasIdentity = !!((identity?.botId && identity?.wecomUserid) || (identity?.appId && identity?.openId));
+  }
+  if (!hasIdentity) return { success: false, skipped: 'no_private_identity' };
 
   const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
   const botLabel = String(binding?.bot?.label || '').trim();
@@ -175,10 +287,25 @@ async function pushViaAibot(user, rule, value, latest, prev, deps, bindingOverri
   }
 
   const single = await pushSingleSupplement(user, rule, value, latest, prev, deps);
-  if (groupOk && single) return { success: true, channels: ['group', 'single'] };
+  // 注意：single 可能为 { success:false, failures }（真失败）——不能当 truthy 判成功
+  const singleOk = single?.success === true;
+  if (groupOk && singleOk) return { success: true, channels: ['group', 'single'] };
   if (groupOk) return { success: true, partial: true, channels: ['group'], error: '私聊保底发送失败' };
-  if (single) return { success: true, partial: true, channels: ['single'], error: groupError };
-  return { success: false, error: `${groupError}; 私聊保底发送失败` };
+  if (singleOk) {
+    return {
+      success: true,
+      partial: true,
+      channels: ['single'],
+      ...(single?.channels ? { privateChannels: single.channels } : {}),
+      ...(single?.failures ? { failures: single.failures } : {}),
+      error: groupError,
+    };
+  }
+  return {
+    success: false,
+    ...(single?.failures ? { failures: single.failures } : {}),
+    error: `${groupError}; 私聊保底发送失败`,
+  };
 }
 
 // 告警详情文案:由规则与新旧值拼出人类可读的一行描述

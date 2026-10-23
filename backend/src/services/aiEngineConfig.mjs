@@ -1,4 +1,5 @@
 import SystemConfig from '../models/SystemConfig.mjs';
+import { getAdvicePromptId, getPrompt } from './promptRegistry.mjs';
 
 function pickText(v) {
   return typeof v === 'string' ? v.trim() : '';
@@ -20,22 +21,29 @@ const DEFAULT_AI_ENGINE_CONFIG = {
   timeoutMs: 8000,
   fallbackToRules: true,
   outputMode: 'json',
+  // promptVersion 语义：「可选钉住，否则跟随注册表」。
+  // 这里绝不能写死版本号——否则注册表升版本（如 v1→v2）会被默认值短路，
+  // 缓存 key 不变，旧建议缓存继续命中（2026-10-19 实踩过：llmMeta 恒 v1）。
   pointAdvice: {
     enabled: true,
-    promptVersion: 'v1',
+    promptVersion: '',
     cacheTtlSec: 0,
   },
   rangeAdvice: {
     enabled: true,
-    promptVersion: 'v1',
+    promptVersion: '',
     cacheTtlSec: 600,
   },
+  // 兜底引擎列表：主引擎（上面的 baseUrl/model）熔断时按序轮询。
+  // 每项 { provider, baseUrl, apiKey, model }，缺任一字段无效。
+  fallbacks: [],
 };
 
 function normalizeSubConfig(input = {}, defaults = {}) {
   return {
     enabled: input?.enabled === undefined ? defaults.enabled !== false : input.enabled === true,
-    promptVersion: pickText(input?.promptVersion) || defaults.promptVersion || 'v1',
+    // 空 = 未钉住 = 跟随注册表（由 aiAdviceLlm 回退到 promptDef.version）
+    promptVersion: pickText(input?.promptVersion),
     cacheTtlSec: Math.max(0, Math.floor(pickNumber(input?.cacheTtlSec, defaults.cacheTtlSec ?? 0))),
   };
 }
@@ -54,6 +62,8 @@ export function normalizeAiEngineConfig(input = {}) {
     outputMode: pickText(input?.outputMode) || DEFAULT_AI_ENGINE_CONFIG.outputMode,
     pointAdvice: normalizeSubConfig(input?.pointAdvice, DEFAULT_AI_ENGINE_CONFIG.pointAdvice),
     rangeAdvice: normalizeSubConfig(input?.rangeAdvice, DEFAULT_AI_ENGINE_CONFIG.rangeAdvice),
+    // 兜底引擎原样透传（结构校验由 engineRouter.normalizeFallbackEngines 负责）
+    fallbacks: Array.isArray(input?.fallbacks) ? input.fallbacks : [],
   };
 }
 
@@ -71,6 +81,7 @@ function migrateLegacyAiConfig(value = {}) {
     outputMode: value.outputMode,
     pointAdvice: value.pointAdvice,
     rangeAdvice: value.rangeAdvice,
+    fallbacks: value.fallbacks,
   };
 }
 
@@ -115,12 +126,12 @@ export function toAiEngineAdminDto(config) {
     outputMode: config.outputMode || 'json',
     pointAdvice: {
       enabled: config.pointAdvice?.enabled !== false,
-      promptVersion: config.pointAdvice?.promptVersion || 'v1',
+      promptVersion: pickText(config.pointAdvice?.promptVersion) || getPrompt(getAdvicePromptId())?.version || '',
       cacheTtlSec: config.pointAdvice?.cacheTtlSec ?? 0,
     },
     rangeAdvice: {
       enabled: config.rangeAdvice?.enabled !== false,
-      promptVersion: config.rangeAdvice?.promptVersion || 'v1',
+      promptVersion: pickText(config.rangeAdvice?.promptVersion) || getPrompt(getAdvicePromptId())?.version || '',
       cacheTtlSec: config.rangeAdvice?.cacheTtlSec ?? 600,
     },
   };

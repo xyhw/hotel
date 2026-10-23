@@ -666,5 +666,45 @@ describe('智能机器人与群绑定 API /api/aibot', () => {
       });
       assert.equal(res.status, 409);
     });
+
+    it('identity/code 支持 platform: feishu 生成口令并返回 applink 唤起链接', async () => {
+      const user = await createTestUser();
+      const FeishuApp = (await import('../src/models/FeishuApp.mjs')).default;
+      const app = await FeishuApp.create({
+        userId: user._id,
+        appId: 'cli_fs_route_test',
+        appSecret: 'sec_route_test',
+        name: '飞书助手测试',
+        status: 'active',
+      });
+
+      const res = await api('POST', '/api/aibot/identity/code', {
+        token: tokenFor(user),
+        body: { platform: 'feishu', appId: app.appId },
+      });
+
+      assert.equal(res.status, 200);
+      assert.ok(res.body.code);
+      assert.equal(res.body.platform, 'feishu');
+      assert.match(res.body.applink, /applink\.feishu\.cn/);
+      assert.match(res.body.applink, /cli_fs_route_test/);
+
+      // 再次为同一用户生成飞书口令：更新哈希而非 409 冲突
+      const resDup = await api('POST', '/api/aibot/identity/code', {
+        token: tokenFor(user),
+        body: { platform: 'feishu' },
+      });
+      assert.equal(resDup.status, 200);
+      assert.ok(resDup.body.code);
+
+      // 验证 DB 记录
+      const ident = await AibotIdentity.findOne({ userId: user._id, platform: 'feishu' });
+      assert.ok(ident);
+      assert.equal(ident.status, 'pending');
+
+      // 清理
+      await FeishuApp.deleteOne({ _id: app._id });
+      await AibotIdentity.deleteMany({ userId: user._id, platform: 'feishu' });
+    });
   });
 });

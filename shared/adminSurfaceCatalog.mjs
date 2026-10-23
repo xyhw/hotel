@@ -144,6 +144,15 @@ export const adminCapabilityCatalog = [
     },
   },
   {
+    key: 'robots',
+    title: '机器人管理',
+    description: '统一管理企微智能机器人与飞书自建应用（对外共享机器人）凭证；配置后自动建长连接，用户配对即可私聊查数据、收告警。',
+    surfaces: {
+      web: { enabled: true, id: 'feishu-apps', path: '/feishu-apps', name: 'FeishuApps', icon: 'ChatDotRound' },
+      h5: { enabled: true, id: 'robots', path: '/admin/robots', name: 'AdminRobots' },
+    },
+  },
+  {
     key: 'settings',
     title: '系统设置',
     description: '维护基础配置、未来 7 天采集和系统摘要。',

@@ -249,45 +249,63 @@ describe('user ctrip routes', () => {
   });
 
   describe('POST /probe', () => {
-    it('全局锁被占 → 409', async () => {
+    it('响应式查询状态：无会话记录返回未绑定', async () => {
       const fx = await buildApp({
         deps: {
-          acquireLock: () => null,
-          getLock: () => ({ userId: 'u2', kind: 'user_bind', at: 1 }),
-        },
-      });
-      try {
-        const { status, body } = await api(fx.baseUrl, 'POST', '/probe', { body: {} });
-        assert.equal(status, 409);
-        assert.match(body.error, /进行中/);
-      } finally {
-        fx.server.close();
-      }
-    });
-
-    it('探测我自己：先关采集单例（free 单 session）→ 探测带 userId → 锁释放', async () => {
-      const lock = makeFakeLock();
-      const calls = { closed: 0, probeArg: null };
-      const fx = await buildApp({
-        deps: {
-          acquireLock: lock.acquire,
-          getLock: lock.get,
-          closeBrowser: async () => {
-            calls.closed += 1;
-          },
-          probeLoginState: async (arg) => {
-            calls.probeArg = arg;
-            return { ok: true, state: 'logged_in', reason: '探测页无门禁' };
-          },
+          sessionModel: makeFakeSessionModel(),
         },
       });
       try {
         const { status, body } = await api(fx.baseUrl, 'POST', '/probe', { body: {} });
         assert.equal(status, 200);
+        assert.equal(body.ok, false);
+        assert.equal(body.state, 'unbound');
+      } finally {
+        fx.server.close();
+      }
+    });
+
+    it('响应式查询状态：active 会话返回 logged_in', async () => {
+      const fakeModel = makeFakeSessionModel([
+        {
+          userId: 'u1',
+          status: 'active',
+          lastLoginAt: new Date(),
+        },
+      ]);
+      const fx = await buildApp({
+        deps: {
+          sessionModel: fakeModel,
+        },
+      });
+      try {
+        const { status, body } = await api(fx.baseUrl, 'POST', '/probe', { body: {} });
+        assert.equal(status, 200);
+        assert.equal(body.ok, true);
         assert.equal(body.state, 'logged_in');
-        assert.equal(calls.probeArg?.userId, 'u1', '探测必须带当前用户 userId（per-user profile）');
-        assert.ok(calls.closed >= 1, '探测前必须先关采集单例释放单 session');
-        assert.equal(lock.get(), null, '探测后锁释放');
+        assert.equal(body.reason, '登录态有效');
+      } finally {
+        fx.server.close();
+      }
+    });
+
+    it('响应式查询状态：expired 会话返回 login_wall 且 ok:false', async () => {
+      const fakeModel = makeFakeSessionModel([
+        {
+          userId: 'u1',
+          status: 'expired',
+        },
+      ]);
+      const fx = await buildApp({
+        deps: {
+          sessionModel: fakeModel,
+        },
+      });
+      try {
+        const { status, body } = await api(fx.baseUrl, 'POST', '/probe', { body: {} });
+        assert.equal(status, 200);
+        assert.equal(body.ok, false);
+        assert.equal(body.state, 'login_wall');
       } finally {
         fx.server.close();
       }

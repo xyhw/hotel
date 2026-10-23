@@ -15,12 +15,15 @@ import AibotIdentity from '../../models/AibotIdentity.mjs';
 import AibotBot from '../../models/AibotBot.mjs';
 import User from '../../models/User.mjs';
 import { maskWecomBotKey } from '../../services/wecomBotService.mjs';
-import { runCtripLoginFlow, checkCtripLoginState, CTRIP_PROFILE_DIR } from '../../lib/ctrip-session.mjs';
+import { runCtripLoginFlow, CTRIP_PROFILE_DIR } from '../../lib/ctrip-session.mjs';
+import { closeCtripBrowser } from '../../lib/ctrip-browser.mjs';
 import {
   markCtripSessionStatus,
   acquireCtripLoginLock,
   getCtripLoginFlowLock,
+  resolveCtripPushTarget,
 } from '../../services/ctripSessionService.mjs';
+import FeishuApp from '../../models/FeishuApp.mjs';
 
 // 真机登录窗口（与 CLI --timeout 语义一致）：企微收到二维码 → 用户扫码 → profile 落盘
 const LOGIN_TIMEOUT_MS = 420_000;
@@ -46,7 +49,7 @@ function taskSnapshot(task) {
 
 export function createAdminCtripRouter({ deps = {} } = {}) {
   const runLoginFlow = deps.runLoginFlow || runCtripLoginFlow;
-  const probeLoginState = deps.probeLoginState || checkCtripLoginState;
+  const probeLoginState = deps.probeLoginState || null;
   const sendImage = deps.sendImage; // 生产用「私聊图片推送实现」；测试注入 fake
   const sendMarkdown = deps.sendMarkdown;
   // T4：会话状态落库（成功 active / 失败 expired）；测试可注入 fake，生产默认 ctripSessionService
@@ -72,46 +75,48 @@ export function createAdminCtripRouter({ deps = {} } = {}) {
     });
   const existsProfile = deps.profileExists || profileDirExists;
   // 私聊目标解析 DI 化：测试注入 fake 可完全脱离 mongo（生产默认查真实 AibotIdentity + AibotBot）
-  const resolvePushTarget =
-    deps.resolvePushTarget ||
-    (async (userId) => {
-      if (!userId) return null;
-      const ident = await AibotIdentity.findOne({ userId, status: 'active' })
-        .sort({ boundAt: -1 })
-        .select('botRef wecomUserid label')
-        .lean();
-      if (!ident) return null;
-      const bot = await AibotBot.findById(ident.botRef).select('botId').lean();
-      if (!bot?.botId) return null;
-      return {
-        identityId: String(ident._id),
-        userId: String(userId),
-        botId: bot.botId,
-        wecomUserid: ident.wecomUserid || '',
-        label: ident.label || '',
-      };
-    });
+  // 2026-10-23 双平台：默认实现下沉到 ctripSessionService.resolveCtripPushTarget（飞书+企微），
+  // 本路由只保留测试注入位；admin 发起的登录二维码同样可送达飞书用户。
+  const resolvePushTarget = deps.resolvePushTarget || resolveCtripPushTarget;
   const findPushTargets =
     deps.findPushTargets ||
     (async () => {
       const ids = await AibotIdentity.find({ status: 'active' })
         .sort({ boundAt: -1 })
-        .select('botRef wecomUserid label userId')
+        .select('platform botRef wecomUserid label userId feishuAppRef feishuOpenId')
         .lean();
       const botByRef = new Map(
         (await AibotBot.find({}).select('_id botId').lean()).map((b) => [String(b._id), b.botId]),
+      );
+      const feishuAppByRef = new Map(
+        (await FeishuApp.find({}).select('_id appId').lean()).map((a) => [String(a._id), a.appId]),
       );
       const userById = new Map(
         (await User.find({}).select('_id username').lean()).map((u) => [String(u._id), u.username]),
       );
       return ids
         .map((ident) => {
+          // 飞书身份：掩码展示 appId，wecomUserid 字段复用为「openId 摘要」供后台辨认
+          if (ident.platform === 'feishu') {
+            const appId = feishuAppByRef.get(String(ident.feishuAppRef));
+            if (!appId || !ident.feishuOpenId) return null;
+            return {
+              identityId: String(ident._id),
+              userId: String(ident.userId),
+              username: userById.get(String(ident.userId)) || String(ident.userId),
+              platform: 'feishu',
+              botIdMasked: maskWecomBotKey(appId),
+              wecomUserid: `${String(ident.feishuOpenId).slice(0, 10)}***`,
+              label: ident.label || '',
+            };
+          }
           const botId = botByRef.get(String(ident.botRef));
           return botId
             ? {
                 identityId: String(ident._id),
                 userId: String(ident.userId),
                 username: userById.get(String(ident.userId)) || String(ident.userId),
+                platform: 'wecom',
                 botIdMasked: maskWecomBotKey(botId),
                 wecomUserid: ident.wecomUserid || '',
                 label: ident.label || '',
@@ -127,7 +132,7 @@ export function createAdminCtripRouter({ deps = {} } = {}) {
   const router = Router();
 
   // GET /api/admin/ctrip/options — 页面初始数据：profile 是否存在、可用私聊推送目标、当前任务状态
-  router.get('/ctrip/options', async (req, res, next) => {
+  router.get('/ctrip/options', async (_req, res, next) => {
     try {
       const targets = await findPushTargets();
       const storedUserId = await getStoredPushUserId();
@@ -174,6 +179,9 @@ export function createAdminCtripRouter({ deps = {} } = {}) {
           error: `另一个携程登录/检测流程进行中（${held?.kind || 'login'}），请稍后再试`,
         });
       }
+
+      // 释放常驻采集浏览器实例与 profile 目录锁，避免与登录流程打架
+      await closeCtripBrowser();
 
       // 2. 异步启动登录流程（不阻塞响应）
       // T4 per-user：登录写入 pushUserId 自己的 profile（data/ctrip-profiles/{uid}）。
@@ -284,16 +292,42 @@ export function createAdminCtripRouter({ deps = {} } = {}) {
     }
   });
 
-  // POST /api/admin/ctrip/probe — 立即探测当前登录态是否有效（打开浏览器探测，约 10~20s）
-  // T4：可传 body.userId 探测指定用户的 per-user 登录态；缺省探测系统 profile（兼容旧行为）
+  // POST /api/admin/ctrip/probe — 查询当前登录态状态（响应式架构：纯读数据库权威状态，不再开启无头浏览器）
   router.post('/ctrip/probe', async (req, res, next) => {
     try {
       if (task.state === 'running') {
         return res.status(409).json({ error: '登录流程进行中，请等待完成后再检测' });
       }
       const probeUserId = String(req.body?.userId || '').trim();
-      const result = await probeLoginState(probeUserId ? { userId: probeUserId } : {});
-      res.json({ ok: result.ok, state: result.state || 'error', reason: result.reason || '' });
+
+      // 测试环境支持 DI 注入 probeLoginState
+      if (typeof probeLoginState === 'function') {
+        const result = await probeLoginState(probeUserId ? { userId: probeUserId } : {});
+        return res.json({ ok: result.ok, state: result.state || 'error', reason: result.reason || '' });
+      }
+
+      const CtripSession = (await import('../../models/CtripSession.mjs')).default;
+      const query = probeUserId ? { userId: probeUserId } : {};
+      const row = await CtripSession.findOne(query).sort({ updatedAt: -1 }).lean().catch(() => null);
+      const status = row?.status || (existsProfile() ? 'active' : 'unbound');
+      const isOk = status === 'active';
+      let reason = '未绑定';
+      if (isOk) {
+        reason = '登录态有效';
+      } else if (status === 'expired') {
+        reason = '登录态已失效，需重新扫码';
+      }
+      let state = status;
+      if (isOk) {
+        state = 'logged_in';
+      } else if (status === 'expired') {
+        state = 'login_wall';
+      }
+      res.json({
+        ok: isOk,
+        state,
+        reason,
+      });
     } catch (err) {
       next(err);
     }

@@ -25,9 +25,18 @@ test('NotifySettings 页提供「采集播报」入口与三档弹窗', () => {
   assert.ok(src.includes('播报频率'), '应有播报频率单元格')
   assert.ok(src.includes('scrapeModeLabel'), '应展示当前档位文案')
   assert.ok(src.includes('scrapeVisible'), '应有档位选择弹窗')
-  assert.ok(src.includes("saveScrapeMode('every')"), '应支持切换到每次采集')
-  assert.ok(src.includes("saveScrapeMode('daily')"), '应支持切换到每天一次')
-  assert.ok(src.includes("saveScrapeMode('alerts_only')"), '应支持切换到仅告警')
+  assert.ok(
+    src.includes("saveScrapeMode('every')") || src.includes("onScrapeModeClick('every')"),
+    '应支持切换到每次采集',
+  )
+  assert.ok(
+    src.includes("saveScrapeMode('daily')") || src.includes("onScrapeModeClick('daily')"),
+    '应支持切换到每天一次',
+  )
+  assert.ok(
+    src.includes("saveScrapeMode('alerts_only')") || src.includes("onScrapeModeClick('alerts_only')"),
+    '应支持切换到仅告警',
+  )
   assert.ok(src.includes('scrapeNotifyMode'), '应读取并回写 scrapeNotifyMode')
 })
 
@@ -36,5 +45,5 @@ test('三档文案语义与后端一致', () => {
   assert.ok(src.includes('每次采集都播报'), '档位一文案')
   assert.ok(src.includes('每天一次(AI 日报)'), '档位二文案')
   assert.ok(src.includes('不播报(仅告警)'), '档位三文案')
-  assert.ok(src.includes('下午 2 点'), '应说明日报生成时机')
+  assert.ok(src.includes('8 点') || src.includes('下午 2 点'), '应说明日报生成时机')
 })

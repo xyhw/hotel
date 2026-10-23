@@ -17,7 +17,9 @@ import CtripSession from '../models/CtripSession.mjs';
 import SystemConfig from '../models/SystemConfig.mjs';
 import AibotIdentity from '../models/AibotIdentity.mjs';
 import AibotBot from '../models/AibotBot.mjs';
+import FeishuApp from '../models/FeishuApp.mjs';
 import { sendAibotUserMsg, sendAibotUserImageMsg } from '../aibot/outbound.mjs';
+import { sendFeishuUserMarkdown, sendFeishuUserImage } from '../feishu/outbound.mjs';
 import {
   CTRIP_PROFILE_DIR,
   ctripProfileDirForUser,
@@ -49,42 +51,79 @@ function systemProfileDirHasContent(dir = CTRIP_PROFILE_DIR) {
   }
 }
 
-// 生产默认私聊目标解析（与 routes/admin/ctrip.mjs 的 resolvePushTarget 镜像）：
-// AibotIdentity(active) → botRef → AibotBot.botId + wecomUserid
-export async function resolveCtripPushTarget(userId) {
+// 生产默认私聊目标解析（与 routes/admin/ctrip.mjs 的 resolvePushTarget 镜像）。
+// 2026-10-23 双平台化：按最新 active 身份分发——飞书身份（feishuAppRef+feishuOpenId）→
+// { platform:'feishu', appId, openId }；企微身份（botRef+wecomUserid）→ { platform:'wecom', botId, wecomUserid }。
+// 修复漏洞：此前只认企微字段，飞书用户携程登录失效时二维码/通知全部静默丢失。
+export async function resolveCtripPushTarget(userId, deps = {}) {
   if (!userId) return null;
-  const ident = await AibotIdentity.findOne({ userId, status: 'active' })
+  const identityModel = deps.identityModel || AibotIdentity;
+  const botModel = deps.botModel || AibotBot;
+  const feishuAppModel = deps.feishuAppModel || FeishuApp;
+  const ident = await identityModel.findOne({ userId, status: 'active' })
     .sort({ boundAt: -1 })
-    .select('botRef wecomUserid label')
+    .select('platform botRef wecomUserid label feishuAppRef feishuOpenId')
     .lean();
   if (!ident) return null;
-  const bot = await AibotBot.findById(ident.botRef).select('botId').lean();
+
+  if (ident.platform === 'feishu') {
+    const app = await feishuAppModel.findById(ident.feishuAppRef).select('appId').lean().catch(() => null);
+    if (!app?.appId || !ident.feishuOpenId) return null;
+    return {
+      identityId: String(ident._id),
+      userId: String(userId),
+      platform: 'feishu',
+      appId: app.appId,
+      openId: ident.feishuOpenId,
+      label: ident.label || '',
+    };
+  }
+
+  const bot = await botModel.findById(ident.botRef).select('botId').lean().catch(() => null);
   if (!bot?.botId) return null;
   return {
     identityId: String(ident._id),
     userId: String(userId),
+    platform: 'wecom',
     botId: bot.botId, // 内部字段，绝不打日志/回显明文
     wecomUserid: ident.wecomUserid || '',
     label: ident.label || '',
   };
 }
 
-// 生产默认私聊文本推送（outbound 返回 {ok,error} → 统一转 {success,error}，与 lib 层判定对齐）
+// 生产默认私聊文本推送（按 target.platform 分发；outbound 返回 {ok,error} → 统一转 {success,error}）
 // 供重绑流程与用户自助绑定路由复用（T7）
-export async function sendCtripPrivateText(target, content) {
-  const r = await sendAibotUserMsg(
-    { botId: target.botId, userid: target.wecomUserid },
-    { content },
-  );
+export async function sendCtripPrivateText(target, content, deps = {}) {
+  let r;
+  if (target?.platform === 'feishu') {
+    const send = deps.sendFeishuMarkdown || sendFeishuUserMarkdown;
+    r = await send({ appId: target.appId, openId: target.openId }, { content });
+  } else {
+    const send = deps.sendWecomMsg || sendAibotUserMsg;
+    r = await send(
+      { botId: target.botId, userid: target.wecomUserid },
+      { content },
+    );
+  }
   return r.ok ? { success: true } : { success: false, error: r.error };
 }
 
-// 生产默认私聊图片推送（同上约定）
-export async function sendCtripPrivateImage(target, buffer) {
-  const r = await sendAibotUserImageMsg(
-    { botId: target.botId, userid: target.wecomUserid },
-    { imageBase64: buffer.toString('base64') },
-  );
+// 生产默认私聊图片推送（同上约定；二维码经飞书 im/v1/images 上传后发送）
+export async function sendCtripPrivateImage(target, buffer, deps = {}) {
+  let r;
+  if (target?.platform === 'feishu') {
+    const send = deps.sendFeishuImage || sendFeishuUserImage;
+    r = await send(
+      { appId: target.appId, openId: target.openId },
+      { imageBase64: buffer.toString('base64') },
+    );
+  } else {
+    const send = deps.sendWecomImage || sendAibotUserImageMsg;
+    r = await send(
+      { botId: target.botId, userid: target.wecomUserid },
+      { imageBase64: buffer.toString('base64') },
+    );
+  }
   return r.ok ? { success: true } : { success: false, error: r.error };
 }
 

@@ -84,6 +84,16 @@ export const INTENTS = [
     primary: true,
   },
   {
+    key: 'advice_review',
+    group: 'query',
+    label: '建议复盘',
+    usage: '复盘',
+    aliases: ['复盘', '建议复盘', '复盘一下', '建议效果'],
+    desc: '过去 30 天建议的方向命中率统计',
+    implemented: true,
+    primary: true,
+  },
+  {
     key: 'myhotels',
     group: 'query',
     label: '我的酒店',
@@ -233,6 +243,16 @@ export const INTENTS = [
     aliases: ['移除竞对', '删竞对', '不要这个对手'],
     desc: '从当前店的竞争圈移除对手（需二次确认）',
     implemented: true,
+  },
+  {
+    key: 'profile_rename',
+    group: 'setting',
+    label: '修改称呼',
+    usage: '改名',
+    aliases: ['改名', '改称呼', '修改称呼', '叫我'],
+    desc: '修改机器人对您的称呼（不影响账号与数据）',
+    implemented: true,
+    hiddenInHelp: true, // 已在帮助文案与新手引导中提示，不占菜单行数
   },
   {
     key: 'help',

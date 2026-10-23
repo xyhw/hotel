@@ -21,6 +21,9 @@ describe('admin navigation modules', () => {
         '/ai-settings',
         '/mail-settings',
         '/wechat-settings',
+        '/ctrip-login',
+        '/robot-groups',
+        '/feishu-apps',
         '/settings',
       ]
     )

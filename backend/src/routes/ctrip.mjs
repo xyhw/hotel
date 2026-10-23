@@ -24,7 +24,7 @@ export function createUserCtripRouter({ deps = {} } = {}) {
   const router = Router();
   const sessionModel = deps.sessionModel || CtripSession;
   const runLoginFlow = deps.runLoginFlow || runCtripLoginFlow;
-  const probeLoginState = deps.probeLoginState || checkCtripLoginState;
+  const _probeLoginState = deps.probeLoginState || checkCtripLoginState;
   const markSessionStatus = deps.markSessionStatus || markCtripSessionStatus;
   const acquireLock = deps.acquireLock || acquireCtripLoginLock;
   const getLock = deps.getLock || getCtripLoginFlowLock;
@@ -86,6 +86,9 @@ export function createUserCtripRouter({ deps = {} } = {}) {
           error: `另一个携程登录/检测流程进行中（${held?.kind || 'login'}），请稍后再试`,
         });
       }
+
+      // 释放常驻采集浏览器实例与 profile 目录锁，避免与登录流程打架
+      await closeBrowser();
 
       // 3. 标 rebinding：本用户名下采集立即 fail-fast，不与登录流程抢 profile 锁
       const startedAt = new Date(now());
@@ -173,29 +176,20 @@ export function createUserCtripRouter({ deps = {} } = {}) {
     }
   });
 
-  // POST /api/ctrip/probe — 检测「我自己」的登录态是否有效（打开浏览器 ~10-20s）
-  // 语义：先关采集单例（free 单 session，探测完由下次采集懒重启）→ 探测页判门禁。
-  // 未绑定用户也可探测（per-user profile 为空 → 必然 login_wall，即「未登录」答案）。
+  // POST /api/ctrip/probe — 查询我的登录态状态（响应式架构：纯读数据库权威状态，不再开启无头浏览器）
   router.post('/probe', auth, async (req, res, next) => {
-    const releaseLoginLock = acquireLock({ userId: uid(req), kind: 'user_probe' });
-    if (!releaseLoginLock) {
-      const held = getLock();
-      return res.status(409).json({
-        error: `另一个携程登录/检测流程进行中（${held?.kind || 'login'}），请稍后再试`,
-      });
-    }
     try {
-      await closeBrowser(); // 释放采集单例与 profile 占用（free 版单 session）
-      const result = await probeLoginState({ userId: uid(req) });
+      const me = uid(req);
+      const row = await sessionModel.findOne({ userId: me }).lean().catch(() => null);
+      const status = row?.status || 'unbound';
+      const isOk = status === 'active';
       return res.json({
-        ok: result.ok,
-        state: result.state || 'error',
-        reason: result.reason || '',
+        ok: isOk,
+        state: isOk ? 'logged_in' : (status === 'expired' ? 'login_wall' : status),
+        reason: isOk ? '登录态有效' : (status === 'expired' ? '登录态已失效，需重新扫码绑定' : '未绑定携程账号'),
       });
     } catch (err) {
       next(err);
-    } finally {
-      releaseLoginLock();
     }
   });
 

@@ -16,6 +16,7 @@ const componentLoaders = {
   'wechat-settings': () => import('../views/WechatSettings.vue'),
   'ctrip-login': () => import('../views/CtripLogin.vue'),
   'robot-groups': () => import('../views/RobotGroups.vue'),
+  'feishu-apps': () => import('../views/FeishuApps.vue'),
   settings: () => import('../views/Settings.vue'),
 }
 

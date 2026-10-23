@@ -45,20 +45,10 @@
       >
         {{ bindButtonText }}
       </van-button>
-      <van-button
-        plain
-        block
-        :loading="probing"
-        :disabled="status === 'unbound' || status === 'rebinding'"
-        @click="onProbe"
-        class="probe-btn"
-      >
-        检测登录态是否有效
-      </van-button>
-      <div v-if="probeResult" class="helper-text probe-result">{{ probeResult }}</div>
       <div class="helper-text">
         发起绑定后，登录二维码将通过企微机器人私聊发送（几秒内送达），请在 7 分钟内扫码完成登录；
-        扫码成功机器人会立刻反馈「✅ 携程登录成功」。二维码过期会自动重推新码，无需重新发起。
+        扫码成功机器人会立刻反馈「✅ 携程登录成功」。二维码过期会自动重推新码，无需重新发起。<br /><br />
+        若后续采集发现登录态失效，企微机器人会自动通知你并重推二维码；你也可以随时在此点击上方按钮重新扫码绑定。
       </div>
     </div>
   </div>
@@ -70,14 +60,11 @@ import { showFailToast, showSuccessToast, showToast } from 'vant'
 import {
   getMyCtripSession,
   bindMyCtrip,
-  probeMyCtrip,
   type CtripSessionInfo,
 } from '../services/ctrip'
 
 const loading = ref(false)
-const probing = ref(false)
 const bindingNow = ref(false)
-const probeResult = ref('')
 const session = ref<CtripSessionInfo | null>(null)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -181,26 +168,6 @@ async function onBind() {
   }
 }
 
-async function onProbe() {
-  probing.value = true
-  probeResult.value = ''
-  try {
-    const r = await probeMyCtrip()
-    if (r.state === 'logged_in') {
-      probeResult.value = '✅ 登录态有效，价格采集可正常进行'
-    } else if (r.state === 'login_wall') {
-      probeResult.value = '⚠️ 登录态已失效，请点击上方按钮重新扫码绑定'
-      await refresh()
-    } else {
-      probeResult.value = `检测未通过：${r.reason || '未知原因，请稍后再试'}`
-    }
-  } catch (e: any) {
-    probeResult.value = `检测失败：${e?.message || '网络异常，请稍后再试'}`
-  } finally {
-    probing.value = false
-  }
-}
-
 onMounted(() => {
   loading.value = true
   refresh().finally(() => {
@@ -251,21 +218,10 @@ onUnmounted(stopPolling)
   margin-bottom: 12px;
 }
 
-.probe-btn {
-  margin-top: 10px;
-}
-
 .helper-text {
   margin-top: 12px;
   font-size: 12px;
   color: #888;
   line-height: 1.6;
-}
-
-.probe-result {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: #f5f7fa;
-  font-size: 13px;
 }
 </style>

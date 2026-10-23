@@ -52,3 +52,10 @@ export const getRobotGroups = () => request.get('/admin/robot-groups')
 export const createRobotGroup = (data) => request.post('/admin/robot-groups', data)
 export const updateRobotGroup = (id, data) => request.patch(`/admin/robot-groups/${id}`, data)
 export const deleteRobotGroup = (id) => request.delete(`/admin/robot-groups/${id}`)
+
+// 飞书自建应用（对外共享机器人）凭证管理
+export const getFeishuApps = () => request.get('/admin/feishu/apps')
+export const createFeishuApp = (data) => request.post('/admin/feishu/apps', data)
+export const updateFeishuApp = (id, data) => request.put(`/admin/feishu/apps/${id}`, data)
+export const deleteFeishuApp = (id) => request.delete(`/admin/feishu/apps/${id}`)
+export const reconnectFeishuApp = (id) => request.post(`/admin/feishu/apps/${id}/reconnect`)

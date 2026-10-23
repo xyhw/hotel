@@ -6,9 +6,10 @@ import MonitorList from '../models/MonitorList.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import AiAdvicePageCache from '../models/AiAdvicePageCache.mjs';
 import AiAdviceFeedback from '../models/AiAdviceFeedback.mjs';
-import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
+import { applyLlmAdviceIfEnabled, sanitizeAdviceText } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
 import { buildRangeAdviceCore, extractSignalsFromCompare } from '../services/adviceCore.mjs';
+import { buildAiAdvice } from '../services/scrapeService.mjs';
 import { buildPriceCompareMatrix, isMainFormRecord } from '../services/compareService.mjs';
 import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
 import { getUserEntitlements } from '../services/entitlements.mjs';
@@ -454,12 +455,29 @@ export function analyzeAdvice(detail, statusItem = {}) {
     levelText = '存在机会';
   }
 
-  let confidence = 55;
-  if (futurePrices.length >= 5) confidence += 15;
-  if (nearbyRows.length >= 2) confidence += 15;
-  if (volatility !== null) confidence += 5;
-  if (rangeAdvice?.llmMeta?.used) confidence += 5;
-  confidence = Math.max(35, Math.min(95, confidence));
+  // 置信度（2026-10-19 按新信号体系重算）：数据厚度 + 信号一致性，不再靠条数凑满
+  // 旧逻辑只看 futurePrices/nearby 条数，经常无脑顶到 95，虚高不可信。
+  let confidence = 40;
+  // ① 数据厚度：有历史规律/价格分位说明长历史到位（45 天窗口）
+  const hasLongHistory = !!rangeAdvice?.historicalPatterns || basis?.selfPercentile != null;
+  const historyDays = Number(rangeAdvice?.sampleCount) > 0 ? Number(rangeAdvice.sampleCount) : 0;
+  if (hasLongHistory) confidence += 15;
+  if (historyDays >= 21) confidence += 10;
+  else if (historyDays >= 7) confidence += 5;
+  // ② 信号一致性：多个独立信号指向同一方向 → 更可信
+  const reasonSignals = Array.isArray(rangeAdvice?.actionData?.reasonSignals) ? rangeAdvice.actionData.reasonSignals : [];
+  const agreementSignals = reasonSignals.length;
+  if (agreementSignals >= 3) confidence += 15;
+  else if (agreementSignals === 2) confidence += 10;
+  else if (agreementSignals === 1) confidence += 5;
+  // ③ 竞圈与远期样本（辅助，权重下调）
+  if (futurePrices.length >= 5) confidence += 8;
+  if (nearbyRows.length >= 2) confidence += 12;
+  // ④ 建议回看验证过上次方向 → 可信度提升；上次错了 → 降级
+  if (rangeAdvice?.adviceReview?.summaryText) {
+    confidence += rangeAdvice.adviceReview.hit === true ? 5 : -8;
+  }
+  confidence = Math.max(30, Math.min(85, confidence));
 
   let priorityScore = 50;
   if (!statusItem?.hasToday) priorityScore += 18;
@@ -512,10 +530,10 @@ export function analyzeAdvice(detail, statusItem = {}) {
   return {
     hotelId: detail?.hotel?.hotelId || statusItem?.hotelId || '',
     hotelName: detail?.hotel?.hotelName || statusItem?.name || '',
-    headline: rangeAdvice?.summary || '当前样本不足，建议先继续观察。',
-    actionLine: rangeAdvice?.action || '先维持当前策略，等待更多样本。',
-    priceSignal: rangeAdvice?.trend || '价格趋势样本不足',
-    inventorySignal: rangeAdvice?.inventory || '库存样本不足',
+    headline: sanitizeAdviceText(rangeAdvice?.summary) || '当前样本不足，建议先继续观察。',
+    actionLine: sanitizeAdviceText(rangeAdvice?.action) || '先维持当前策略，等待更多样本。',
+    priceSignal: sanitizeAdviceText(rangeAdvice?.trend) || '价格趋势样本不足',
+    inventorySignal: sanitizeAdviceText(rangeAdvice?.inventory) || '库存样本不足',
     nearbySignal: nearbyAvg ? `竞争圈均价约 ¥${nearbyAvg}` : '暂无竞争圈均价',
     confidenceText: `${confidence}/100`,
     confidence,
@@ -609,6 +627,24 @@ export async function buildDetailForHotel(user, hotelId, planDef, statusItem = {
   });
 
   const recordsOut = (records || []).map((r) => sanitizeRecord(r, canSeeStock));
+
+  // H5 引擎统一（2026-10-19）：新价格信号引擎需要长历史（周几规律/价格分位/竞对画像/回看）
+  const since7d = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
+  const since45d = dayjs().subtract(44, 'day').format('YYYY-MM-DD');
+  const historyRows = await ScrapeRecord.find(
+    { userId: user._id, hotelId, date: { $gte: since45d } },
+    {
+      minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1,
+      'nearby.name': 1, 'nearby.minPrice': 1,
+      'futurePrices.date': 1, 'futurePrices.minPrice': 1,
+      'rooms.name': 1, 'rooms.minPrice': 1,
+      'pointAdvice.action': 1, 'pointAdvice.actionData': 1,
+    },
+    { sort: { date: 1, scrapedAt: 1 } }
+  ).lean();
+  // 近 7 天 records（新引擎的 7 天统计语义）：取主形态记录，无则回退全量
+  const recent7dMain = historyRows.filter(r => r.date >= since7d && isMainFormRecord(r));
+  const recent7d = (recent7dMain.length ? recent7dMain : historyRows.filter(r => r.date >= since7d));
   const nearbyBase = buildNearbyDisplayRows(selected, monitorItem, hotelId, selected?.scrapedAt || null, 3);
 
   const nearbyHotelIds = nearbyBase.map((x) => x.hotelId).filter(Boolean);
@@ -712,7 +748,25 @@ export async function buildDetailForHotel(user, hotelId, planDef, statusItem = {
   const compareSignals = compareData ? extractSignalsFromCompare(compareData) : null;
   // v2 M4：competition 配置节传入 adviceCore（Admin 可调：机会数/集体降价家数/超车谨慎开关）
   const competitionConfig = ruleConfig?.competition || undefined;
-  const rangeBaseAdvice = buildRangeAdviceCore('future7d', recordsOut, futurePrices, dynamicThresholds, { compareSignals, competitionConfig });
+  // H5 引擎统一（2026-10-19）：主建议改用价格信号引擎（与机器人/采集端同一套决策口径）
+  const rangeBaseAdvice = buildAiAdvice(recent7d, {
+    rooms: selected?.rooms || [],
+    nearby: (selected?.nearby || []).map(n => ({ name: n.name, minPrice: n.minPrice })),
+    futurePrices: futurePrices || [],
+    history: historyRows,
+  });
+  // 兼容层：H5 卡片仍展示远期库存（旧引擎计算的字段，新引擎不含）
+  const legacyRange = buildRangeAdviceCore('future7d', recordsOut, futurePrices, dynamicThresholds, { compareSignals, competitionConfig });
+  const mergedBaseAdvice = {
+    ...rangeBaseAdvice,
+    scope: 'future7d',
+    basis: {
+      ...(rangeBaseAdvice.basis || {}),
+      ...(legacyRange.basis?.futureSoldOutAvg != null ? { futureSoldOutAvg: legacyRange.basis.futureSoldOutAvg } : {}),
+      ...(legacyRange.basis?.futureStockAvg != null ? { futureStockAvg: legacyRange.basis.futureStockAvg } : {}),
+      ...(legacyRange.basis?.futureDelta != null && rangeBaseAdvice.basis?.futureDelta == null ? { futureDelta: legacyRange.basis.futureDelta } : {}),
+    },
+  };
   const rangeAdvice = await applyLlmAdviceIfEnabled({
     scope: 'future7d',
     hotel: {
@@ -721,7 +775,7 @@ export async function buildDetailForHotel(user, hotelId, planDef, statusItem = {
       roomCount: hotelMeta.roomCount,
       renovationTime: hotelMeta.renovationTime || '',
     },
-    baseAdvice: rangeBaseAdvice,
+    baseAdvice: mergedBaseAdvice,
     extra: {
       futurePrices: (futurePrices || []).slice(0, 7),
       slot: selected?.scrapedAt || null,

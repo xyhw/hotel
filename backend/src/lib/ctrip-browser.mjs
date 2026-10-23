@@ -74,25 +74,51 @@ export function parseRoomListResponse(json) {
   const physById = new Map(physList.map((p) => [String(p?.id ?? ''), p]));
 
   let hiddenCount = 0;
-  const rooms = sales.map((sale) => {
+  // 房型聚合：按 physicalRoomId（或房型名称）将售卖方案归组，避免同名房型重复刷屏，对齐锦江/华住模型
+  const groupedRooms = new Map();
+
+  for (const sale of sales) {
     const bsi = sale?.bookingStatusInfo || {};
     const pi = sale?.priceInfo || {};
-    const phys = physById.get(String(sale?.physicalRoomId ?? '')) || {};
+    const physId = String(sale?.physicalRoomId ?? '').trim();
+    const phys = physById.get(physId) || {};
 
     const stock = deriveRoomStock(bsi);
     const { price, hidden } = deriveRoomPrice(bsi, pi);
     if (hidden && stock > 0) hiddenCount++;
 
-    return {
-      roomType: String(phys.name || sale?.name || '').trim() || '未知房型',
-      area: String(phys.areaInfo?.title || ''),
-      bedType: String(phys.bedInfo?.title || ''),
-      window: String(phys.windowInfo?.title || ''),
-      floor: String(phys.floorInfo?.title || ''),
-      maxRoom: stock,
-      rates: [{ name: deriveRatePlanName(sale), price, quota: stock }],
+    const roomType = String(phys.name || sale?.name || '').trim() || '未知房型';
+    const groupKey = physId || roomType;
+
+    const rate = {
+      name: deriveRatePlanName(sale),
+      price,
+      quota: stock,
     };
-  });
+
+    let existing = groupedRooms.get(groupKey);
+    if (!existing) {
+      existing = {
+        roomType,
+        area: String(phys.areaInfo?.title || ''),
+        bedType: String(phys.bedInfo?.title || ''),
+        window: String(phys.windowInfo?.title || ''),
+        floor: String(phys.floorInfo?.title || ''),
+        maxRoom: stock,
+        rates: [],
+      };
+      groupedRooms.set(groupKey, existing);
+    } else {
+      existing.maxRoom = Math.max(existing.maxRoom, stock);
+      if (!existing.area && phys.areaInfo?.title) existing.area = String(phys.areaInfo.title);
+      if (!existing.bedType && phys.bedInfo?.title) existing.bedType = String(phys.bedInfo.title);
+      if (!existing.window && phys.windowInfo?.title) existing.window = String(phys.windowInfo.title);
+      if (!existing.floor && phys.floorInfo?.title) existing.floor = String(phys.floorInfo.title);
+    }
+    existing.rates.push(rate);
+  }
+
+  const rooms = [...groupedRooms.values()];
 
   // 登录门禁：任一在售方案价格被隐藏（价格层由服务端按登录态下发，属全局门禁）
   const loginWall =

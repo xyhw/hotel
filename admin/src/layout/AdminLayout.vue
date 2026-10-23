@@ -73,6 +73,7 @@ import { adminModules } from '../navigation/modules'
 import {
   ArrowDown,
   Bell,
+  ChatDotRound,
   ChatRound,
   Coin,
   DataLine,
@@ -95,6 +96,7 @@ const navItems = adminModules
 const iconMap = {
   ArrowDown,
   Bell,
+  ChatDotRound,
   ChatRound,
   Coin,
   DataLine,

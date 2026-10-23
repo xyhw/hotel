@@ -21,6 +21,7 @@ export const HANDLED_INTENT_KEYS = new Set([
   'competitor',
   'alerts',
   'advice',
+  'advice_review',
   'myhotels',
   'all_hotels',
   'chat_hotels',
@@ -35,6 +36,7 @@ export const HANDLED_INTENT_KEYS = new Set([
   'hotel_remove',
   'competitor_add',
   'competitor_remove',
+  'profile_rename',
   'bind',
   'unbind',
   'help',
@@ -892,15 +894,56 @@ function adviceRuleLines(a) {
     lines.push(`这一周平均每天卖掉 ${Math.round(basis.soldOutAvg)}%，需求热度不低`);
   }
   if (signals.includes('nearbyAvg') && basis.nearbyAvg != null) {
-    const gap = basis.gapVsNearby;
-    if (gap != null) {
-      lines.push(gap < 0
-        ? `你的价格比周围对手均价便宜 ¥${Math.round(Math.abs(gap))}`
-        : `你的价格比周围对手均价贵 ¥${Math.round(gap)}`);
+    // gapPrice 是金额差（¥）；旧代码把 gapVsNearby 百分比当金额展示，会报错「便宜 ¥16」实际是 16%
+    const gapPrice = basis.gapPrice;
+    if (gapPrice != null) {
+      lines.push(gapPrice < 0
+        ? `你的价格比周围对手便宜 ¥${Math.round(Math.abs(gapPrice))}`
+        : gapPrice > 0
+          ? `你的价格比周围对手贵 ¥${Math.round(gapPrice)}`
+          : '你的价格和周围对手持平');
+    } else {
+      const gap = basis.gapVsNearby;
+      if (gap != null) {
+        lines.push(gap < 0
+          ? `你的价格比周围对手便宜约 ${Math.round(Math.abs(gap))}%`
+          : gap > 0
+            ? `你的价格比周围对手贵约 ${Math.round(gap)}%`
+            : '你的价格和周围对手持平');
+      }
     }
   }
   if (signals.includes('volatility') && basis.volatility != null) {
     lines.push(basis.volatility >= 15 ? '最近价格变动比较大，建议按天盯' : '最近价格很稳，不用天天调');
+  }
+  if (basis.weekendPremium != null && basis.weekendPremium >= 15) {
+    lines.push(`未来周末均价相比平日有约 ${Math.round(basis.weekendPremium)}% 的溢价需求`);
+  }
+  if (basis.futureDelta != null && Math.abs(basis.futureDelta) >= 10) {
+    lines.push(basis.futureDelta > 0
+      ? `未来几天远期预订价格整体看涨（约 +${Math.round(basis.futureDelta)}%）`
+      : `未来几天远期预订价格整体走低（约 ${Math.round(basis.futureDelta)}%）`);
+  }
+  // —— 新信号翻译（2026-10-19）：新决策分支（防价格战/旺日提价/乘势保价等）的触发依据 ——
+  if (signals.includes('marketCooling') && basis.marketTrendPct != null) {
+    lines.push(`对手最近在集体降价（约 ${Math.round(Math.abs(basis.marketTrendPct))}%）`);
+  }
+  if (signals.includes('marketWarming') && basis.marketTrendPct != null) {
+    lines.push(`对手最近在集体涨价（约 +${Math.round(basis.marketTrendPct)}%）`);
+  }
+  if (signals.includes('selfHigh') && basis.selfPercentile != null) {
+    lines.push(`你的价格挂在自己近一月的高位（第 ${Math.round(basis.selfPercentile)} 个百分位）`);
+  }
+  if (signals.includes('selfLow') && basis.selfPercentile != null) {
+    lines.push(`你的价格在近一月的低位（第 ${Math.round(basis.selfPercentile)} 个百分位）`);
+  }
+  if (signals.includes('allUndercut') && basis.undercutCount != null) {
+    lines.push(`圈内 ${Math.round(basis.undercutCount)} 家对手全部比你便宜`);
+  } else if (signals.includes('undercut') && basis.undercutCount != null) {
+    lines.push(`圈内 ${Math.round(basis.undercutCount)} 家对手比你便宜`);
+  }
+  if (signals.includes('dowPeak')) {
+    lines.push('今天或明天是你店里的旺日，历史均价明显偏高');
   }
   return lines;
 }
@@ -960,6 +1003,32 @@ function fmtAdviceBlock(a, binding) {
     '',
     a.generatedAt ? `（基于${relTime(a.generatedAt)}的采集数据）` : '（建议仅供参考）',
     '💡 这么做：按上面方向执行后，回复「竞对」验证对手是否跟进',
+  ].join('\n'), 24);
+}
+
+// 建议复盘:过去 30 天建议的方向命中率统计(buildAdviceScorecard 的人话渲染)。
+// 命中/未命中都如实展示——建议可验证是这套系统的信任基石。
+function fmtScorecardBlock(sc, binding) {
+  const hotel = binding?.hotelName || sc?.hotelName || '';
+  if (!sc || !sc.reviewableDays) {
+    return noData('📊', '建议复盘', hotel, '攒够 3 天以上的建议后，回复「复盘」看方向命中率');
+  }
+  const dirText = { up: '提价', down: '降价', hold: '稳价', hold_or_up: '顶价' };
+  const dirLines = Object.entries(sc.byDirection || {})
+    .filter(([, v]) => v && v.total > 0)
+    .map(([k, v]) => `- ${dirText[k] || k}：${v.hits}/${v.total} 次方向对`);
+  const missLines = (sc.recentMisses || []).slice(0, 3)
+    .map((m) => `- ${m.date} 建议${dirText[m.direction] || m.direction}，后来${
+      m.changePct > 0 ? `涨了 ${m.changePct}%` : m.changePct < 0 ? `跌了 ${Math.abs(m.changePct)}%` : '价格没动'
+    }`);
+  return truncateLines([
+    `**📊 建议复盘** · ${hotel}`,
+    `- 过去 ${sc.windowDays} 天：${sc.totalAdviceDays} 天有建议，${sc.reviewableDays} 天可回看`,
+    `- 方向命中率：${sc.hits}/${sc.reviewableDays}（${sc.hitRate}%）`,
+    ...(dirLines.length ? ['', '**分方向**', ...dirLines] : []),
+    ...(missLines.length ? ['', '**最近没说准的**', ...missLines] : []),
+    '',
+    '（口径：建议后 3 天内价格走势与建议方向一致算对）',
   ].join('\n'), 24);
 }
 
@@ -1263,6 +1332,12 @@ export async function handleAibotCommand(frameInfo, deps) {
       case 'advice': {
         const a = typeof deps.getAdvice === 'function' ? await deps.getAdvice(binding.userId, binding.hotelId) : null;
         return { kind: 'reply', content: fmtAdviceBlock(a, binding) };
+      }
+      case 'advice_review': {
+        const sc = typeof deps.getAdviceScorecard === 'function'
+          ? await deps.getAdviceScorecard(binding.userId, binding.hotelId)
+          : null;
+        return { kind: 'reply', content: fmtScorecardBlock(sc, binding) };
       }
       case 'competitor': {
         const c = await deps.getCompetitorCompare(binding.userId, binding.hotelId);
@@ -1574,20 +1649,40 @@ export async function handleAibotCommand(frameInfo, deps) {
 // 与群聊严格分离:群聊 = 一店一群(chatid 维度),单聊 = 一个人(wecomUserid 维度)。
 // 身份来自 AibotIdentity(botRef × wecomUserid),不依赖任何群绑定。
 
-// 冷启动引导(未配对):先给价值说明,再给配对步骤。
-// 依据:企微用户私聊机器人时没有任何上下文,一上来就要求发口令会劝退。
-export const SINGLE_PAIR_GUIDE = [
-  '**👋 我是 HotelRadar 酒店助手**',
-  '',
-  '我可以帮你盯房价、看库存、比竞对、收告警，还能让 AI 给调价建议。',
-  '',
-  '**先完成配对（只需一次）**',
-  '1. 打开手机端「我的」→「智能机器人」',
-  '2. 点「生成配对口令」，得到形如 `HR-XXXXXX` 的口令',
-  '3. 把口令直接发给我',
-  '',
-  '💡 配对后你可以直接说：「全部门店」「价格」「告警」「建议」',
+// 冷启动引导(未配对/进会话主动推送):价值一句话 + 第一步选集团。
+// 2026-10-22 改版:不再问「怎么称呼您」——账号由平台身份 ID 静默代建
+// (飞书 fs_<openId> / 企微 wx_<userid>,天然唯一),用户名与平台身份强绑定;
+// 称呼想改随时「改名 xx」。
+// 该文案两处消费:① p2p_chat_create 事件进会话主动推送 ② 未配对首条消息兜底回复。
+export const PROVIDER_CHOICE_MENU = [
+  '**第 1 步 · 选择您的酒店集团**（直接回复数字）：',
+  '1. 华住集团（全季、汉庭、桔子、海友）',
+  '2. 锦江集团（维也纳、丽枫、喆啡）',
+  '3. 携程（亚朵、如家及其他品牌/单体酒店）',
 ].join('\n');
+
+export const SINGLE_PAIR_GUIDE = [
+  '**👋 欢迎使用 HotelRadar 酒店盯盘助手**',
+  '',
+  '我是您的 24 小时价格哨兵：自动盯房价、比周边竞对、秒级推送预警，每天为您输出 AI 调价与收益决策。',
+  '',
+  '添加您的第一家监控酒店只需 3 步，现在开始：',
+  '',
+  PROVIDER_CHOICE_MENU,
+  '',
+  '💡 也支持一句话直达，例如「添加酒店 全季 郑州绿博大道店」。',
+  '💡 已有 App 账号的老用户，可直接发送 `HR-XXXXXX` 配对口令绑定。',
+].join('\n');
+
+// 集团选择宽松识别(onboarding 首步与漏斗第 1 阶段共用):
+// 支持数字序号(1/2/3)或品牌名(华住/锦江/携程/单体/其他)。
+function parseProviderChoice(input) {
+  const text = String(input || '').trim();
+  if (/^1|华住/.test(text)) return { providerId: 'huazhu', providerLabel: '华住' };
+  if (/^2|锦江/.test(text)) return { providerId: 'jinjiang', providerLabel: '锦江' };
+  if (/^3|携程|单体|其他/.test(text)) return { providerId: 'ctrip', providerLabel: '携程' };
+  return null;
+}
 
 // 单聊屏蔽的群语义指令(单聊无「群」,这些指令在单聊无意义)
 const GROUP_ONLY_INTENTS = new Set([
@@ -1662,6 +1757,11 @@ async function runSingleHotelIntent(intent, identity, deps, target) {
         ? await deps.getAdvice(identity.userId, target.hotelId) : null;
       return fmtAdviceBlock(a, target);
     }
+    case 'advice_review': {
+      const sc = typeof deps.getAdviceScorecard === 'function'
+        ? await deps.getAdviceScorecard(identity.userId, target.hotelId) : null;
+      return fmtScorecardBlock(sc, target);
+    }
     case 'alerts': {
       const alerts = await deps.getRecentAlerts(identity.userId, target.hotelId, 5);
       return fmtAlertsBlock(alerts, target);
@@ -1675,7 +1775,15 @@ async function runSingleHotelIntent(intent, identity, deps, target) {
       const r = typeof deps.triggerScrapeNow === 'function'
         ? await deps.triggerScrapeNow(identity.userId, target.hotelId) : null;
       if (r?.ok) scrapeNowMark(identity.userId, nowMs);
-      return fmtScrapeNowBlock(r, target.hotelName);
+      let ctripHint = '';
+      if (r?.ok && (String(target.providerId || '') === 'ctrip' || String(target.hotelId || '').startsWith('ctrip:'))) {
+        const cs = typeof deps.getCtripSessionStatus === 'function'
+          ? await deps.getCtripSessionStatus(identity.userId).catch(() => null) : null;
+        if (!cs || cs.status !== 'active') {
+          ctripHint = '\n\n🔑 携程渠道需扫码登录后才能采集；若未收到绑定二维码，请回复「采集」重试或联系管理员。';
+        }
+      }
+      return fmtScrapeNowBlock(r, target.hotelName) + ctripHint;
     }
     case 'overview': {
       const o = typeof deps.getOverview === 'function'
@@ -1711,6 +1819,7 @@ function singleHelpText() {
     '- 竞对 —— 周边比价与位置点评',
     '- 告警 —— 最近预警与处理优先级',
     '- 建议 —— AI 调价参考',
+    '- 复盘 —— 过去 30 天建议的方向命中率',
     '',
     '⚙️ **设置**',
     '- 告警设置 —— 查看/切换告警通知模式（双通知 / 仅群通知）',
@@ -1721,6 +1830,7 @@ function singleHelpText() {
     '- 移除酒店 —— 移除名下门店（需二次确认）',
     '- 添加竞对 —— 搜索并加入当前门店的竞争圈（计名额/冷却）',
     '- 移除竞对 —— 从当前门店的竞争圈移除对手（需二次确认）',
+    '- 改名 xx —— 修改机器人对您的称呼',
     '',
     '💡 绑定门店、切换门店等群指令，请在门店群内 @机器人 使用',
   ].join('\n');
@@ -1744,10 +1854,20 @@ export async function handleSingleChat(frameInfo, deps) {
 
 // 单聊指令分发(已配对走人视角指令集,未配对走冷启动引导)
 async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') {
-  // 未配对:先尝试口令配对,再回落冷启动引导
+  const raw = frameInfo?.frame?.body?.text?.content || '';
+  const text = String(raw || '').trim();
+
+  // 未配对:先尝试口令配对,再看是否处于多轮注册会话中,最后进入冷启动
   if (!identity) {
-    const raw = frameInfo?.frame?.body?.text?.content || '';
     const userid = frameInfo?.frame?.body?.from?.userid;
+
+    // 1. 全局「取消」
+    if (/^(取消|算了|退出)$/.test(text.replace(/\s+/g, ''))) {
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, [], { onboarding_step: null });
+      return { kind: 'reply', content: '已取消操作。如需重新开始，请随时给我发任意消息。' };
+    }
+
+    // 2. 老用户口令配对优先级最高
     const normalized = normalizeBindingCode(raw);
     if (normalized && userid) {
       const hash = hashBindingCode(normalized);
@@ -1764,6 +1884,7 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
             '- 「全部门店」—— 看所有门店今日情况，回复序号可下钻单店',
             '- 「告警」—— 看最近预警与处理建议',
             '- 「建议」—— 让 AI 结合竞对给调价参考',
+            '- 「复盘」—— 看过去 30 天建议的方向命中率',
             '',
             '💡 门店群里的「绑定 / 切换」指令在群里用，这里负责随时查数据',
           ].join('\n'),
@@ -1771,11 +1892,60 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
       }
       return { kind: 'reply', content: '口令无效或已过期，请在 App 重新生成后再发给我。' };
     }
-    return { kind: 'reply', content: SINGLE_PAIR_GUIDE };
-  }
 
-  const raw = frameInfo?.frame?.body?.text?.content || '';
-  const text = String(raw || '').trim();
+    // 3. 零门槛静默建号：用户名从平台身份 ID 自动派生(fs_<openId>/wx_<userid>)，不再问称呼。
+    //    建号后首条消息智能分流：① 集团选择 → 直接进漏斗第 2 阶；② 「添加酒店…」→ 顺流落入智能穿透；
+    //    ③ 其余(你好/在吗等) → 确认建号 + 第一步选集团引导。
+    if (typeof deps.registerUserByBot === 'function' && userid) {
+      const regRes = await deps.registerUserByBot({
+        username: '', // 留空 = 自动模式：从平台 ID 派生，与身份强绑定
+        platform: frameInfo.platform || 'wecom',
+        openId: userid,
+        unionId: frameInfo.feishuUnionId || '',
+        botId: frameInfo.botId,
+      });
+      if (!regRes?.ok || !regRes?.identity) {
+        return { kind: 'reply', content: '账号创建遇到一点小问题，请稍后再试或回复「取消」。' };
+      }
+      identity = regRes.identity; // 立即提升为已激活身份
+      const createdLine = '✅ 专属账号已创建，已自动绑定您的平台身份（称呼随时可发「改名 xx」修改）。';
+      // 分流顺序：hotel_add 智能穿透 > 集团选择 > 寒暄引导。
+      // （品牌词如「全季」会同时命中集团选择，必须让「添加酒店 全季 郑州…」优先走一句话直达）
+      if (parseIntent(text).intent === 'hotel_add') {
+        // ② hotel_add：不设漏斗状态，顺流落入下方智能穿透分支处理本条消息
+      } else {
+        const providerChoice = parseProviderChoice(text);
+        if (providerChoice) {
+          // ① 首条消息就是集团选择：建号 + 选平台一步完成，直接问城市
+          rememberSingleMenu(frameInfo?.botId, wecomUserid, [], {
+            onboarding_step: 'ask_city',
+            providerId: providerChoice.providerId,
+            providerLabel: providerChoice.providerLabel,
+            userId: identity.userId,
+          });
+          return {
+            kind: 'reply',
+            content: [
+              createdLine,
+              `✅ 已选平台：${providerChoice.providerLabel}`,
+              '',
+              '**请问分店位于哪个城市？**',
+              '👉 请直接回复城市名称（例如：郑州、杭州、上海）：',
+            ].join('\n'),
+          };
+        }
+        // ③ 寒暄/其他：确认建号 + 第一步引导，后续消息交给漏斗状态机
+        rememberSingleMenu(frameInfo?.botId, wecomUserid, [], {
+          onboarding_step: 'ask_provider',
+          userId: identity.userId,
+        });
+        return { kind: 'reply', content: [createdLine, '', PROVIDER_CHOICE_MENU].join('\n') };
+      }
+    } else {
+      // 兑底：注册依赖缺失时至少给出价值引导
+      return { kind: 'reply', content: SINGLE_PAIR_GUIDE };
+    }
+  }
 
   // 「全部门店概览」优先匹配:由 listAllHotelsOverview 提供数据,逐店一行
   if (/全部门店|所有门店|门店概览/.test(text)) {
@@ -1803,6 +1973,162 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
   // 企微二期 P0-3:多轮状态消费(确认/取消/action 序号)优先于普通下钻。
   // 单聊会话只有本人,无发起人校验问题;其余消息静默覆盖悬挂状态(§5.1)。
   const sess = takeSingleMenu(frameInfo?.botId, wecomUserid);
+
+  // ============ Onboarding 三阶搜店添加状态机 (已建号活跃用户) ============
+  if (sess?.onboarding_step) {
+    if (/^(取消|算了|退出)$/.test(text.replace(/\s+/g, ''))) {
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, [], { onboarding_step: null });
+      return { kind: 'reply', content: '已取消操作。如需添加酒店，请随时回复「添加酒店」。' };
+    }
+
+    // 阶段 1: 选集团 (ask_provider)
+    if (sess.onboarding_step === 'ask_provider') {
+      const providerChoice = parseProviderChoice(text);
+      if (providerChoice) {
+        rememberSingleMenu(frameInfo?.botId, wecomUserid, [], {
+          ...sess,
+          onboarding_step: 'ask_city',
+          providerId: providerChoice.providerId,
+          providerLabel: providerChoice.providerLabel,
+        });
+        return {
+          kind: 'reply',
+          content: [
+            `✅ 已选平台：${providerChoice.providerLabel}`,
+            '',
+            '**请问分店位于哪个城市？**',
+            '👉 请直接回复城市名称（例如：郑州、杭州、上海）：',
+          ].join('\n'),
+        };
+      }
+      return {
+        kind: 'reply',
+        content: [
+          '⚠️ 请回复对应的数字序号选择平台或集团：',
+          '1. 华住集团（全季、汉庭、桔子等）',
+          '2. 锦江集团（维也纳、丽枫、喆啡等）',
+          '3. 携程（单体酒店、亚朵、如家等）',
+          '',
+          '回复「取消」可退出。',
+        ].join('\n'),
+      };
+    }
+
+    // 阶段 2: 选城市 (ask_city)
+    if (sess.onboarding_step === 'ask_city') {
+      const city = text.replace(/(市|省)$/, '').trim();
+      if (!city || city.length < 2 || city.length > 10) {
+        return { kind: 'reply', content: '请输入正确的城市名（例如：郑州、杭州）：' };
+      }
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, [], {
+        ...sess,
+        onboarding_step: 'ask_hotel_kw',
+        city,
+      });
+      return {
+        kind: 'reply',
+        content: [
+          `📍 已选城市：${city}`,
+          '',
+          '**请输入分店名称或地标关键词：**',
+          '👉 例如：绿博大道、东站、二七广场',
+        ].join('\n'),
+      };
+    }
+
+    // 阶段 3: 输店名并搜索 (ask_hotel_kw)
+    if (sess.onboarding_step === 'ask_hotel_kw') {
+      const kw = text.trim();
+      if (!kw) return { kind: 'reply', content: '请输入分店名称或关键词进行搜索：' };
+      if (typeof deps.searchHotelRows !== 'function') {
+        return { kind: 'reply', content: '搜索服务暂不可用，请稍后再试。' };
+      }
+      const r = await deps.searchHotelRows(identity.userId, kw, sess.city, sess.providerId);
+      if (!r?.ok || !r.rows?.length) {
+        return {
+          kind: 'reply',
+          content: `🔍 在 ${sess.city} 未找到与“${kw}”相关的 ${sess.providerLabel} 酒店。\n请检查是否有错别字，直接重新输入关键词搜索，或回复「取消」退出。`,
+        };
+      }
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, r.rows, {
+        ...sess,
+        onboarding_step: 'select_hotel_idx',
+        rows: r.rows,
+      });
+      const lines = [
+        `🔍 为您在 **${sess.city}** 找到以下 **${sess.providerLabel}** 旗下酒店：`,
+        '',
+      ];
+      for (let i = 0; i < r.rows.length; i++) {
+        lines.push(`${i + 1}. ${r.rows[i].name}`);
+      }
+      lines.push('', '👉 请回复数字序号（如 1）确认添加该酒店；回复「取消」放弃。');
+      return { kind: 'reply', content: lines.join('\n') };
+    }
+
+    // 阶段 4: 选择序号添加酒店 (select_hotel_idx)
+    if (sess.onboarding_step === 'select_hotel_idx') {
+      const aDrill = splitDrillNumber(text);
+      if (aDrill && sess.rows?.length) {
+        const idx = aDrill.n - 1;
+        if (idx < 0 || idx >= sess.rows.length) {
+          return { kind: 'reply', content: `序号超出范围（共 ${sess.rows.length} 项），请回复数字序号或回复「取消」。` };
+        }
+        const picked = sess.rows[idx];
+        rememberSingleMenu(frameInfo?.botId, wecomUserid, [], { onboarding_step: null });
+        if (typeof deps.addMonitorHotel === 'function') {
+          const addRes = await deps.addMonitorHotel(identity.userId, picked);
+          if (addRes?.ok) {
+            // 顺便尝试查一次今日价格作为见面礼
+            let priceSnippet = '';
+            if (typeof deps.getTodayPrice === 'function') {
+              try {
+                const tp = await deps.getTodayPrice(identity.userId, picked.hotelId);
+                if (tp?.minPrice) {
+                  priceSnippet = `\n· **今日最低挂牌**：¥${Math.round(tp.minPrice)}`;
+                }
+              } catch {
+                // 忽略首采即时读取异常，不阻塞添加成功的主流程
+              }
+            }
+            // 携程渠道感知：登录态不可用时在添加成功的当下就告知用户（修复「搜索不需要登录态、
+            // 采集需要，但用户毫不知情直到数据缺失」的断层；二维码由 daemon 添加时主动推送）
+            let ctripHint = '';
+            if (String(picked.providerId || '') === 'ctrip' || String(picked.hotelId || '').startsWith('ctrip:')) {
+              let cs = null;
+              if (typeof deps.getCtripSessionStatus === 'function') {
+                cs = await deps.getCtripSessionStatus(identity.userId).catch(() => null);
+              }
+              if (!cs || cs.status !== 'active') {
+                ctripHint = cs?.status === 'rebinding'
+                  ? '\n🔑 携程渠道需扫码登录后才能采集，**绑定二维码已推送到本会话**，请在 7 分钟内扫码完成。'
+                  : '\n🔑 携程渠道需扫码登录后才能采集，**绑定二维码稍后会推送到本会话**，请留意并在 7 分钟内扫码完成；期间华住/锦江等直连渠道不受影响。';
+              }
+            }
+            return {
+              kind: 'reply',
+              content: [
+                `🎉 **成功添加监控酒店：${picked.name}！**`,
+                '已为您自动完成基线建档与首期数据抓取。',
+                priceSnippet ? `\n📊 【今日盘口速报】${priceSnippet}` : '',
+                ctripHint,
+                '',
+                '💡 **现在您可以在这里直接发指令查数据：**',
+                '- 「价格」/「库存」—— 查看本店各房型今日售价与房态',
+                '- 「未来」—— 查看未来 7 天走势与周末溢价',
+                '- 「竞对」—— 查看周边对手价格与竞争圈差价',
+                '- 「建议」—— 查看 AI 调价决策与时机触发器',
+                '- 「改名 xx」—— 修改机器人对您的称呼',
+              ].filter(Boolean).join('\n'),
+            };
+          }
+          return { kind: 'reply', content: fmtHotelAddResult(addRes) };
+        }
+      }
+      return { kind: 'reply', content: '请回复数字序号确认添加，或回复「取消」。' };
+    }
+  }
+
   if (sess?.pendingAction && /^(确认|确定|取消|算了)$/.test(text.replace(/\s+/g, ''))) {
     if (/^(取消|算了)$/.test(text.replace(/\s+/g, ''))) {
       sess.pendingAction = null;
@@ -1876,21 +2202,24 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
   // 简版下钻:「3」「3 价格」「价格3」命中上一次「全部门店」列表;
   // 会话记住「当前选中门店」,后续裸功能词(如「价格」)也查这家
   const drill = splitDrillNumber(text);
-  if (drill && sess) {
-    const idx = drill.n - 1;
-    if (idx >= sess.rows.length) {
-      return { kind: 'reply', content: `序号超出范围（共 ${sess.rows.length} 家），回复「全部门店」可重新查看。` };
-    }
-    const picked = sess.rows[idx];
-    const targetCtx = { hotelName: picked.hotelName || picked.hotelId, hotelId: picked.hotelId };
+  if (drill && sess && sess.rows?.length > 0) {
     const restIntent = drill.rest ? parseIntent(drill.rest).intent : 'overview';
-    const block = await runSingleHotelIntent(restIntent, identity, deps, targetCtx);
-    if (block != null) {
-      sess.current = idx;
-      sess.ts = Date.now(); // 命中续期:会话内继续聊不中断
-      return { kind: 'reply', content: block };
+    // 若整句命中群语义指令（如「绑定 HR-xxx」），优先受群语义拦截，不能当作序号下钻
+    if (!GROUP_ONLY_INTENTS.has(parseIntent(text).intent)) {
+      const idx = drill.n - 1;
+      if (idx >= sess.rows.length) {
+        return { kind: 'reply', content: `序号超出范围（共 ${sess.rows.length} 家），回复「全部门店」可重新查看。` };
+      }
+      const picked = sess.rows[idx];
+      const targetCtx = { hotelName: picked.hotelName || picked.hotelId, hotelId: picked.hotelId };
+      const block = await runSingleHotelIntent(restIntent, identity, deps, targetCtx);
+      if (block != null) {
+        sess.current = idx;
+        sess.ts = Date.now(); // 命中续期:会话内继续聊不中断
+        return { kind: 'reply', content: block };
+      }
+      // 功能词不可识别:落回正常解析,且不设置当前门店
     }
-    // 功能词不可识别:落回正常解析,且不设置当前门店
   }
 
   const { intent } = parseIntent(text);
@@ -1926,17 +2255,139 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     return { kind: 'reply', content: fmtMyPlanBlock(plan) };
   }
 
-  if (intent === 'hotel_add') {
-    // 企微二期 P0-3:搜索酒店→多轮序号选择→添加到本人账号(同 H5 口径)
-    if (typeof deps.searchHotelRows !== 'function') {
-      return { kind: 'reply', content: '暂不支持该指令。' };
+  if (intent === 'profile_rename') {
+    // 「改名 xx」：更新展示称呼。登录名(username)不动，与平台身份的绑定不受影响。
+    const newName = text
+      .replace(/^(?:改名|改称呼|修改称呼|叫我)[\s:：，,]*/, '')
+      .replace(/[\s\r\n]+/g, '')
+      .trim();
+    if (!newName || newName.length < 2 || newName.length > 20) {
+      return {
+        kind: 'reply',
+        content: [
+          '请告诉我您想使用的称呼，格式：**改名 xx**（例如：`改名 张店长`）',
+          '称呼仅用于展示问候，不影响账号与数据。',
+        ].join('\n'),
+      };
     }
-    const kw = stripIntentKeyword(text, 'hotel_add');
-    const r = await deps.searchHotelRows(identity.userId, kw);
+    if (typeof deps.updateUserNickname !== 'function') {
+      return { kind: 'reply', content: '改名服务暂不可用，请稍后再试。' };
+    }
+    const r = await deps.updateUserNickname(identity.userId, newName);
     if (r?.ok) {
-      rememberSingleMenu(frameInfo?.botId, wecomUserid, r.rows, { action: 'hotel_add', pendingAction: null });
+      return { kind: 'reply', content: `✅ 好的，以后就叫您「${r.nickname}」了！` };
     }
-    return { kind: 'reply', content: fmtHotelAddSearchList(r, kw) };
+    return { kind: 'reply', content: r?.error === 'invalid_nickname' ? '称呼长度需在 2 到 20 个字之间，请重新回复：**改名 xx**' : '改名遇到一点小问题，请稍后再试。' };
+  }
+
+  if (intent === 'hotel_add') {
+    // 无论是单发「添加酒店」还是带词「添加亚朵酒店郑州八大街店」，均进入三阶漏斗
+    const rawKw = stripIntentKeyword(text, 'hotel_add').trim();
+    // 智能提取：若用户直接说了集团（华住/锦江/携程/亚朵等），智能初筛
+    let detectedProvider = '';
+    let detectedLabel = '';
+    let cleanKw = rawKw;
+    if (/华住|全季|汉庭|桔子|海友/.test(cleanKw)) {
+      detectedProvider = 'huazhu';
+      detectedLabel = '华住';
+    } else if (/锦江|维也纳|丽枫|喆啡/.test(cleanKw)) {
+      detectedProvider = 'jinjiang';
+      detectedLabel = '锦江';
+    } else if (/携程|亚朵|如家|单体|美居/.test(cleanKw)) {
+      detectedProvider = 'ctrip';
+      detectedLabel = '携程';
+    }
+
+    if (detectedProvider) {
+      // 提取城市与分店
+      let detectedCity = '';
+      const cityMatch = cleanKw.match(/(郑州|杭州|上海|北京|广州|深圳|洛阳|开封|西安|成都|武汉|南京|苏州|长沙|青岛|天津|重庆)/);
+      if (cityMatch) {
+        detectedCity = cityMatch[1];
+        cleanKw = cleanKw.replace(detectedCity, '').trim();
+      }
+      cleanKw = cleanKw.replace(/^(华住|锦江|携程|全季|汉庭|亚朵|维也纳|酒店)[\s:：]?/g, '').trim() || rawKw;
+
+      if (!detectedCity) {
+        // 如果用户名下已有店，或者默认带词老逻辑：尝试直搜一次
+        const rDirect = await deps.searchHotelRows(identity.userId, cleanKw || rawKw);
+        if (rDirect?.ok && rDirect.rows?.length) {
+          rememberSingleMenu(frameInfo?.botId, wecomUserid, rDirect.rows, { action: 'hotel_add', pendingAction: null });
+          return { kind: 'reply', content: fmtHotelAddSearchList(rDirect, cleanKw || rawKw) };
+        }
+      }
+
+      if (detectedCity && cleanKw) {
+        // 三要素齐全（集团、城市、店名关键词），直接发起检索！
+        const r = await deps.searchHotelRows(identity.userId, cleanKw, detectedCity, detectedProvider);
+        if (r?.ok && r.rows?.length) {
+          rememberSingleMenu(frameInfo?.botId, wecomUserid, r.rows, {
+            onboarding_step: 'select_hotel_idx',
+            rows: r.rows,
+            city: detectedCity,
+            providerId: detectedProvider,
+            providerLabel: detectedLabel,
+          });
+          const lines = [
+            `🔍 为您在 **${detectedCity}** 找到以下 **${detectedLabel}** 旗下酒店：`,
+            '',
+          ];
+          for (let i = 0; i < r.rows.length; i++) {
+            lines.push(`${i + 1}. ${r.rows[i].name}`);
+          }
+          lines.push('', '👉 请回复数字序号（如 1）确认添加该酒店；回复「取消」放弃。');
+          return { kind: 'reply', content: lines.join('\n') };
+        }
+      }
+
+      if (detectedCity) {
+        rememberSingleMenu(frameInfo?.botId, wecomUserid, [], {
+          onboarding_step: 'ask_hotel_kw',
+          providerId: detectedProvider,
+          providerLabel: detectedLabel,
+          city: detectedCity,
+        });
+        return {
+          kind: 'reply',
+          content: [
+            `📍 已锁定：${detectedLabel} · ${detectedCity}`,
+            '',
+            '**请输入分店名称或地标关键词：**',
+            '👉 例如：八大街、高铁站、方特',
+          ].join('\n'),
+        };
+      }
+
+      rememberSingleMenu(frameInfo?.botId, wecomUserid, [], {
+        onboarding_step: 'ask_city',
+        providerId: detectedProvider,
+        providerLabel: detectedLabel,
+      });
+      return {
+        kind: 'reply',
+        content: [
+          `✅ 已选平台：${detectedLabel}`,
+          '',
+          '**请问分店位于哪个城市？**',
+          '👉 请直接回复城市名称（例如：郑州、杭州、上海）：',
+        ].join('\n'),
+      };
+    }
+
+    // 未识别出集团，进入标准的选集团第一步
+    rememberSingleMenu(frameInfo?.botId, wecomUserid, [], { onboarding_step: 'ask_provider' });
+    return {
+      kind: 'reply',
+      content: [
+        '现在为您添加监控酒店。',
+        '**请选择您的酒店所属平台或集团：**',
+        '1. 华住集团（全季、汉庭、桔子、海友等）',
+        '2. 锦江集团（维也纳、丽枫、喆啡等）',
+        '3. 携程（单体酒店、亚朵、如家等其他品牌）',
+        '',
+        '👉 请直接回复数字序号（如 1 或 3，回复「取消」退出）：',
+      ].join('\n'),
+    };
   }
 
   if (intent === 'hotel_remove') {

@@ -30,7 +30,16 @@ export function shouldRefreshCompetitorCandidates(item = {}, forceRefresh = fals
 }
 
 // GET /api/hotels/search?q=关键词&city=城市
-router.get('/search', authenticate, async (req, res, next) => {
+// 支持两种鉴权：用户 Bearer token（H5/Admin）或 127.0.0.1 本地回环直接放行（aibot 等内部微服务转发）
+router.get('/search', async (req, res, next) => {
+  // 内部转发白名单：回环地址 + 内部调用方标头双校验（aibot 静默注册用户无 Web JWT）。
+  // 双条件收紧：本机其他进程不带标头仍走公网同款 JWT 鉴权，401 契约不变。
+  const isLoopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip || req.socket?.remoteAddress);
+  if (isLoopback && req.get('X-Internal-Caller') === 'aibot') {
+    return next();
+  }
+  return authenticate(req, res, next);
+}, async (req, res, next) => {
   try {
     const { q, city, providerId = '' } = req.query;
     if (!q) return res.status(400).json({ error: '请输入搜索关键词' });

@@ -3,6 +3,7 @@
 // 注意:本进程(backend)不持有长连接(同一机器人只允许一条长连接,归 aibot 守护进程),
 //       因此这里只写库,守护进程通过周期性 syncBots 感知并建连。
 import { Router } from 'express';
+import mongoose from 'mongoose';
 
 import { authenticate } from '../middleware/auth.mjs';
 import AibotBot from '../models/AibotBot.mjs';
@@ -488,36 +489,110 @@ router.patch('/alert-mode', authenticate, async (req, res, next) => {
   }
 });
 
-// 当前用户可交互机器人安全视图（不返回原始 botId 或 Secret）
+// 当前用户可交互机器人安全视图（企微机器人 + 飞书对外共享机器人）
 router.get('/identity/bots', authenticate, async (req, res, next) => {
   try {
     const allowed = await interactableBotsFor(req.user);
-    res.json({ bots: allowed.map((bot) => formatBot(bot, req.user)) });
+    const wecomBots = allowed.map((bot) => ({
+      ...formatBot(bot, req.user),
+      platform: 'wecom',
+    }));
+
+    // 追加活跃的飞书应用（对外共享机器人）
+    const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
+    const feishuApps = await FeishuApp.find({ status: 'active' }).select('appId name status createdAt').lean();
+    const feishuBots = feishuApps.map((app) => ({
+      id: String(app._id),
+      botId: app.appId,
+      label: app.name,
+      platform: 'feishu',
+      status: app.status,
+      // 官方 Applink 协议：客户端唤起机器人会话
+      applink: `https://applink.feishu.cn/client/bot/open?appId=${encodeURIComponent(app.appId)}`,
+    }));
+
+    res.json({ bots: [...wecomBots, ...feishuBots] });
   } catch (err) {
     next(err);
   }
 });
 
-// 生成配对口令：用户在 H5 生成，在企微私聊机器人时发送。
+// 生成配对口令：用户在 H5 生成，在企微或飞书私聊机器人时发送。
 router.post('/identity/code', authenticate, async (req, res, next) => {
   try {
-    const allowed = await interactableBotsFor(req.user);
-    if (!allowed.length) return res.status(400).json({ error: '暂无可用的机器人，请先添加或联系管理员' });
+    const platform = req.body?.platform === 'feishu' ? 'feishu' : 'wecom';
 
-    // H5 使用安全视图中的 Mongo _id；兼容旧版 botId 入参，但也必须属于可交互集合。
-    const requestedId = req.body?.id || req.body?.botId;
-    const bot = requestedId
-      ? allowed.find((item) => String(item._id) === String(requestedId)
-          || String(item.botId) === String(requestedId))
-      : allowed[0];
-    if (!bot) return res.status(404).json({ error: '指定的机器人不存在或无权交互' });
+    let targetRef = null;
+    let feishuApp = null;
+    let wecomBot = null;
+
+    if (platform === 'feishu') {
+      const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
+      const requestedId = req.body?.id || req.body?.appId;
+      const isObjectId = mongoose.Types.ObjectId.isValid(requestedId);
+      feishuApp = requestedId
+        ? await FeishuApp.findOne({
+            $or: isObjectId ? [{ _id: requestedId }, { appId: requestedId }] : [{ appId: requestedId }],
+            status: 'active',
+          }).lean()
+        : await FeishuApp.findOne({ status: 'active' }).lean();
+
+      if (!feishuApp) {
+        return res.status(404).json({ error: '暂无可用的飞书机器人，请先在后台配置飞书应用' });
+      }
+      targetRef = feishuApp._id;
+    } else {
+      const allowed = await interactableBotsFor(req.user);
+      if (!allowed.length) return res.status(400).json({ error: '暂无可用的企微机器人，请先添加或联系管理员' });
+
+      const requestedId = req.body?.id || req.body?.botId;
+      wecomBot = requestedId
+        ? allowed.find((item) => String(item._id) === String(requestedId)
+            || String(item.botId) === String(requestedId))
+        : allowed[0];
+      if (!wecomBot) return res.status(404).json({ error: '指定的企微机器人不存在或无权交互' });
+      targetRef = wecomBot._id;
+    }
 
     const code = generateBindingCode();
     const hash = hashBindingCode(code);
     const expireAt = new Date(Date.now() + BINDING_CODE_TTL_MS);
 
-    // 同一账号与机器人下身份：pending 更新口令哈希，active 拒绝重复配对。
-    const existing = await AibotIdentity.findOne({ userId: req.user._id, botRef: bot._id })
+    if (platform === 'feishu') {
+      const existing = await AibotIdentity.findOne({
+        userId: req.user._id,
+        platform: 'feishu',
+        feishuAppRef: targetRef,
+      }).select('+identityCodeHash +identityCodeExpireAt');
+
+      if (existing?.status === 'active') {
+        return res.status(409).json({ error: '你的飞书账号已配对，如需更换请先解绑' });
+      }
+      if (existing) {
+        await AibotIdentity.updateOne(
+          { _id: existing._id },
+          { $set: { identityCodeHash: hash, identityCodeExpireAt: expireAt } },
+        );
+      } else {
+        await AibotIdentity.create({
+          userId: req.user._id,
+          platform: 'feishu',
+          feishuAppRef: targetRef,
+          status: 'pending',
+          identityCodeHash: hash,
+          identityCodeExpireAt: expireAt,
+        });
+      }
+      return res.json({
+        code,
+        expireAt,
+        platform: 'feishu',
+        applink: `https://applink.feishu.cn/client/bot/open?appId=${encodeURIComponent(feishuApp.appId)}`,
+      });
+    }
+
+    // 企微逻辑保持 100% 原始契约
+    const existing = await AibotIdentity.findOne({ userId: req.user._id, botRef: targetRef, platform: 'wecom' })
       .select('+identityCodeHash +identityCodeExpireAt');
     if (existing?.status === 'active') {
       return res.status(409).json({ error: '你的企微账号已配对，如需更换请先解绑' });
@@ -530,28 +605,32 @@ router.post('/identity/code', authenticate, async (req, res, next) => {
     } else {
       await AibotIdentity.create({
         userId: req.user._id,
-        botRef: bot._id,
+        platform: 'wecom',
+        botRef: targetRef,
         wecomUserid: '',
         status: 'pending',
         identityCodeHash: hash,
         identityCodeExpireAt: expireAt,
       });
     }
-    res.json({ code, expireAt });
+    res.json({ code, expireAt, platform: 'wecom' });
   } catch (err) {
     next(err);
   }
 });
 
-// 查看本人已配对身份
+// 查看本人已配对身份（企微 + 飞书）
 router.get('/identities', authenticate, async (req, res, next) => {
   try {
     const list = await AibotIdentity.find({ userId: req.user._id }).sort({ createdAt: -1 });
     res.json({
       identities: list.map((i) => ({
         id: String(i._id),
+        platform: i.platform || 'wecom',
         botRef: String(i.botRef || ''),
+        feishuAppRef: String(i.feishuAppRef || ''),
         wecomUserid: i.wecomUserid || '',
+        feishuOpenId: i.feishuOpenId || '',
         label: i.label || '',
         status: i.status,
         boundAt: i.boundAt,

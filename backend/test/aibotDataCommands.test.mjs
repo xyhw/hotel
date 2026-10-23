@@ -218,6 +218,26 @@ describe('AI建议指令', () => {
     assert.doesNotMatch(text, /建议动作\*\*：建议/, '不应重复「建议：」前缀');
   });
 
+  it('展示为什么这么建议：当包含周末溢价与未来走势信号时正常渲染', async () => {
+    const text = await reply('建议', makeDeps({
+      getAdvice: async () => ({
+        hotelName: BINDING.hotelName,
+        summary: '近 7 天均价 ¥260',
+        trend: '整体稳定',
+        inventory: '房量充足',
+        action: '未来周末提前锁高价',
+        basis: {
+          weekendPremium: 25,
+          futureDelta: 15,
+        },
+        reasonSignals: ['weekendPremium'],
+      }),
+    }));
+    assert.match(text, /为什么这么建议/);
+    assert.match(text, /未来周末均价相比平日有约 25% 的溢价需求/);
+    assert.match(text, /未来几天远期预订价格整体看涨/);
+  });
+
   it('相对时间拼接不产生多余空格', async () => {
     const text = await reply('建议', makeDeps({
       getAdvice: async () => ({

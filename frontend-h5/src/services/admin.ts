@@ -223,3 +223,43 @@ export async function saveFuture7dConfig(payload: { enabled: boolean; hour: numb
   const res = await http.post('/api/admin/future7d-config', payload)
   return res.data
 }
+
+// ---- 飞书机器人（自建应用对外共享）凭证管理 ----
+
+export interface FeishuAppRow {
+  id: string
+  appId: string
+  name: string
+  appType: 'tenant' | 'isv'
+  status: 'active' | 'invalid'
+  connectionStatus: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error' | string
+  lastConnectedAt: string | null
+  lastError: string
+  createdAt: string | null
+  applink: string
+}
+
+export async function getFeishuApps(): Promise<{ apps: FeishuAppRow[] }> {
+  const res = await http.get('/api/admin/feishu/apps')
+  return res.data
+}
+
+export async function createFeishuApp(payload: { appId: string; appSecret: string; name: string }): Promise<{ app: FeishuAppRow }> {
+  const res = await http.post('/api/admin/feishu/apps', payload)
+  return res.data
+}
+
+export async function updateFeishuApp(id: string, payload: { name?: string; appSecret?: string; status?: 'active' | 'invalid' }): Promise<{ app: FeishuAppRow }> {
+  const res = await http.put(`/api/admin/feishu/apps/${id}`, payload)
+  return res.data
+}
+
+export async function deleteFeishuApp(id: string): Promise<{ ok: boolean }> {
+  const res = await http.delete(`/api/admin/feishu/apps/${id}`)
+  return res.data
+}
+
+export async function reconnectFeishuApp(id: string): Promise<{ ok: boolean; status?: string; error?: string }> {
+  const res = await http.post(`/api/admin/feishu/apps/${id}/reconnect`)
+  return res.data
+}

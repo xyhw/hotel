@@ -97,8 +97,8 @@
           <van-cell title="告警通知" is-link to="/notify-settings">
             <template #value><span class="menu-hint">企微群推送</span></template>
           </van-cell>
-          <van-cell title="智能机器人与群通知" is-link to="/robot-notice">
-            <template #value><span class="menu-hint">按店配置群</span></template>
+          <van-cell title="我的通知" is-link to="/robot-notice">
+            <template #value><span class="menu-hint">私聊/群收告警</span></template>
           </van-cell>
           <van-cell title="携程账号绑定" is-link to="/ctrip-binding">
             <template #value><span class="menu-hint">扫码绑价格采集</span></template>

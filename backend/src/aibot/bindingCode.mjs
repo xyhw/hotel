@@ -18,9 +18,19 @@ export function generateBindingCode() {
   return `HR-${code}`;
 }
 
-// 归一化:容忍 hr- 前缀缺省、大小写、内部空格;非法返回 null
+// 归一化:容忍 hr- 前缀缺省、大小写、内部空格、全角字符、以及“绑定/口令/配对”等指令前缀词；非法返回 null
+// 宽容度优先：用户从 H5 复制的口令可能带引导文案或全角变体，尽量多救回一条有效配对
 export function normalizeBindingCode(input) {
-  const s = String(input || '').toUpperCase().replace(/\s+/g, '');
+  let s = String(input || '')
+    .toUpperCase()
+    .replace(/\s+/g, '');
+  if (!s) return null;
+  // 容忍全角变体：全角字母数字与全角连字符（HR－ＸＸＸＸＸＸ）
+  s = s.replace(/[Ａ-Ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[－—–]/g, '-');
+  // 剥离常见指令前缀词（“绑定口令HR-XXXXXX”/“配对HR-XXXXXX”），剩余部分作为码解析
+  s = s.replace(/^(?:绑定|口令|配对|认证码|验证码)+/, '');
   if (!s) return null;
   const code = s.startsWith('HR-') ? s.slice(3) : s;
   if (!/^[A-Z0-9]{6}$/.test(code)) return null;

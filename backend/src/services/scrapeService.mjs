@@ -11,6 +11,7 @@ import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
 import dayjs from 'dayjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
 import { getUserEntitlements } from './entitlements.mjs';
+import { extractSignalsFromFuturePrices, extractPriceSignals, extractHistoricalPatterns, reviewPastAdvice, extractCompetitorProfiles, extractRoomTierSignals, extractHolidaySignal } from './adviceCore.mjs';
 
 const SCRAPE_TASK_TIMEOUT_MS = Math.max(10_000, Number(process.env.SCRAPE_TASK_TIMEOUT_MS || 90_000));
 const SCHEDULER_RETRY_MAX = Math.max(0, Number(process.env.SCHEDULER_RETRY_MAX || 0));
@@ -159,31 +160,39 @@ function buildPointAdviceSections(advice = {}, snapshot = {}) {
   const actions = [];
   const risks = [];
 
-  if (basis.volatility != null) reasons.push(`近7天价格波动约 ${basis.volatility}%。`);
-  if (basis.roomSpread != null) reasons.push(`当前房型价差约 ${basis.roomSpread}%。`);
-  if (basis.tightRate != null) reasons.push(`当前紧张库存房型占比约 ${basis.tightRate}%。`);
-  if (basis.soldOutAvg != null) reasons.push(`近7天售罄率均值约 ${basis.soldOutAvg}%。`);
-  if (basis.gapVsNearby != null) reasons.push(`相对竞争圈价差约 ${basis.gapVsNearby}%。`);
-  if (!reasons.length) reasons.push('当前建议主要基于近7天价格、当前库存和竞争圈价差。');
+  if (basis.volatility != null) reasons.push(`近 7 天价格上下浮动约 ${basis.volatility}%。`);
+  if (basis.roomSpread != null) reasons.push(`同一天里最便宜和最贵的房型差约 ${basis.roomSpread}%。`);
+  if (basis.tightRate != null) reasons.push(`${Math.round(basis.tightRate)}% 的房型只剩一两间房。`);
+  if (basis.soldOutAvg != null) reasons.push(`这一周平均每天卖掉约 ${basis.soldOutAvg}% 的房。`);
+  if (basis.gapPrice != null) {
+    reasons.push(basis.gapPrice > 0
+      ? `你比周围对手贵 ¥${Math.abs(Math.round(basis.gapPrice))}。`
+      : basis.gapPrice < 0
+        ? `你比周围对手便宜 ¥${Math.abs(Math.round(basis.gapPrice))}。`
+        : '你和周围对手价格持平。');
+  } else if (basis.gapVsNearby != null) {
+    reasons.push(`和周围对手的价差约 ${basis.gapVsNearby}%。`);
+  }
+  if (!reasons.length) reasons.push('这条建议主要看的是近 7 天价格、剩房情况和周围对手的价格。');
 
   if (actionData.direction === 'up') {
-    actions.push({ title: '提价动作', desc: `建议先小步提价 ${actionData.adjustPercent ?? 0}% 左右，再观察转化。` });
+    actions.push({ title: '提价动作', desc: `建议小步提价 ${actionData.adjustPercent ?? 0}% 左右，明早看订单有没有掉。` });
   } else if (actionData.direction === 'down') {
-    actions.push({ title: '降价动作', desc: `当前偏高于竞争圈，建议按房型分层回调 ${actionData.adjustPercent ?? 0}% 左右。` });
+    actions.push({ title: '降价动作', desc: `你比周围对手贵，把便宜点的房型降 ${actionData.adjustPercent ?? 0}% 左右引客。` });
   } else {
-    actions.push({ title: '稳价动作', desc: '当前建议先稳价，重点观察库存去化与竞争圈变化。' });
+    actions.push({ title: '稳价动作', desc: '价格先不动，今天盯着卖房速度和周围对手调价。' });
   }
 
   if (basis.tightRate != null && basis.tightRate >= 50) {
-    actions.push({ title: '控库存', desc: '当前紧张库存占比偏高，建议优先保价，不要过早放低价。' });
-    risks.push('当前库存偏紧，如果没有同步保价，可能损失收益。');
+    actions.push({ title: '控库存', desc: '剩房不多，建议优先保价，别急着放低价。' });
+    risks.push('剩房不多，如果不保价，可能白白损失收益。');
   }
 
   if (basis.gapVsNearby != null && basis.gapVsNearby >= 10) {
-    risks.push('当前价格高于竞争圈较多，要警惕转化流失。');
+    risks.push('你比周围对手贵不少，小心客人跑去对手那边订。');
   }
   if (basis.gapVsNearby != null && basis.gapVsNearby <= -8) {
-    actions.push({ title: '机会动作', desc: '当前明显低于竞争圈，存在适度提价窗口。' });
+    actions.push({ title: '机会动作', desc: '你比周围对手便宜不少，是提价的好时机。' });
   }
 
   const weights = [
@@ -206,13 +215,13 @@ function buildPointAdviceSections(advice = {}, snapshot = {}) {
   };
 }
 
-function buildAiAdvice(records, snapshot = {}) {
+export function buildAiAdvice(records, snapshot = {}) {
   if (!records.length) {
     return {
-      summary: '近7天暂无可用采集数据。',
-      trend: '建议保持当前监控频率，补齐样本后再评估。',
-      inventory: '库存趋势数据不足。',
-      action: '先保证连续采集，再调整价格策略。',
+      summary: '近 7 天还没有采集到价格数据。',
+      trend: '数据再攒几天才能看出价格走势。',
+      inventory: '暂时看不到卖房情况。',
+      action: '先保持当前价格，等数据攒够了再调。',
       generatedAt: new Date(),
     };
   }
@@ -237,32 +246,209 @@ function buildAiAdvice(records, snapshot = {}) {
 
   const nearbyPrices = (snapshot.nearby || []).map(n => Number(n.minPrice || 0)).filter(v => v > 0);
   const nearbyAvg = nearbyPrices.length ? Math.round(nearbyPrices.reduce((a, b) => a + b, 0) / nearbyPrices.length) : 0;
-  const gapVsNearby = nearbyAvg > 0 && avg > 0 ? Math.round(((avg - nearbyAvg) / nearbyAvg) * 100) : 0;
+  const hasNearby = nearbyPrices.length > 0;
+  const gapVsNearby = hasNearby && avg > 0 ? Math.round(((avg - nearbyAvg) / nearbyAvg) * 100) : 0;
+  // 金额差（用户看得懂的是差多少钱，不是百分比）
+  const gapPrice = hasNearby ? avg - nearbyAvg : null;
 
   const variance = prices.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / prices.length;
   const volatility = avg > 0 ? (Math.sqrt(variance) / avg) * 100 : 0;
 
-  const trend = delta >= 5
-    ? `近7天价格整体上行（约 +${delta.toFixed(1)}%），房型价差约 ${roomSpread}%。`
+  // 未来价格与周末走势感知
+  const futureSignals = extractSignalsFromFuturePrices(snapshot.futurePrices || [], records);
+  const weekendPremium = futureSignals?.sampleCount > 0 && Number.isFinite(futureSignals?.weekendPremium)
+    ? futureSignals.weekendPremium
+    : null;
+  const futureDelta = futureSignals?.sampleCount > 0 && Number.isFinite(futureSignals?.delta)
+    ? futureSignals.delta
+    : null;
+
+  // —— 历史规律（本店个性化：周几日历/挂价可信度/尾盘习惯/市场联动）——
+  // —— 生产接线修复（2026-10-18）：信号一律吃 45 天 history，7 天 records 只供 7 天统计 ——
+  // 调用方（三个采集路径）同时传 records（7 天）+ snapshot.history（45 天含 nearby/rooms/futurePrices/pointAdvice）。
+  // 不传 history 时回退 records（向后兼容旧调用）。
+  const history = Array.isArray(snapshot.history) && snapshot.history.length
+    ? snapshot.history
+    : records;
+
+  const hist = extractHistoricalPatterns(history);
+  // 竞对个体画像（跟风者/独立者）
+  const competitorProfiles = extractCompetitorProfiles(history);
+  // 建议回看：上次建议的方向 vs 市场实际走势（有记忆的建议）
+  const adviceReview = reviewPastAdvice(history);
+  // 房型分层：每个房型在自己 30 天价格分布里的位置（该降谁/该提谁）
+  const roomTier = extractRoomTierSignals(history, snapshot.rooms || []);
+  // 节假日信号（本地日历，≤30 天才提醒）
+  const holidaySignal = extractHolidaySignal(
+    records[records.length - 1]?.date || new Date().toISOString().slice(0, 10)
+  );
+  // 今天/明天是本周的哪一天（用于周几规律提示）
+  const todayDow = new Date((records[records.length - 1]?.date || new Date().toISOString().slice(0, 10)) + 'T12:00:00').getDay();
+  const tomorrowDow = (todayDow + 1) % 7;
+  const todayDowPattern = hist.dowProfile.find(x => x.dow === todayDow);
+  const tomorrowDowPattern = hist.dowProfile.find(x => x.dow === tomorrowDow);
+
+  let trend = '';
+  // 建议回看（有记忆）：上次建议的方向 vs 实际走势，放在最前面建立信任
+  if (adviceReview.summaryText) {
+    trend += adviceReview.summaryText + ' ';
+  }
+  trend += delta >= 5
+    ? `这几天价格整体往上走（比 7 天前贵了约 ${delta.toFixed(0)}%）。`
     : delta <= -5
-      ? `近7天价格整体下行（约 ${delta.toFixed(1)}%），房型价差约 ${roomSpread}%。`
-      : `近7天价格整体平稳，房型价差约 ${roomSpread}%。`;
+      ? `这几天价格整体往下走（比 7 天前便宜了约 ${Math.abs(delta).toFixed(0)}%）。`
+      : '这几天价格很稳，没什么波动。';
+  if (weekendPremium != null && weekendPremium >= 20) {
+    trend += `未来周末溢价明显（约 +${weekendPremium}%）。`;
+  }
+  // 节假日临近提示（≤30 天才提醒，景区店刚需：假期是最大需求事件）
+  if (holidaySignal && holidaySignal.daysUntil > 0) {
+    trend += `提醒：${holidaySignal.daysUntil} 天后就是${holidaySignal.name}假期${holidaySignal.daysUntil <= 10 ? '，这几天的房需求通常最旺，价格日历提前挂起来' : '，日历价提前把假期几天的价提上去'}。`;
+  }
+  // 本店周几规律（历史 6 周以上才说话）：今天/明天处于本周的旺日或淡日
+  if (todayDowPattern && todayDowPattern.devPct >= 15) {
+    trend += `今天${todayDowPattern.label}是你店里的旺日（历史均价偏高约 ${todayDowPattern.devPct}%）。`;
+  } else if (todayDowPattern && todayDowPattern.devPct <= -15) {
+    trend += `今天${todayDowPattern.label}历史上是你店的淡日（均价偏低约 ${Math.abs(todayDowPattern.devPct)}%）。`;
+  } else if (tomorrowDowPattern && tomorrowDowPattern.devPct >= 15) {
+    trend += `明天${tomorrowDowPattern.label}是你店的旺日（历史均价偏高约 ${tomorrowDowPattern.devPct}%），今晚可以先保住价。`;
+  }
+
+  // 剩房状态与卖速分开说：tightRate 只描述剩多少，soldOutAvg 单独描述卖多快
+  const tightText = tightRate >= 50
+    ? '一半房型只剩一两间'
+    : tightRate >= 25
+      ? '部分房型只剩一两间'
+      : '房量都还充足';
+  const soldSpeedText = soldOutAvg >= 50
+    ? '卖得很快'
+    : soldOutAvg >= 30
+      ? '卖得不错'
+      : soldOutAvg > 0
+        ? '卖得比较慢'
+        : '';
+  // —— 纯价格信号（2026-10-18 用户拍板：库存可能假，价格真实）——
+  // 自身价格历史/竞对逐日均价从 45 天 history 取（生产 records 只有 7 天且 projection 不含 nearby）
+  const priceSignals = (() => {
+    try {
+      const dayLast = new Map();
+      for (const r of history) {
+        const p = Number(r?.minPrice);
+        if (p > 0 && r?.date) dayLast.set(r.date, p);
+      }
+      const selfHistory = [...dayLast.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([date, minPrice]) => ({ date, minPrice }));
+      // 竞对逐日均价：用每条记录的 nearby 快照按日平均
+      const compByDay = new Map();
+      for (const r of history) {
+        if (!Array.isArray(r?.nearby)) continue;
+        const prices = r.nearby.map(n => Number(n?.minPrice)).filter(v => v > 0);
+        if (!prices.length) continue;
+        const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
+        compByDay.set(r.date, avg); // 同日多次采集取最后一次
+      }
+      const competitorSeries = [...compByDay.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .slice(-7)
+        .map(([date, avgPrice]) => ({ date, avgPrice: Math.round(avgPrice) }));
+      const latestRec = records[records.length - 1] || {};
+      return extractPriceSignals({
+        todayPrice: Number(latestRec.minPrice) || last,
+        selfHistory,
+        competitors: (snapshot.nearby || []).map(n => ({ name: n.name, minPrice: n.minPrice })),
+        competitorSeries,
+        futurePrices: (snapshot.futurePrices || []).map(f => ({ date: f.date, minPrice: f.minPrice })),
+      });
+    } catch {
+      return null;
+    }
+  })();
+  const ps = priceSignals || {};
+
+  // 未来挂价叙事（2026-10-19）：你自己的日历透露的需求预期——哪天挂得高就是你预期哪天旺
+  if (ps.peakDay && ps.peakDayPrice && last > 0) {
+    const peakPremiumPct = Math.round(((ps.peakDayPrice - last) / last) * 100);
+    if (peakPremiumPct >= 10) {
+      const peakLabel = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(ps.peakDay + 'T12:00:00').getDay()];
+      trend += `你自己的日历上${peakLabel}（${ps.peakDay.slice(5)}）已经挂到 ¥${ps.peakDayPrice}，比今天贵 ${peakPremiumPct}%——你自己的系统预期那天最旺，在那之前手里的房别贱卖。`;
+    } else if (ps.futureLevelPct != null && ps.futureLevelPct <= -10) {
+      trend += `你把未来几天整体挂得比今天低（约 ${Math.abs(ps.futureLevelPct)}%）——你自己的系统预期后面需求回落，今天有客就别攥着。`;
+    }
+  }
 
   const inventory = stockRows.length
-    ? `当前时间点库存紧张房型占比约 ${tightRate}%，近7天平均售罄率约 ${soldOutAvg}%。`
-    : `近7天平均售罄率约 ${soldOutAvg}%，当前时间点库存样本不足。`;
+    ? `${tightText}${soldSpeedText ? '，' + soldSpeedText : ''}，这一周平均每天卖掉约 ${soldOutAvg}% 的房（OTA 库存仅供参考）。`
+    : soldOutAvg > 0
+      ? `这一周平均每天卖掉约 ${soldOutAvg}% 的房${soldSpeedText ? '，' + soldSpeedText : ''}（OTA 库存仅供参考）。`
+      : '暂时看不到卖房数据，等今晚采集后补齐。';
 
   const actionData = (() => {
-    if (tightRate >= 50 || soldOutAvg >= 50) {
+    // —— 价格信号主导决策（2026-10-18 重构）——
+    // 0. 旺日强提价（周几规律升级为分支）：明天/今天是本店旺日 + 价格低位 → 直接提到旺日价位
+    if ((tomorrowDowPattern?.devPct >= 15 || todayDowPattern?.devPct >= 15)
+      && ps.selfPricePosition === 'low') {
+      const target = tomorrowDowPattern?.devPct >= 15 ? tomorrowDowPattern : todayDowPattern;
+      return {
+        level: 'high',
+        direction: 'up',
+        adjustPercent: Math.max(5, Math.min(15, target.devPct)),
+        inventoryAction: '旺日提价',
+        reasonSignals: ['selfLow', 'dowPeak'],
+      };
+    }
+    // 1. 市场价格战：竞对曲线明显下行 + 我不是最便宜 → 别跟，保价观察
+    if (ps.marketTemp === 'cooling' && ps.undercutCount > 0 && ps.competitorRank > 1) {
+      return {
+        level: 'medium',
+        direction: 'hold',
+        adjustPercent: 0,
+        inventoryAction: '防价格战',
+        reasonSignals: ['marketCooling', 'undercut'],
+      };
+    }
+    // 2. 历史高位 + 市场升温 → 顶价（顺凤局）
+    if (ps.selfPricePosition === 'high' && ps.marketTemp === 'warming') {
       return {
         level: 'high',
         direction: 'hold_or_up',
         adjustPercent: 0,
-        inventoryAction: '控库存',
-        reasonSignals: ['tightRate', 'soldOutAvg'],
+        inventoryAction: '乘势保价',
+        reasonSignals: ['selfHigh', 'marketWarming'],
       };
     }
-    if (gapVsNearby <= -8) {
+    // 3. 历史低位 + 市场升温 → 提价窗口
+    if (ps.selfPricePosition === 'low' && ps.marketTemp === 'warming') {
+      return {
+        level: 'medium',
+        direction: 'up',
+        adjustPercent: 3,
+        inventoryAction: '跟上市场',
+        reasonSignals: ['selfLow', 'marketWarming'],
+      };
+    }
+    // 4. 远期周末强溢价 → 周末锁高价
+    if (weekendPremium != null && weekendPremium >= 20) {
+      return {
+        level: 'medium',
+        direction: 'hold_or_up',
+        adjustPercent: 0,
+        inventoryAction: '周末保价',
+        reasonSignals: ['weekendPremium'],
+      };
+    }
+    // 5. 价格历史高位 + 圈内明显最贵 → 回调风险提示
+    if (ps.selfPricePosition === 'high' && ps.gapVsCompetitorAvg != null && ps.gapVsCompetitorAvg > 0 && ps.undercutCount === ps.competitorCount) {
+      return {
+        level: 'medium',
+        direction: 'down',
+        adjustPercent: 3,
+        inventoryAction: '价格回调',
+        reasonSignals: ['selfHigh', 'allUndercut'],
+      };
+    }
+    // 6. 竞对维度兜底（价格信号不完整时仍可用）：比对手便宜很多 → 提价
+    if (hasNearby && gapVsNearby <= -8) {
       return {
         level: 'medium',
         direction: 'up',
@@ -271,13 +457,35 @@ function buildAiAdvice(records, snapshot = {}) {
         reasonSignals: ['gapVsNearby'],
       };
     }
-    if (gapVsNearby >= 10) {
+    if (hasNearby && gapVsNearby >= 10) {
       return {
         level: 'medium',
         direction: 'down',
         adjustPercent: 3,
         inventoryAction: '促转化',
         reasonSignals: ['gapVsNearby'],
+      };
+    }
+    // 7. 库存信号降级为辅助：剩得少且卖得快同时成立才提示
+    const tightHigh = tightRate >= 50;
+    const soldFast = soldOutAvg >= 50;
+    if (tightHigh && soldFast) {
+      return {
+        level: 'high',
+        direction: 'hold_or_up',
+        adjustPercent: 0,
+        inventoryAction: '控库存',
+        reasonSignals: [...(tightHigh ? ['tightRate'] : []), ...(soldFast ? ['soldOutAvg'] : [])],
+      };
+    }
+    // 8. 历史低位且市场平稳 → 提价试探机会
+    if (ps.selfPricePosition === 'low') {
+      return {
+        level: 'normal',
+        direction: 'up',
+        adjustPercent: 3,
+        inventoryAction: '低位试探',
+        reasonSignals: ['selfLow'],
       };
     }
     return {
@@ -289,16 +497,118 @@ function buildAiAdvice(records, snapshot = {}) {
     };
   })();
 
-  const action = actionData.direction === 'up'
-    ? `建议：当前价格低于竞争圈较多，可小步提价 ${actionData.adjustPercent}%~5% 观察转化。`
-    : actionData.direction === 'down'
-      ? `建议：当前价格显著高于竞争圈，建议按房型分层回调约 ${actionData.adjustPercent}% 以提升转化。`
-      : actionData.level === 'high'
-        ? '建议：优先控库存与控折扣，保留高需求时段溢价空间。'
-        : '建议：维持当前价格带，按房型价差做微调并持续观察库存去化。';
+  const gapAbs = gapPrice != null ? Math.abs(gapPrice) : 0;
+  const action = (() => {
+    const sigs = actionData.reasonSignals;
+    // 参考价位带（2026-10-19）：老板思维是绝对价格不是百分比——up/down 建议给出具体挂价金额
+    const adjPct = Number(actionData.adjustPercent) > 0 ? Number(actionData.adjustPercent) : 0;
+    const priceBase = last > 0 ? last : (avg > 0 ? avg : 0);
+    const upRef = priceBase > 0 && adjPct > 0 ? Math.round(priceBase * (1 + adjPct / 100)) : null;
+    const downRef = priceBase > 0 && adjPct > 0 ? Math.round(priceBase * (1 - adjPct / 100)) : null;
+    // —— 历史规律的个性化提示（本店专属，市场通用建议之后追加）——
+    const histHints = [];
+    // 尾盘习惯：历史上大多数傍晚会降价 → 提醒用户别被尾盘价误导，白天可以保价
+    if (hist.eveningDropRate != null && hist.eveningDropRate >= 60) {
+      histHints.push(`另外你店里历史上 ${hist.eveningDropRate}% 的傍晚会放低价，白天先把价保住，晚上再看订单情况决定要不要跟。`);
+    }
+    // 挂价可信度：远期挂价普遍偏低（实际更贵）→ 鼓励别被远期低价吓到提前降价
+    if (hist.forecastBias && hist.forecastBias.upRate >= 70 && hist.forecastBias.avgBias >= 15) {
+      histHints.push(`你的远期挂价历史上偏保守（临近实际价平均比挂价高 ¥${hist.forecastBias.avgBias}），别因为日历上的远期低价就提前降。`);
+    }
+    // 盈亏平衡账（只在降价建议时算）：降价 3% 每间少赚多少，得多卖几间才回本
+    if (actionData.direction === 'down' && last > 0) {
+      const cutPerRoom = Math.round(last * 0.03);
+      if (cutPerRoom > 0) {
+        histHints.push(`算笔账：降 3% 相当于每间少赚 ¥${cutPerRoom}，得多卖出几间才划得来，别为降而降。`);
+      }
+    }
+    // 市场联动警示：高联动市场的降价会引发全圈跟随，谁都得不到好处
+    if (actionData.direction === 'down' && hist.marketSyncPct != null && hist.marketSyncPct >= 65) {
+      histHints.push(`注意：你和这个圈子对手的价格历史上 ${hist.marketSyncPct}% 的时间同步变动，你一降他们大概率跟着降，最后谁都多卖不出房。`);
+    }
+    // 房型分层指引（价格驱动）：降谁/提谁不拍脑袋——动挂在自身高位的房型，保已在自身低位的
+    if ((actionData.direction === 'down' || actionData.direction === 'up') && roomTier.tiers.length) {
+      const highRooms = roomTier.tiers.filter(t => t.position === 'high');
+      const lowRooms = roomTier.tiers.filter(t => t.position === 'low');
+      if (actionData.direction === 'down' && highRooms.length) {
+        const names = highRooms.slice(0, 2).map(t => `${t.name}（¥${t.price}，挂在自己高位）`).join('、');
+        const lowNames = lowRooms.slice(0, 2).map(t => `${t.name}（¥${t.price}，已在低位）`).join('、');
+        histHints.push(`具体降哪个房型：优先动${names}${lowRooms.length ? `，${lowNames}就别再降了` : ''}。`);
+      } else if (actionData.direction === 'up' && lowRooms.length) {
+        const names = lowRooms.slice(0, 2).map(t => `${t.name}（¥${t.price}，还在自己低位）`).join('、');
+        histHints.push(`提价从低位房型提：${names}先往上走一档，其他房型跟着市场即可。`);
+      }
+    }
+    const histSuffix = histHints.length ? histHints.join('') : '';
+
+    // 旺日强提价（周几规律升级分支）
+    if (sigs.includes('dowPeak')) {
+      const target = tomorrowDowPattern?.devPct >= 15 ? tomorrowDowPattern : todayDowPattern;
+      const when = tomorrowDowPattern?.devPct >= 15 ? `明天${tomorrowDowPattern.label}` : `今天${todayDowPattern.label}`;
+      return `${when}是你店里的旺日，你现在却卖在近一月低位——别贱卖，直接把价提到 ¥${target.avgPrice} 一线（你的历史旺日均价，约 +${target.devPct}%），卖不动明晚再回调。` + histSuffix;
+    }
+
+    if (sigs.includes('marketCooling')) {
+      return `最近对手在集体降价（${ps.marketTrendPct}%），先别跟着降，保住价格看看谁先扛不住，除非订单明显减少再动。` + histSuffix;
+    }
+    if (sigs.includes('selfHigh') && sigs.includes('marketWarming')) {
+      return `你的价格处于近一月高位，而且对手最近也在涨价——市场在升温，今天价格可以挺住甚至再提一档。` + histSuffix;
+    }
+    if (sigs.includes('selfLow') && sigs.includes('marketWarming')) {
+      return `你的价格处于近一月低位，而对手最近在涨价——现在是提价的好时机，${upRef ? `小步上调到 ¥${upRef} 左右（+${adjPct}%）` : '小步上调 3% 左右'}跟上市场。` + histSuffix;
+    }
+    if (sigs.includes('weekendPremium')) {
+      return `未来周末有约 ${weekendPremium}% 的溢价空间，周五周六房型提前锁定高价，别提前放低价。` + histSuffix;
+    }
+    if (sigs.includes('selfHigh') && sigs.includes('allUndercut')) {
+      return `你的价格处于近一月高位，而且圈内 ${ps.undercutCount} 家对手全部比你便宜——再不回调客人就都去对手那了，${downRef ? `把便宜点的房型降到 ¥${downRef} 左右（-${adjPct}%）` : '把便宜点的房型降 3% 左右'}。` + histSuffix;
+    }
+    if (actionData.direction === 'up') {
+      return `你比周围对手便宜 ¥${gapAbs}，${upRef ? `可以把价提到 ¥${upRef} 左右（+${adjPct}%）` : '可以小步提价 3% 左右'}试试水，明早看订单有没有掉。` + histSuffix;
+    }
+    if (actionData.direction === 'down') {
+      return `你比周围对手贵 ¥${gapAbs}，怕今天空房就${downRef ? `把便宜点的房型降到 ¥${downRef} 左右（-${adjPct}%）` : '把便宜点的房型降价 3% 左右'}引客。` + histSuffix;
+    }
+    if (sigs.includes('tightRate') && sigs.includes('soldOutAvg')) {
+      return '房型剩得不多、这几天卖得快，今天价格顶着卖，控住折扣别放价。' + histSuffix;
+    }
+    if (sigs.includes('selfLow')) {
+      return '你的价格处于近一月低位，可以试着小幅提价看看市场反应，卖不动再调回来。' + histSuffix;
+    }
+    return '价格和周围对手差不多，维持现价，傍晚看一眼订单再决定要不要动。' + histSuffix;
+  })();
+
+  // summary：融入价格位置与市场温度（价格信号优先，竞对快照兜底）
+  const positionText = ps.selfPricePosition === 'high'
+    ? '价格处于近一月偏高位'
+    : ps.selfPricePosition === 'low'
+      ? '价格处于近一月偏低位置'
+      : ps.selfPricePosition === 'mid'
+        ? '价格处于近一月中间水平'
+        : '';
+  const tempText = ps.marketTemp === 'warming'
+    ? '对手最近在涨价'
+    : ps.marketTemp === 'cooling'
+      ? '对手最近在降价'
+      : ps.marketTemp === 'stable'
+        ? '对手价格平稳'
+        : '';
+  const rankText = ps.competitorRank && ps.competitorCount
+    ? `圈内 ${ps.competitorCount + 1} 家里排第 ${ps.competitorRank} 贵`
+    : '';
+  const summaryParts = [
+    `今日 ¥${last || avg}`,
+    positionText,
+    ...(rankText ? [rankText] : []),
+    ...(hasNearby && gapPrice != null && gapPrice !== 0
+      ? [gapPrice > 0 ? `比对手均价贵 ¥${gapAbs}` : `比对手均价便宜 ¥${gapAbs}`]
+      : []),
+    ...(tempText ? [tempText] : []),
+  ];
+  const summary = `近 7 天均价 ¥${avg}。${summaryParts.filter(Boolean).join('，')}。`;
 
   const advice = {
-    summary: `近7天均价约 ¥${avg}（样本 ${records.length} 条），竞争圈均价约 ¥${nearbyAvg || '-'}。`,
+    summary,
     trend,
     inventory,
     action,
@@ -312,13 +622,52 @@ function buildAiAdvice(records, snapshot = {}) {
       soldOutAvg,
       nearbyAvg,
       gapVsNearby,
+      ...(gapPrice != null ? { gapPrice } : {}),
+      ...(weekendPremium != null ? { weekendPremium } : {}),
+      ...(futureDelta != null ? { futureDelta } : {}),
+      // 纯价格信号（2026-10-18：库存降级，价格主导）
+      ...(ps.selfPercentile != null ? { selfPercentile: ps.selfPercentile } : {}),
+      ...(ps.selfPricePosition ? { selfPricePosition: ps.selfPricePosition } : {}),
+      ...(ps.competitorRank != null ? { competitorRank: ps.competitorRank } : {}),
+      ...(ps.undercutCount != null ? { undercutCount: ps.undercutCount } : {}),
+      ...(ps.marketTrendPct != null ? { marketTrendPct: ps.marketTrendPct } : {}),
+      ...(ps.marketTemp && ps.marketTemp !== 'unknown' ? { marketTemp: ps.marketTemp } : {}),
     },
+    ...(priceSignals ? { priceSignals: ps } : {}),
+    // 历史规律与建议回看（2026-10-18：供 LLM 全量信号消费 + 事后复盘）
+    ...(hist && (hist.dowProfile.length || hist.forecastBias || hist.eveningDropRate != null || hist.marketSyncPct != null)
+      ? { historicalPatterns: hist } : {}),
+    ...(adviceReview.samples.length ? { adviceReview } : {}),
+    // 竞对个体画像（2026-10-18：跟风者/独立者，提价决策参考）
+    ...(competitorProfiles.profiles.length ? { competitorProfiles } : {}),
+    // 房型分层 + 节假日信号（2026-10-18）
+    ...(roomTier.tiers.length ? { roomTier } : {}),
+    ...(holidaySignal ? { holidaySignal } : {}),
+    ...(futureSignals?.sampleCount > 0 ? { futureSignals } : {}),
   };
 
   return {
     ...advice,
     sections: buildPointAdviceSections(advice, snapshot),
   };
+}
+
+// 供 AI 建议信号用的 45 天全量历史（2026-10-18 生产接线修复）：
+// 周几日历/尾盘习惯/竞对画像/回看闭环/房型分层都需要长历史，
+// 7 天 records 只供「近 7 天均价」语义。三个采集路径共用此查询。
+async function loadAdviceHistory(user, hotelId) {
+  const since45d = dayjs().subtract(44, 'day').format('YYYY-MM-DD');
+  return ScrapeRecord.find(
+    { userId: user._id, hotelId, date: { $gte: since45d } },
+    {
+      minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1,
+      'nearby.name': 1, 'nearby.minPrice': 1,
+      'futurePrices.date': 1, 'futurePrices.minPrice': 1,
+      'rooms.name': 1, 'rooms.minPrice': 1,
+      'pointAdvice.action': 1, 'pointAdvice.actionData': 1,
+    },
+    { sort: { date: 1, scrapedAt: 1 } }
+  ).lean();
 }
 
 async function collectFuture7d(scraper, hotel, today) {
@@ -487,7 +836,13 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
           { minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1 },
           { sort: { date: 1, scrapedAt: 1 } }
         ).lean();
-        const pointAdvice = buildAiAdvice(latest7d, { rooms: savedRecord?.rooms || [], nearby: cached });
+        const adviceHistory = await loadAdviceHistory(user, hotel.hotelId);
+        const pointAdvice = buildAiAdvice(latest7d, {
+          rooms: savedRecord?.rooms || [],
+          nearby: cached,
+          futurePrices: savedRecord?.futurePrices || [],
+          history: adviceHistory,
+        });
         await ScrapeRecord.findByIdAndUpdate(savedRecord._id, { nearby: cached, pointAdvice });
         console.log(`[scrape] ♻️ ${hotel.name} 竞争圈补采命中缓存 nearby:${cached.length}`);
 
@@ -603,8 +958,14 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
       { minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1 },
       { sort: { date: 1, scrapedAt: 1 } }
     ).lean();
+    const adviceHistory = await loadAdviceHistory(user, hotel.hotelId);
 
-    const pointAdvice = buildAiAdvice(latest7d, { rooms: savedRecord?.rooms || [], nearby });
+    const pointAdvice = buildAiAdvice(latest7d, {
+      rooms: savedRecord?.rooms || [],
+      nearby,
+      futurePrices: savedRecord?.futurePrices || [],
+      history: adviceHistory,
+    });
 
     await ScrapeRecord.findByIdAndUpdate(savedRecord._id, { nearby, pointAdvice });
     const pricedCount = nearby.filter(n => Number(n.minPrice) > 0).length;
@@ -783,6 +1144,51 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
     scrapedAt: new Date(),
   });
 
+  // AI 建议主路径生成（2026-10-17 修复：不再只依赖竞争圈补采路径）。
+  // 没配竞争圈的店（如喜鹊倾城）也能拿到基于自身 7 天价格 + 房态的建议。
+  try {
+    const since7d = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
+    const latest7d = await ScrapeRecord.find(
+      { userId: user._id, hotelId: hotel.hotelId, date: { $gte: since7d } },
+      { minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1 },
+      { sort: { date: 1, scrapedAt: 1 } }
+    ).lean();
+    const adviceHistory = await loadAdviceHistory(user, hotel.hotelId);
+    const pointAdviceBase = buildAiAdvice(latest7d, {
+      rooms: saved.rooms || rooms,
+      nearby,
+      futurePrices: data?.futurePrices || saved.futurePrices || [],
+      history: adviceHistory,
+    });
+    await ScrapeRecord.findByIdAndUpdate(saved._id, { pointAdvice: pointAdviceBase });
+
+    // LLM 增强：已配置引擎时用真 AI 重写四段文案；失败/超时/配额尽自动回退模板（模板版已落库）。
+    // fire-and-forget：不阻塞采集主流程；回填只写自己这条（scrapedAt 匹配，防与下一轮采集交叉）。
+    import('./aiAdviceLlm.mjs')
+      .then(m => m.applyLlmAdviceIfEnabled({
+        scope: 'point',
+        hotel: {
+          hotelId: hotel.hotelId,
+          hotelName: hotel.name,
+          roomCount: roomCount ?? hotel.roomCount ?? null,
+          renovationTime: renovationTime || hotel.renovationTime || '',
+        },
+        baseAdvice: pointAdviceBase,
+        user,
+      }))
+      .then((enhanced) => {
+        if (enhanced?.llmMeta?.used) {
+          ScrapeRecord.updateOne(
+            { _id: saved._id, scrapedAt: saved.scrapedAt },
+            { $set: { pointAdvice: enhanced } },
+          ).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  } catch (e) {
+    console.error('[scrape] pointAdvice 生成失败:', e?.message);
+  }
+
   if (markJobSuccess) {
     const finishedAt = new Date();
     await ScrapeJob.findByIdAndUpdate(job._id, {
@@ -832,6 +1238,24 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
     date: today,
     scrapedAt: saved.scrapedAt,
   }).catch(e => console.error('[alert]', e.message));
+
+  // 信号翻转主动推送（2026-10-19）：市场温度/自身价格位置发生翻转时主动喊一声。
+  // 内部自行门控（通知模式/首次采集/冷却期），失败不抛错。
+  // pointAdvice 是异步写入的，这里等一小会儿再读，否则拿到的是上一次的快照。
+  (async () => {
+    try {
+      const fresh = await ScrapeRecord.findById(saved._id, { 'pointAdvice.basis': 1 }).lean();
+      const basis = fresh?.pointAdvice?.basis;
+      if (!basis) return;
+      const { maybePushSignalFlip } = await import('./signalFlipService.mjs');
+      await maybePushSignalFlip(
+        { userId: user._id, hotelId: hotel.hotelId, hotelName: hotel.name, current: basis },
+        { excludeRecordId: saved._id },
+      );
+    } catch (e) {
+      console.error('[signalFlip]', e?.message);
+    }
+  })();
 
   return { saved, minPrice };
 }

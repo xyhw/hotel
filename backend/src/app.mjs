@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectDB } from './config/db.mjs';
+import { getBuildInfo, logBuildInfo } from './util/buildInfo.mjs';
 import { connectRedis } from './config/redis.mjs';
 import authRoutes from './routes/auth.mjs';
 import hotelRoutes from './routes/hotels.mjs';
@@ -56,7 +57,7 @@ app.use(cors(corsOptions));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
-app.use('/api', (req, res, next) => {
+app.use('/api', (_req, res, next) => {
   res.set({
     'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
     'Pragma': 'no-cache',
@@ -96,11 +97,22 @@ const APP_VERSION = (() => {
   }
 })();
 const healthHandler = (_req, res) => {
-  res.json({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    version: APP_VERSION,
-    env: process.env.NODE_ENV || 'development'
+  // 护栏②：暴露代码版本与「进程是否落后于磁盘代码」，curl /health 即可自查是否跑旧代码
+  // 出站可靠性：暴露重试积压/死信，告警静默丢失时可查
+  Promise.all([
+    getBuildInfo().catch(() => null),
+    import('./services/outboundRetry.mjs')
+      .then((m) => m.getOutboundStats())
+      .catch(() => null),
+  ]).then(([build, outbound]) => {
+    res.json({
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+      version: APP_VERSION,
+      build: build || undefined,
+      outbound: outbound || undefined,
+      env: process.env.NODE_ENV || 'development',
+    });
   });
 };
 
@@ -156,15 +168,41 @@ async function start() {
 
     app.listen(PORT, () => {
       console.log(`🚀 HotelRadar API 运行在 http://localhost:${PORT}`);
+      // 护栏②：启动即打印代码版本，磁盘代码比进程新时直接告警（今天曾跑 5 天旧代码无任何信号）
+      logBuildInfo('backend').catch(() => {});
       // 队列消费者始终启动，保证 manual/monitor_add 入队任务即使 scheduler 关闭也能执行
       startScrapeQueueConsumer();
+      // 出站可靠性：告警/日报发送失败按退避自动重试，彻底失败进死信（不再静默丢弃）
+      import('./services/outboundRetry.mjs')
+        .then((m) => m.startOutboundRetryWorker())
+        .catch((e) => console.error('⚠️ 出站重试 worker 启动失败:', e.message));
       if (ENABLE_SCHEDULER) {
         console.log('🕒 Scheduler: enabled');
         startScheduler();
       } else {
         console.log('🕒 Scheduler: disabled');
       }
+
+      // 飞书自建应用长连接：从数据库同步 active 应用并拉起 WSClient
+      // 失败不阻断服务启动（凭证未配置/网络异常时仅告警）
+      import('./feishu/wsManager.mjs')
+        .then((m) => m.syncFeishuConnectionsFromDb())
+        .then((r) => {
+          if (r && r.length) console.log(`🪽 飞书长连接已拉起 ${r.filter((x) => x.ok).length}/${r.length} 个应用`);
+        })
+        .catch((e) => console.error('⚠️ 飞书长连接同步失败，继续启动:', e.message));
     });
+
+    // 优雅退出：断开全部飞书长连接，避免事件重复投递
+    const shutdown = async () => {
+      try {
+        const m = await import('./feishu/wsManager.mjs');
+        await m.stopAllFeishuConnections();
+      } catch { /* 模块加载失败时静默 */ }
+      process.exit(0);
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
   } catch (err) {
     console.error('启动失败:', err);
     process.exit(1);

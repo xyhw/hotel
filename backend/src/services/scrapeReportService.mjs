@@ -54,20 +54,17 @@ function defaultDeps() {
       const bot = await AibotBot.findById(id).select('botId').lean();
       return bot?.botId || null;
     },
-    // 单聊腿：active 配对身份（botId 为原始凭证，供桥定位连接）
+    // 单聊腿：active 配对身份（botId 或 appId 为凭据，供出站定位）
     findActiveIdentity: async (userId) => {
-      const { default: AibotIdentity } = await import('../models/AibotIdentity.mjs');
-      const { default: AibotBot } = await import('../models/AibotBot.mjs');
-      const identity = await AibotIdentity.findOne({ userId, status: 'active' })
-        .sort({ updatedAt: -1 }).lean();
-      if (!identity || !identity.botRef || !identity.wecomUserid) return null;
-      const bot = await AibotBot.findById(identity.botRef).select('botId').lean();
-      if (!bot) return null;
-      return { ...identity, botId: bot.botId };
+      const { findActiveUserIdentity } = await import('./userNotificationDispatch.mjs');
+      const identity = await findActiveUserIdentity(userId);
+      if (!identity) return null;
+      return identity;
     },
     sendAibotUserMsg: async (target, payload) => {
-      const { sendAibotUserMsg } = await import('../aibot/outbound.mjs');
-      return sendAibotUserMsg(target, payload);
+      // 三线统一接线：单源分发器按 target 平台形态自动选卡片/text + 方言降级
+      const { sendRichByTarget } = await import('./userNotificationDispatch.mjs');
+      return sendRichByTarget(target, payload);
     },
     // aibot 失败时回落 webhook：查同绑定的 webhookKey
     findBindingWebhookKey: async (userId, hotelId) => {
@@ -255,10 +252,15 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
     }
 
     const channel = await resolveReportChannel(user, hotelId, deps);
-    const identity = (typeof deps.findActiveIdentity === 'function' ? await deps.findActiveIdentity(userId) : null) || null;
+    // 双平台并存：取全部已配对身份（企微 + 飞书各推一份）
+    const identitiesRaw = typeof deps.findActiveIdentities === 'function'
+      ? ((await deps.findActiveIdentities(userId)) || [])
+      : [(typeof deps.findActiveIdentity === 'function' ? await deps.findActiveIdentity(userId) : null)].filter(Boolean);
+    const identities = identitiesRaw.filter((id) => (id?.botId && id?.wecomUserid) || (id?.appId && id?.openId));
+    const identity = identities[0] || null;
     // 单聊腿推送条件：仅 every（每采推）；daily 由区级日报 digest 承担；alerts_only 不推。
     // 群腿（channel）不再受个人频率开关限制 —— 群是团队共享面板，有绑定即每次推。
-    const wantSingle = Boolean(identity && mode === 'every');
+    const wantSingle = Boolean(identities.length && mode === 'every');
     if (!channel && !wantSingle) return { skipped: 'no_channel' };
 
     // 优先用调用方传入的 recordId（本次落库记录），避免同秒并发取错
@@ -323,7 +325,7 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
       }
     }
 
-    // 单聊腿：与群腿同源文案，仅 every 模式且已配对时推送
+    // 单聊腿：与群腿同源文案，仅 every 模式且已配对时推送（双平台各一份）
     if (wantSingle) {
       const singleContent = buildScrapeReportContent({
         hotelName: cur.hotelName || monitor?.hotelName || '门店',
@@ -334,12 +336,19 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
         dailyAdviceLine: null,
         viaChannel: 'aibot',
       });
-      const sr = await deps.sendAibotUserMsg(
-        { botId: identity.botId, userid: identity.wecomUserid },
-        { content: singleContent },
-      );
-      if (sr?.ok === true) ok = true;
-      else if (!ok) sendError = sr?.error || sendError;
+      for (const id of identities) {
+        const isFeishu = !!(id.appId && id.openId);
+        const target = isFeishu
+          ? { appId: id.appId, openId: id.openId }
+          : { botId: id.botId, userid: id.wecomUserid };
+        try {
+          const sr = await deps.sendAibotUserMsg(target, { content: singleContent });
+          if (sr?.ok === true) ok = true;
+          else if (!ok) sendError = sr?.error || sendError;
+        } catch (err) {
+          if (!ok) sendError = err?.message || sendError;
+        }
+      }
     }
 
     await deps.logOp({

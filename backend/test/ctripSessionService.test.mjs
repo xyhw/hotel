@@ -474,3 +474,121 @@ describe('全局登录流程互斥锁 acquireCtripLoginLock（T7）', () => {
     assert.equal(typeof releaseFn, 'function');
   });
 });
+
+// ---- 推送目标解析与私聊推送双平台化（2026-10-23：修复飞书用户收不到二维码的漏洞）----
+import { resolveCtripPushTarget, sendCtripPrivateText, sendCtripPrivateImage } from '../src/services/ctripSessionService.mjs';
+
+// 可链式 findOne：.sort().select().lean() 全兼容（对齐 mongoose Query 形态）
+function chainable(value) {
+  const obj = {
+    sort: () => obj,
+    select: () => obj,
+    lean: () => obj,
+    catch: (fn) => Promise.resolve(value).catch(fn),
+    then: (onFulfilled, onRejected) => Promise.resolve(value).then(onFulfilled, onRejected),
+  };
+  return obj;
+}
+
+describe('resolveCtripPushTarget 推送目标双平台解析', () => {
+  it('飞书身份 → { platform:feishu, appId, openId }（二维码可送达飞书单聊）', async () => {
+    const identityModel = {
+      findOne: () => chainable({
+        _id: 'ident_f1',
+        platform: 'feishu',
+        feishuAppRef: 'appRef_1',
+        feishuOpenId: 'ou_feishu_001',
+        label: '飞书店长',
+      }),
+    };
+    const feishuAppModel = {
+      findById: (ref) => chainable({ _id: ref, appId: 'cli_feishu_app' }),
+    };
+    const t = await resolveCtripPushTarget('u_feishu_1', {
+      identityModel,
+      feishuAppModel,
+      botModel: {},
+    });
+    assert.equal(t.platform, 'feishu');
+    assert.equal(t.appId, 'cli_feishu_app');
+    assert.equal(t.openId, 'ou_feishu_001');
+    assert.equal(t.label, '飞书店长');
+  });
+
+  it('企微身份 → { platform:wecom, botId, wecomUserid }（既有行为不变）', async () => {
+    const identityModel = {
+      findOne: () => chainable({
+        _id: 'ident_w1',
+        platform: 'wecom',
+        botRef: 'botRef_1',
+        wecomUserid: 'WangMingLe',
+        label: '王店长',
+      }),
+    };
+    const botModel = {
+      findById: (ref) => chainable({ _id: ref, botId: 'bot-raw-1' }),
+    };
+    const t = await resolveCtripPushTarget('u_wecom_1', { identityModel, botModel, feishuAppModel: {} });
+    assert.equal(t.platform, 'wecom');
+    assert.equal(t.botId, 'bot-raw-1');
+    assert.equal(t.wecomUserid, 'WangMingLe');
+  });
+
+  it('无 active 身份 → null；飞书身份但 App 查不到 → null（不再静默错路由）', async () => {
+    const none = await resolveCtripPushTarget('u_ghost', {
+      identityModel: { findOne: () => chainable(null) },
+      botModel: {},
+      feishuAppModel: {},
+    });
+    assert.equal(none, null);
+
+    const brokenFeishu = await resolveCtripPushTarget('u_broken', {
+      identityModel: {
+        findOne: () => chainable({ _id: 'i2', platform: 'feishu', feishuAppRef: 'missing', feishuOpenId: 'ou_x' }),
+      },
+      feishuAppModel: { findById: () => chainable(null) },
+      botModel: {},
+    });
+    assert.equal(brokenFeishu, null);
+  });
+});
+
+describe('sendCtripPrivateText / sendCtripPrivateImage 双平台分发', () => {
+  it('feishu target → 飞书 markdown/图片通道；wecom target → 企微通道', async () => {
+    const calls = [];
+    const feishuTarget = { platform: 'feishu', appId: 'cli_app', openId: 'ou_1' };
+    const wecomTarget = { platform: 'wecom', botId: 'bot_1', wecomUserid: 'Wang' };
+
+    const r1 = await sendCtripPrivateText(feishuTarget, '你好', {
+      sendFeishuMarkdown: async (t, p) => { calls.push(['feishu-text', t.openId, p.content]); return { ok: true }; },
+    });
+    assert.equal(r1.success, true);
+
+    const r2 = await sendCtripPrivateText(wecomTarget, '你好', {
+      sendWecomMsg: async (t, p) => { calls.push(['wecom-text', t.userid, p.content]); return { ok: true }; },
+    });
+    assert.equal(r2.success, true);
+
+    const buf = Buffer.from('fake-qr');
+    const r3 = await sendCtripPrivateImage(feishuTarget, buf, {
+      sendFeishuImage: async (t, p) => { calls.push(['feishu-img', t.openId, p.imageBase64]); return { ok: true }; },
+    });
+    assert.equal(r3.success, true);
+
+    const r4 = await sendCtripPrivateImage(wecomTarget, buf, {
+      sendWecomImage: async (t, p) => { calls.push(['wecom-img', t.userid, p.imageBase64]); return { ok: true }; },
+    });
+    assert.equal(r4.success, true);
+
+    assert.deepEqual(calls.map((c) => c[0]), ['feishu-text', 'wecom-text', 'feishu-img', 'wecom-img']);
+    assert.equal(calls[2][2], buf.toString('base64'));
+  });
+
+  it('通道失败 → { success:false, error }（重绑流程可感知并降级）', async () => {
+    const r = await sendCtripPrivateText({ platform: 'feishu', appId: 'a', openId: 'o' }, 'hi', {
+      sendFeishuMarkdown: async () => ({ ok: false, error: 'rate_limited' }),
+    });
+    assert.equal(r.success, false);
+    assert.equal(r.error, 'rate_limited');
+  });
+});

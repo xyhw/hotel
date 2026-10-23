@@ -7,9 +7,45 @@ import { readFileSync, existsSync } from 'node:fs'
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 
+test('模板与 script 交叉引用完整:模板引用的每个符号在 script 中存在', () => {
+  // 2026-10-17 事故教训:feishuConnText 在模板引用但 script 缺失,管理员加载飞书应用列表后
+  // 重渲染 TypeError 中断,后续所有响应式更新(弹窗内容)全部空白。此类「模板幽灵引用」
+  // 编译期不报错、契约文本断言也拦不住,必须做符号级交叉验证。
+  const raw = read('../src/pages/RobotNotice.vue')
+  const tpl = raw.slice(0, raw.indexOf('\n<script'))
+  const script = raw.slice(raw.indexOf('\n<script'))
+  const ids = new Set()
+  const collect = (re) => { let m; while ((m = re.exec(tpl))) { const t = m[1].match(/^[a-zA-Z_$][\w$]*/); if (t) ids.add(t[0]) } }
+  collect(/@[a-z-]+="([a-zA-Z_$][\w$.]*)/g)
+  collect(/(?:v-if|v-else-if|v-show|v-model(?::[\w-]+)?)="\s*([a-zA-Z_$][\w$.]*)/g)
+  collect(/\{\{\s*([a-zA-Z_$][\w$.]*)/g)
+  collect(/:[\w-]+="\s*([a-zA-Z_$][\w$.]*)/g)
+  const locals = new Set()
+  let lv; const lvRe = /v-for="\s*\(?\s*([\w$, ]+?)\s*\)?\s+(?:in|of)\s/g
+  while ((lv = lvRe.exec(tpl))) lv[1].split(',').forEach((v) => { const t = v.trim(); if (t) locals.add(t) })
+  const GL = new Set(['true', 'false', 'null', 'undefined', 'Math', 'Date', 'String', 'Number', 'Boolean', 'JSON', 'window', 'console', 'router', 'route'])
+  const missing = [...ids].filter((n) => !locals.has(n) && !GL.has(n) && !script.includes(n))
+  assert.deepEqual(missing.sort(), [], `模板引用但 script 未定义(渲染时 TypeError 中断): ${missing.join(', ')}`)
+})
+
+test('私聊配对以卡片式两步向导选择机器人,用户永不盲配', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  // 2026-10-17 UX 事故：后端返回 [企微,飞书] 企微排第一，默认选中企微且原生 select 下拉
+  // 极度隐蔽（用户反馈「没有选择机器人的页面」）——口令静默发给了企微机器人。
+  // 参照「我的门店」先选择后配置的模式，重构为卡片式两步向导。
+  assert.ok(src.includes('① 选机器人'), '应有意口语化的选机器人标题')
+  assert.ok(src.includes('② 发口令给它'), '应有发口令步骤标题')
+  assert.ok(src.includes('pair-bot-card'), '机器人应以卡片列表呈现')
+  assert.ok(src.includes('@click="identityBotIndex = i"'), '点击卡片选中机器人')
+  assert.ok(!src.includes('<select'), '原生 select 应移除（隐蔽是事故根源）')
+  assert.ok(src.includes('口令将发给'), '应明示口令发给哪台机器人')
+  assert.ok(src.includes('不用加机器人'), '飞书卡片应说人话：不用加机器人')
+  assert.ok(src.includes('已经在公司里了'), '企微卡片应说人话：机器人已在公司里')
+})
+
 test('「我的」页提供独立菜单入口,不再内嵌机器人卡片', () => {
   const src = read('../src/pages/Profile.vue')
-  assert.ok(src.includes('智能机器人与群通知'), '「我的」菜单应有智能机器人与群通知入口')
+  assert.ok(src.includes('我的通知'), '「我的」菜单应有我的通知入口')
   assert.ok(src.includes('to="/robot-notice"'), '入口应跳转独立页 /robot-notice')
   assert.ok(!src.includes('＋ 添加机器人'), '添加机器人按钮应已迁移到独立页')
   assert.ok(!src.includes('listHotelBindings'), '「我的」页不再直接拉取绑定数据,保持轻量')
@@ -23,22 +59,52 @@ test('独立页注册了 /robot-notice 与 /notify-settings 路由', () => {
   assert.ok(src.includes('NotifySettings'), '应懒加载 NotifySettings 页面')
 })
 
-test('RobotNotice 页面提供智能机器人卡片与消息通知卡片(双线:交互+通知)', () => {
+test('通知页三页签信息架构:私聊/群通知/机器人分 tab', () => {
   assert.ok(existsSync(new URL('../src/pages/RobotNotice.vue', import.meta.url)), '应存在独立页 RobotNotice.vue')
   const src = read('../src/pages/RobotNotice.vue')
-  assert.ok(src.includes('智能机器人'), '应有智能机器人卡片')
-  assert.ok(src.includes('消息通知 · 一店一群'), '应有消息通知(按酒店)卡片')
+  assert.ok(src.includes('我的通知'), '页面标题应为我的通知（用户任务视角）')
+  assert.ok(src.includes('告警、查价、AI 建议，直接发到你的聊天里'), '副标题应以用户收益说话而非系统术语')
+  // 2026-10-17 拍板重构：三段式平铺改为 van-tabs 三页签，机器人按需可见。
+  assert.ok(src.includes('<van-tabs'), '应有 van-tabs 页签容器')
+  assert.ok(src.includes('title="私聊通知"'), '应有私聊通知页签')
+  assert.ok(src.includes('title="群通知"'), '应有群通知页签')
+  assert.ok(src.includes('title="机器人"'), '应有机器人页签')
+  const pairIdx = src.indexOf('title="私聊通知"')
+  const groupIdx = src.indexOf('title="群通知"')
+  const robotIdx = src.indexOf('title="机器人"')
+  assert.ok(pairIdx > -1 && groupIdx > pairIdx && robotIdx > groupIdx, '页签顺序:私聊 > 群通知 > 机器人')
+})
+
+test('私聊通知支持多平台身份并列:「全部选择」与各自解绑', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  // 2026-10-17 拍板:「全部选择」=企微+飞书双平台都收，已配对身份并列展示、
+  // 各自解绑；向导只列未配对平台的机器人（防重复配对，换绑先解）。
+  assert.ok(src.includes('activeIdentities'), '应支持多身份并列展示')
+  assert.ok(src.includes('handleUnpairIdentity(it)'), '每个已配对身份应独立解绑')
+  assert.ok(src.includes('pairableBots'), '向导应过滤已配对平台的机器人')
+})
+
+test('群通知多店先选门店,单店直配', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  // 2026-10-17 拍板:参照「我的门店」模式，多店用户先选门店再进该店配置；
+  // 单店直接配置。单店与选中店复用同一套配置渲染（displayRows）。
+  assert.ok(src.includes('selectedHotelRow'), '应有选中门店状态')
+  assert.ok(src.includes('选择门店'), '多店应有选择门店标题')
+  assert.ok(src.includes('返回门店列表'), '应支持返回列表')
+  assert.ok(src.includes('displayRows'), '单店与选中店应复用同一配置渲染')
+})
+
+test('私聊通知与群通知功能完整(配对/绑定/webhook)', () => {
+  const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('listHotelBindings'), '应调用群绑定列表接口')
-  assert.ok(src.includes('addBot'), '应支持添加机器人')
   assert.ok(src.includes('createBinding'), '应支持创建酒店通知群绑定')
   assert.ok(src.includes('regenerateBindingCode'), '应支持重新生成口令')
   assert.ok(src.includes('deleteBinding'), '应支持解绑')
-  assert.ok(src.includes('更换凭证'), '应支持更换机器人凭证')
-  assert.ok(src.includes('删除'), '应支持删除机器人')
-  // 双线架构:组织共享机器人区块 + webhook 通知配置
-  assert.ok(src.includes('组织共享机器人'), '应有组织共享机器人区块')
-  assert.ok(src.includes('hasSharedBot'), '应感知组织共享机器人可用性')
-  assert.ok(src.includes('sharedBots'), '应区分我的机器人/组织共享机器人')
+  // 2026-10-17 架构调整：机器人凭证（企微 BotID/Secret、飞书 AppID/AppSecret）收归运营后台，
+  // 用户侧只做通知配置与单聊配对，不再出现添加/更换/删除凭证的表单。
+  assert.ok(!src.includes('addBot') && !src.includes('updateBot') && !src.includes('deleteBot'), '用户侧不应再管理企微机器人凭证')
+  assert.ok(!src.includes('createFeishuApp') && !src.includes('deleteFeishuApp'), '用户侧不应再管理飞书应用凭证')
+  assert.ok(src.includes('运营后台 → 机器人管理'), '用户侧应指路后台配置机器人')
   assert.ok(src.includes('配置通知'), '应有配置通知(webhook)入口')
   assert.ok(src.includes('启用交互'), '应有启用交互(口令)入口')
   assert.ok(src.includes('updateBindingWebhook'), '应调用 webhook 设置接口')
@@ -79,11 +145,18 @@ test('二维码能力:用机器人分享链接渲染二维码(扫码添加)', ()
   assert.ok(src.includes('shareLink'), '二维码内容来自机器人 shareLink')
 })
 
-test('机器人凭证只在创建/更换时输入,Secret 输入为密文', () => {
-  const src = read('../src/pages/RobotNotice.vue')
-  assert.ok(src.includes('type="password"'), 'Secret 输入框应为密码类型')
-  assert.ok(src.includes('BotID'), '应说明 BotID 来源')
-  assert.ok(!src.includes('botSecret: b.shareLink'), '编辑时 Secret 必须留空,不得用其他字段误填')
+test('机器人凭证表单已迁至运营后台，Secret 输入为密文', () => {
+  // 2026-10-17：凭证表单从用户侧 RobotNotice 迁到后台 AdminRobots，仅管理员可见
+  const admin = read('../src/pages/AdminRobots.vue')
+  assert.ok(admin.includes('type="password"'), 'Secret 输入框应为密码类型')
+  assert.ok(admin.includes('BotID'), '应说明 BotID 来源')
+  assert.ok(admin.includes('App Secret'), '飞书分支应有 App Secret 字段')
+  assert.ok(admin.includes('企微机器人') && admin.includes('飞书机器人'), '后台应支持下拉切换企微/飞书')
+  assert.ok(admin.includes("platform === 'wecom'"), '应按平台分流渲染（企微分支）')
+  assert.ok(admin.includes('v-else'), '应按平台分流渲染（飞书分支用 v-else）')
+  assert.ok(admin.includes('reconnectFeishuApp'), '飞书分支应支持长连接重连')
+  const user = read('../src/pages/RobotNotice.vue')
+  assert.ok(!user.includes('type="password"'), '用户侧不应再有凭证输入框')
 })
 
 test('RobotNotice 所有弹窗 teleport 到 body(防被 tabbar 遮挡)', () => {
@@ -113,25 +186,50 @@ test('逐门店告警策略支持继承、仅私聊与群加私聊', () => {
   assert.ok(src.includes('跟随全局默认'), '门店可以继承全局策略')
   assert.ok(src.includes('告警通知'), '门店行应显示告警策略')
   assert.ok(src.includes('先发本店绑定群'), '双通模式说明应明确使用门店 Webhook')
-  assert.ok(src.includes('请先为该门店配置群 Webhook'), '未绑定群时阻止选择群加私聊')
+  // 未绑定群/无群通道时的阻止与反馈由决策守卫统一负责（2026-10-16 起文案从 .vue 移入守卫，
+  // 修复无绑定门店静默失败 bug）。此处同时验证接线存在与文案真实来源。
+  assert.ok(src.includes('resolveAlertModeAction'), '选择策略应经决策守卫（禁止静默失败）')
+  const guard = read('../src/utils/alertModeGuard.js')
+  assert.ok(guard.includes('请先为该门店配置群 Webhook'), '未绑定群时阻止选择群加私聊')
 })
 
-test('机器人名称必填并用于群互动提示', () => {
-  const src = read('../src/pages/RobotNotice.vue')
-  assert.ok(src.includes('v-model="botForm.label"'), '机器人名称由配置表单管理')
-  assert.ok(src.includes('required'), '机器人名称标为必填')
-  assert.ok(src.includes('请填写机器人名称'), '保存前校验机器人名称')
-  assert.ok(src.includes('webhookState.botLabel'), '群配置提示使用绑定的机器人名称')
+test('机器人名称必填（后台）并用于群互动提示（用户侧）', () => {
+  // 名称必填校验随凭证表单迁至后台
+  const admin = read('../src/pages/AdminRobots.vue')
+  assert.ok(admin.includes('botForm.label') || admin.includes('wecomForm.label'), '机器人名称由后台配置表单管理')
+  assert.ok(admin.includes('请填写机器人名称') || admin.includes('请填写应用名称'), '保存前校验名称非空')
+  // 用户侧群配置提示仍使用绑定的机器人名称
+  const user = read('../src/pages/RobotNotice.vue')
+  assert.ok(user.includes('webhookState.botLabel'), '群配置提示使用绑定的机器人名称')
 })
 
-test('机器人凭证管理按角色分流:普通用户只看通知与共享机器人', () => {
+test('机器人页签按需展示:普通用户无共享机器人时隐藏', () => {
   const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('isAdmin'), '页面应判定管理员角色')
   assert.ok(src.includes('getProfile'), '应从 profile 取角色')
-  assert.ok(src.includes('v-if="isAdmin"'), '添加机器人按钮与创建说明应仅管理员可见')
-  assert.ok(src.includes('群内交互机器人'), '普通用户无共享机器人时应说明现状而非留白')
+  assert.ok(src.includes('运营后台 → 机器人管理'), '管理员指路后台配置机器人')
+  // 2026-10-17 拍板重构：机器人信息从折叠卡迁移为第三页签，van-tab 的 v-if 按需渲染，
+  // 普通用户无共享机器人时整页签隐藏，动线收敛到私聊配对。
+  assert.ok(src.includes('title="机器人" v-if="sharedBots.length || isAdmin || ownBots.length"'), '机器人页签应按需渲染')
+  assert.ok(!src.includes('robotPanelOpen'), '折叠面板状态应随折叠卡一起移除')
+  // 页签内保留：组织共享机器人（拉群二维码用）
+  assert.ok(src.includes('组织共享机器人'), '页签内应有组织共享机器人区块')
+  assert.ok(src.includes('hasSharedBot'), '应感知组织共享机器人可用性')
+  assert.ok(src.includes('sharedBots'), '应区分我的机器人/组织共享机器人')
   assert.ok(src.includes('群不可用时由私聊兜底'), '应说明群通知失败时的私聊保障行为')
-  assert.ok(src.includes('告警推送走群通知 · 群内互动走智能机器人'), '副标题应为用户语言,不含开发术语')
+})
+
+test('平台引导说人话:飞书不用加机器人,企微机器人已在公司里', () => {
+  const src = read('../src/pages/RobotNotice.vue')
+  // 2026-10-17 文案原则：不说机制（跨组织/同组织），说用户动作与结果。
+  // 业务事实不变：企微机器人与用户同属一个组织；飞书机器人跨组织共享、免添加。
+  assert.ok(src.includes('不用加机器人'), '飞书引导应说人话：不用加机器人')
+  assert.ok(src.includes('已经在公司里了'), '企微引导应说人话：机器人已经在公司里')
+  assert.ok(!src.includes('无需添加机器人'), '旧术语「无需添加机器人」应改为口语')
+  assert.ok(!src.includes('同一企微组织'), '旧术语「同一企微组织」应改为口语')
+  assert.ok(!src.includes('跨组织'), '机制词「跨组织」不应直接暴露给用户')
+  assert.ok(!src.includes('官方飞书机器人已就绪'), '独立 banner 应合并进配对引导')
+  assert.ok(!src.includes('scrollToPairCard'), 'banner 滚动引导随 banner 一起移除')
 })
 
 test('机器人分配收归后台:H5 展示组内共享与全站共享双形态', () => {
@@ -152,7 +250,9 @@ test('我的页有告警通知入口,直达独立页', () => {
 test('群通知页展示 webhook 推送失败红字', () => {
   const src = read('../src/pages/RobotNotice.vue')
   assert.ok(src.includes('row.binding?.lastError'), '酒店行应展示绑定级 lastError')
-  assert.ok(src.includes('通道异常'), '红字应标明是通道异常而非机器人连接失败')
+  // 2026-10-17 文案口语化：「通道异常」是机器视角，用户视角是「发送失败」
+  assert.ok(src.includes('发送失败'), '红字应说人话：发送失败，而非机器视角的通道异常')
+  assert.ok(!src.includes('通道异常'), '机器视角术语「通道异常」应替换')
 })
 
 test('aibot 服务层覆盖机器人CRUD与绑定CRUD与webhook配置', () => {

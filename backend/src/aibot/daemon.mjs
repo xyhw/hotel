@@ -9,7 +9,10 @@ import { handleAibotCommand, HANDLER_NO_REPLY, helpText, singleChatWelcome } fro
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
 import { shanghaiDayStart } from '../services/scrapeReportService.mjs';
 import { validateCompetitorChange } from '../services/competitorGuard.mjs';
+import { buildAdviceScorecard } from '../services/adviceCore.mjs';
 import { startBridge } from './bridge.mjs';
+import { assertDepsContract } from './depsContract.mjs';
+import { shouldProcessMessage } from '../util/messageDedup.mjs';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
 //   主采形态(nearby/futurePrices/raw 存在)与竞对补采形态(仅 rooms 价格)。
@@ -116,7 +119,8 @@ async function loadModels() {
   return { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User, OperationLog };
 }
 
-async function buildDbDeps() {
+// export 供渠道层复用（企微 daemon 与飞书 wsManager 同源注入——内容生产层单源，渠道只做渲染投递）
+export async function buildDbDeps() {
   const models = await loadModels();
   return buildDbDepsFromModels(models);
 }
@@ -265,6 +269,21 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
         basis: pa.basis || null,
         reasonSignals: Array.isArray(pa.actionData?.reasonSignals) ? pa.actionData.reasonSignals : [],
         insights,
+      };
+    },
+    // 建议复盘:过去 30 天所有建议的方向命中率统计(每天只取当日最后一条,≥3 天龄才回看)
+    getAdviceScorecard: async (userId, hotelId) => {
+      const since45d = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+      const records = await ScrapeRecord.find(
+        { userId, hotelId, date: { $gte: since45d } },
+        { minPrice: 1, date: 1, scrapedAt: 1, hotelName: 1, 'pointAdvice.actionData': 1 },
+        { sort: { date: 1, scrapedAt: 1 } }
+      ).lean();
+      if (!records.length) return null;
+      const sc = buildAdviceScorecard(records);
+      return {
+        hotelName: records[records.length - 1]?.hotelName || hotelId,
+        ...sc,
       };
     },
     // 竞对比价:最新一条带 nearby 的记录(补采形态天然没有,自然跳过)
@@ -474,26 +493,168 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       return { ok: true, hotelName: hotel.name || hotel.hotelName || hotelId, remaining, limit: dailyLimit };
     },
     // 企微二期 P0-3:搜索酒店(添加多轮第①步)。跨全部 active provider 扫,过滤测试形态,取 top5。
-    // city 优先级:cityHint 店的 city → 用户名下第一家店的 city → searchHotels 默认。
-    searchHotelRows: async (userId, keyword, cityHintHotelId) => {
+    // 架构隔离：API 集团（锦江/华住）本地执行毫秒级返回；若指定搜「携程」则走 backend HTTP，
+    // 确保整个系统只有 backend 主进程持有 Chromium 浏览器单例，彻底杜绝跨进程锁冲突。
+    // city 优先级: 指定 city -> cityHint 店的 city → 用户名下第一家店的 city → 默认上海。
+    // providerId: 可显式指定华住(huazhu)、锦江(jinjiang)或携程(ctrip)，为空时按常规逻辑。
+    searchHotelRows: async (userId, keyword, cityOrHintHotelId, explicitProviderId) => {
       if (!User) return null;
-      const kw = String(keyword || '').trim();
-      if (!kw) return { ok: false, error: 'missing_keyword' };
+      const rawKw = String(keyword || '').trim();
+      if (!rawKw) return { ok: false, error: 'missing_keyword' };
+
+      const isCtripSpecific = explicitProviderId === 'ctrip'
+        || /^(携程|ctrip)[\s:：]|[\s(（]携程[)）]?$/i.test(rawKw) || rawKw.startsWith('携程');
+      const kw = rawKw.replace(/^(携程|ctrip)[\s:：]?/i, '').replace(/[\s(（]携程[)）]?$/i, '').trim() || rawKw;
+
       let city = '';
-      const hintHotel = cityHintHotelId
-        ? await MonitorList.findOne({ userId, hotelId: cityHintHotelId }).lean().catch(() => null)
-        : null;
-      if (hintHotel?.city) city = hintHotel.city;
+      if (cityOrHintHotelId && typeof cityOrHintHotelId === 'string' && !cityOrHintHotelId.includes(':')) {
+        // 如果直接传入了真实城市名（不包含冒号等 hotelId 形态）
+        city = cityOrHintHotelId.replace(/(市|省)$/, '').trim();
+      } else if (cityOrHintHotelId) {
+        const hintHotel = await MonitorList.findOne({ userId, hotelId: cityOrHintHotelId }).lean().catch(() => null);
+        if (hintHotel?.city) city = hintHotel.city;
+      }
       if (!city) {
         const first = await MonitorList.findOne({ userId, isActive: true }).lean().catch(() => null);
         if (first?.city) city = first.city;
       }
-      const { searchHotels } = await import('../services/hotelSearch.mjs');
-      const { rows } = await searchHotels(kw, city || '上海', {});
+      const targetCity = city || '上海';
+
+      let rows = [];
+      if (isCtripSpecific) {
+        // 用户明确指定搜携程：通过 backend:3000 内部 HTTP 统一调度，aibot 进程绝不起浏览器
+        try {
+          const fetchRes = await fetch(`http://127.0.0.1:3000/api/hotels/search?q=${encodeURIComponent(kw)}&city=${encodeURIComponent(targetCity)}&providerId=ctrip`, {
+            headers: {
+              'Content-Type': 'application/json',
+              'Host': '127.0.0.1:3000',
+              'X-Internal-Caller': 'aibot',
+            },
+            signal: AbortSignal.timeout(35000),
+          });
+          if (fetchRes.ok) {
+            const data = await fetchRes.json();
+            rows = Array.isArray(data?.results) ? data.results : [];
+          }
+        } catch (e) {
+          console.warn('[aibot] 转发 backend 携程搜索失败:', e?.message || e);
+        }
+      } else {
+        // 常规搜索：仅扫轻量 API 集团（锦江、华住），~200ms 返回，绝不触发无头浏览器
+        const { searchHotels } = await import('../services/hotelSearch.mjs');
+        const providerIds = explicitProviderId ? [explicitProviderId] : ['jinjiang', 'huazhu'];
+        const searchRes = await searchHotels(kw, targetCity, { providerIds });
+        rows = searchRes.rows || [];
+      }
+
       const { isTestHotel } = await import('../services/scrapeQueue.mjs');
       const filtered = (rows || []).filter((r) => r.hotelId && r.name && !isTestHotel(r)).slice(0, 5);
-      if (!filtered.length) return { ok: false, error: 'no_result', keyword: kw, city: city || '上海' };
-      return { ok: true, rows: filtered, city: city || '上海' };
+      if (!filtered.length) return { ok: false, error: 'no_result', keyword: kw, city: targetCity };
+      return { ok: true, rows: filtered, city: targetCity };
+    },
+    // 企微/飞书原生极速注册：未配对用户即时建号与身份激活。
+    // username 留空 = 自动模式：用户名从平台身份 ID 派生（飞书 fs_<openId> / 企微 wx_<userid>），
+    // 与平台身份强绑定、天然唯一，用户无需再起“张店长”式昵称（称呼随时可「改名」）。
+    registerUserByBot: async ({ username, platform, openId, unionId, botId }) => {
+      if (!User || !AibotIdentity) return { ok: false, error: 'deps_unavailable' };
+      const trimmed = String(username || '').trim();
+
+      // 幂等护栏：同平台同身份 ID 已有激活身份时直接返回既有账号，
+      // 避免 findIdentity 瞬时失败（如 App 状态切换）触发重复建号。
+      if (openId) {
+        const dupFilter = platform === 'feishu'
+          ? { platform: 'feishu', feishuOpenId: openId, status: 'active' }
+          : { platform: 'wecom', wecomUserid: openId, status: 'active' };
+        const dupIdentity = await AibotIdentity.findOne(dupFilter).lean();
+        if (dupIdentity) {
+          const dupUser = await User.findById(dupIdentity.userId).lean();
+          return { ok: true, user: dupUser, identity: dupIdentity, existing: true };
+        }
+      }
+
+      let finalUsername = trimmed;
+      if (!finalUsername) {
+        // 自动派生模式：以平台 ID 为准，永不再问用户“叫什么”
+        const rawId = String(openId || '').replace(/^ou_/, '').trim();
+        if (!rawId) return { ok: false, error: 'invalid_username' };
+        finalUsername = platform === 'feishu' ? `fs_${rawId.slice(0, 20)}` : `wx_${rawId.slice(0, 20)}`;
+        // 极小概率的截断碰撞：追加时间戳后缀保证唯一
+        if (await User.findOne({ username: finalUsername }).lean()) {
+          finalUsername = `${finalUsername}_${Date.now().toString(36).slice(-4)}`;
+        }
+      } else {
+        // 显式称呼模式：查重，保持既有语义
+        if (await User.findOne({ username: finalUsername }).lean()) {
+          return { ok: false, error: 'duplicate_username' };
+        }
+      }
+      const nickname = trimmed || (platform === 'feishu' ? '飞书用户' : '企微用户');
+
+      // 创建新用户
+      const newUser = await User.create({
+        username: finalUsername,
+        nickname,
+        role: 'user',
+        plan: 'free',
+        authProviders: [],
+      });
+
+      // 创建并激活 AibotIdentity
+      let identity = null;
+      if (platform === 'feishu') {
+        const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
+        const app = await FeishuApp.findOne({ appId: botId }).select('_id').lean();
+        identity = await AibotIdentity.create({
+          userId: newUser._id,
+          platform: 'feishu',
+          feishuAppRef: app?._id || null,
+          feishuOpenId: openId,
+          feishuUnionId: unionId || '',
+          label: nickname,
+          status: 'active',
+          boundAt: new Date(),
+          lastMsgAt: new Date(),
+        });
+      } else {
+        const AibotBot = (await import('../models/AibotBot.mjs')).default;
+        const bot = await AibotBot.findOne({ botId }).select('_id').lean();
+        identity = await AibotIdentity.create({
+          userId: newUser._id,
+          platform: 'wecom',
+          botRef: bot?._id || null,
+          wecomUserid: openId,
+          label: nickname,
+          status: 'active',
+          boundAt: new Date(),
+          lastMsgAt: new Date(),
+        });
+      }
+
+      return { ok: true, user: newUser, identity };
+    },
+    // 单聊「改名」指令：更新展示称呼（User.nickname + 身份 label），登录名 username 不动
+    updateUserNickname: async (userId, nickname) => {
+      if (!User || !AibotIdentity) return { ok: false, error: 'deps_unavailable' };
+      const trimmed = String(nickname || '').replace(/[\s\r\n]+/g, '');
+      if (!trimmed || trimmed.length < 2 || trimmed.length > 20) {
+        return { ok: false, error: 'invalid_nickname' };
+      }
+      const user = await User.findByIdAndUpdate(userId, { $set: { nickname: trimmed } }, { new: true }).lean();
+      if (!user) return { ok: false, error: 'user_not_found' };
+      // 身份 label 同步，便于管理端区分同名用户
+      await AibotIdentity.updateMany({ userId }, { $set: { label: trimmed } });
+      return { ok: true, nickname: trimmed, username: user.username };
+    },
+    // 单聊回执用：查询用户携程登录态（纯 DB 读，轻量；null=从未绑定，status 非 active 即不可采集）
+    getCtripSessionStatus: async (userId) => {
+      if (!User) return null;
+      try {
+        const CtripSession = (await import('../models/CtripSession.mjs')).default;
+        const row = await CtripSession.findOne({ userId: String(userId) }).lean();
+        return row ? { status: row.status, lastLoginAt: row.lastLoginAt } : null;
+      } catch {
+        return null;
+      }
     },
     // 企微二期 P0-3:添加监控酒店(口径复刻 POST /hotels/monitor):
     // 测试形态拦截 → normalizeProviderContext → hotelLimit 门 → 查重 →
@@ -565,6 +726,20 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       const { triggerScrape } = await import('../services/scrapeService.mjs');
       triggerScrape(user, [item], { manual: true, source: 'monitor_add' })
         .catch((e) => console.error('[aibot] monitor.add immediate scrape failed:', e?.message || e));
+      // 携程渠道感知：登录态不可用时立即自动推绑定二维码（不等采集失败再通知），
+      // 让用户在「添加成功」的当下就拿到扫码引导；30min 防轰炸与单飞守卫在服务层兑底，
+      // 与采集失败钩子（scrapeQueue → handleCtripLoginExpired）互不重复。
+      if (ctx.providerId === 'ctrip') {
+        import('../services/ctripSessionService.mjs')
+          .then(async (m) => {
+            const st = await m.resolveCtripProfileDirForUser(String(user._id)).catch(() => ({}));
+            if (st?.code === 'CTRIP_LOGIN_WALL' || st?.code === 'CTRIP_NO_SESSION') {
+              m.handleCtripLoginExpired({ userId: String(user._id), hotelId: ctx.hotelId, code: st.code })
+                .catch((e) => console.error('[aibot] 携程登录态引导推送失败:', e?.message || e));
+            }
+          })
+          .catch((e) => console.error('[aibot] 携程会话预检失败:', e?.message || e));
+      }
       await OperationLog.create({
         userId,
         openid: user.openid,
@@ -686,12 +861,13 @@ export function createDaemon({ pool, models } = {}) {
 
   // deps 惰性解析:daemon 独立进程启动时 mongoose.models.* 尚未注册,
   // 首次用到时动态 import 模型并构建 deps;解析后缓存复用。
+  // 2026-10-17 护栏：解析后立即校验契约——缺依赖宁可抛错，也不允许多指令静默降级。
   let depsPromise = null;
   function getDeps() {
     if (!depsPromise) {
-      depsPromise = models
+      depsPromise = (models
         ? Promise.resolve(buildDbDepsFromModels(models))
-        : buildDbDeps();
+        : buildDbDeps()).then((deps) => assertDepsContract(deps, { label: 'aibot-daemon', requireIdentity: true }));
     }
     return depsPromise;
   }
@@ -768,6 +944,14 @@ export function createDaemon({ pool, models } = {}) {
     }
 
     const deps = await getDeps();
+
+    // 幂等护栏：平台重投递（ACK 超时/网络抖动）会重复推送同一条消息，
+    // 不去重会导致用户收到重复回复，群绑定口令甚至被二次消费。
+    const msgKey = frameInfo.frame?.body?.msgid || frameInfo.frame?.headers?.req_id;
+    if (msgKey && !shouldProcessMessage(`wecom:${frameInfo.botId}:${msgKey}`)) {
+      console.log(`[aibot] 重复消息已丢弃 botId=${frameInfo.botId} msgkey=${msgKey}`);
+      return;
+    }
 
     // template_card_event(卡片按钮点击):方案 D 卡片交互已回退(企微事件帧回应仅
     // 支持 update_template_card、推送通道渲染方言与流式不一致,2026-10-11 用户拍板

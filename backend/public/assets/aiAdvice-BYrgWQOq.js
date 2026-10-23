@@ -1,0 +1,1 @@
+import{S as t}from"./index-4lvQCny_.js";async function r(a,e=!1){return(await t.get(`/api/ai-advice/${a}`,{params:e?{refresh:1}:{}})).data}async function c(a,e){return(await t.post(`/api/ai-advice/${a}/feedback`,e)).data}export{r as g,c as s};

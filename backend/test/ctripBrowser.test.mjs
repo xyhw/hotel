@@ -63,7 +63,7 @@ function roomListPayload({ sales, phys, extraData = {} } = {}) {
 }
 
 describe('parseRoomListResponse 正常解析', () => {
-  it('saleRoomMap 映射到 rooms（physicRoomMap 补名，形状与 scraper._normalizeRooms 对齐）', () => {
+  it('saleRoomMap 映射到 rooms（按 physicRoomMap 聚合房型，多个售卖方案归入 rates）', () => {
     const json = roomListPayload({
       sales: [
         sale(101, 547018058),
@@ -78,20 +78,21 @@ describe('parseRoomListResponse 正常解析', () => {
     assert.equal(parsed.loginWall, false);
     assert.equal(parsed.isLogin, true);
     assert.equal(parsed.hotelName, '喜鹊倾城酒店(洛阳应天门南广场洛邑古城景区店)');
-    assert.equal(parsed.rooms.length, 3);
+    assert.equal(parsed.rooms.length, 2);
 
-    const [r1, r2, r3] = parsed.rooms;
+    const [r1, r2] = parsed.rooms;
     assert.equal(r1.roomType, '尚美中式大床房（新风系统+深睡床品+零压床垫）');
     assert.equal(r1.area, '26–35平方米');
     assert.equal(r1.bedType, '1张1.8米大床');
     assert.equal(r1.maxRoom, 9999);
-    assert.deepEqual(r1.rates, [{ name: '无早餐·1小时内免费取消', price: 199, quota: 9999 }]);
-    // 同一物理房型第二个售卖方案 → 独立行（售卖方案粒度，设计§5.3）
-    assert.equal(r2.roomType, '尚美中式大床房（新风系统+深睡床品+零压床垫）');
-    assert.equal(r2.rates[0].price, 232);
-    // physicRoomMap 缺失该条 → 「未知房型」兜底
-    assert.equal(r3.roomType, '雅美豪华大床房');
-    assert.equal(r3.rates[0].price, 0);
+    // 同一物理房型的两个售卖方案聚合成 rates 数组
+    assert.equal(r1.rates.length, 2);
+    assert.equal(r1.rates[0].price, 199);
+    assert.equal(r1.rates[1].price, 232);
+
+    assert.equal(r2.roomType, '雅美豪华大床房');
+    assert.equal(r2.rates.length, 1);
+    assert.equal(r2.rates[0].price, 0);
   });
 
   it('saleRoomMap 为数组形态时同样解析（兼容链路变体）', () => {
@@ -156,9 +157,9 @@ describe('parseRoomListResponse 登录门禁与售罄', () => {
     const json = roomListPayload({
       sales: [
         sale(1, 10, { bookingStatusInfo: { isFullRoom: true, buttonText: '已订完', remainRoomQuantity: 0, isHidePrice: false } }),
-        sale(2, 10, { bookingStatusInfo: { isFullRoom: false, buttonText: '满房', remainRoomQuantity: 3, isHidePrice: false }, priceInfo: { price: 258, displayPrice: '¥258' } }),
+        sale(2, 11, { bookingStatusInfo: { isFullRoom: false, buttonText: '满房', remainRoomQuantity: 3, isHidePrice: false }, priceInfo: { price: 258, displayPrice: '¥258' } }),
       ],
-      phys: [phys(10, '售罄房型')],
+      phys: [phys(10, '售罄房型1'), phys(11, '售罄房型2')],
     });
     const parsed = parseRoomListResponse(json);
     assert.equal(parsed.loginWall, false); // 售罄不算门禁

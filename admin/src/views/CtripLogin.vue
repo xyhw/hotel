@@ -54,6 +54,13 @@
               <span class="meta-hint">{{ row.lastLoginAt ? new Date(row.lastLoginAt).toLocaleString('zh-CN', { hour12: false }) : '—' }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="最近采集校验" min-width="170">
+            <template #default="{ row }">
+              <span class="meta-hint">
+                {{ verifiedText(row.lastVerifiedResult) }}{{ row.lastVerifiedAt ? ` · ${new Date(row.lastVerifiedAt).toLocaleString('zh-CN', { hour12: false })}` : '' }}
+              </span>
+            </template>
+          </el-table-column>
           <el-table-column label="上次失效通知" min-width="150">
             <template #default="{ row }">
               <span class="meta-hint">{{ row.lastNotifyAt ? new Date(row.lastNotifyAt).toLocaleString('zh-CN', { hour12: false }) : '—' }}</span>
@@ -226,6 +233,12 @@ async function handleStart() {
   }
 }
 
+// P1-e：真实校验结果文案（采集实际探得，替代乐观 active）
+const VERIFY_RESULT_TEXT = { ok: '采集验证正常', login_wall: '采集探出登录墙', no_session: '未绑定（采集无会话）' }
+function verifiedText(result) {
+  return VERIFY_RESULT_TEXT[result] || '未验证'
+}
+
 async function handleProbe() {
   if (probing.value || running.value) return
   probing.value = true
@@ -234,7 +247,10 @@ async function handleProbe() {
   try {
     const data = await probeCtripLogin()
     const okText = data.ok ? '有效（可采集价格）' : '已失效'
-    probeResult.value = `检测结果：${okText}${data.reason ? ` — ${data.reason}` : ''}`
+    const verified = data.lastVerifiedAt
+      ? `（最近采集校验：${verifiedText(data.lastVerifiedResult)} · ${new Date(data.lastVerifiedAt).toLocaleString('zh-CN', { hour12: false })}）`
+      : ''
+    probeResult.value = `检测结果：${okText}${data.reason ? ` — ${data.reason}` : ''}${verified}`
     pushEvent(`探测完成：${okText}`, data.ok ? 'success' : 'danger')
   } catch (e) {
     ElMessage.error(`探测失败：${e.message}`)

@@ -52,6 +52,9 @@ export function createUserCtripRouter({ deps = {} } = {}) {
         status: row?.status || 'unbound', // unbound | active | expired | rebinding
         lastLoginAt: row?.lastLoginAt || null,
         lastNotifyAt: row?.lastNotifyAt || null,
+        // P1-e 真实校验时间：采集实际探得的结果与时间（status=active 是乐观值）
+        lastVerifiedAt: row?.lastVerifiedAt || null,
+        lastVerifiedResult: row?.lastVerifiedResult || '',
         hasPushTarget: Boolean(target), // 无私聊身份 → 二维码无处送达，须先私聊机器人
         loginFlowBusy: Boolean(lock), // 全局登录/检测流程互斥中（可能是他人的流程）
         binding,
@@ -187,6 +190,9 @@ export function createUserCtripRouter({ deps = {} } = {}) {
         ok: isOk,
         state: isOk ? 'logged_in' : (status === 'expired' ? 'login_wall' : status),
         reason: isOk ? '登录态有效' : (status === 'expired' ? '登录态已失效，需重新扫码绑定' : '未绑定携程账号'),
+        // P1-e 真实校验时间：采集实际探得的结果与时间，替代乐观 active 的权威判定
+        lastVerifiedAt: row?.lastVerifiedAt || null,
+        lastVerifiedResult: row?.lastVerifiedResult || '',
       });
     } catch (err) {
       next(err);

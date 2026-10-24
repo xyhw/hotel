@@ -9,6 +9,9 @@ import dayjs from 'dayjs';
 import SystemConfig from '../models/SystemConfig.mjs';
 import ScrapeJob from '../models/ScrapeJob.mjs';
 import { enqueueFuture7dJob, isTestHotel } from './scrapeQueue.mjs';
+import { isBackedOff } from './scrapeBackoff.mjs';
+import CtripSession from '../models/CtripSession.mjs';
+import { isCtripSessionActive } from './ctripSessionService.mjs';
 
 // 记录上次采集时间 Map<userId_hotelId, timestamp>
 const lastScrapeMap = new Map();
@@ -43,6 +46,12 @@ export function ctripRevisitDueGapMs(rand = Math.random) {
 // 携程酒店判定（hotelId 前缀 ctrip:；与 scrapeQueue/providerCatalog 同口径）
 export function isCtripHotelId(hotelId) {
   return String(hotelId || '').startsWith('ctrip:');
+}
+
+// P1-e 纯函数：调度入队会话门——携程酒店仅在该用户会话 active 时入队（其他 provider 恒放行）
+export function ctripScheduleGateOk(hotelId, ctripSessionActive) {
+  if (!isCtripHotelId(hotelId)) return true;
+  return ctripSessionActive === true;
 }
 let cachedSchedulerConfig = null;
 let cachedSchedulerConfigAt = 0;
@@ -257,6 +266,17 @@ export async function runScheduledScrapeOnce() {
     }
     if (!prodHotels.length) continue;
 
+    // P1-e 入队会话门：携程酒店仅在该用户会话 active 时入队（expired/rebinding 跳过 = 暂停语义，
+    // 重绑成功后自动恢复；manual/monitor_add 不走此判定，用户显式操作照常）
+    let ctripSessionActive = true;
+    if (prodHotels.some((h) => isCtripHotelId(h.hotelId))) {
+      const sessionRow = await CtripSession.findOne({ userId: user._id }).lean().catch(() => null);
+      ctripSessionActive = isCtripSessionActive(sessionRow);
+      if (!ctripSessionActive) {
+        console.log(`[scheduler] 用户 ${user._id} 携程会话非 active，本轮跳过携程酒店入队`);
+      }
+    }
+
     const hotelIds = prodHotels.map(h => h.hotelId);
     const latestRecords = await ScrapeRecord.aggregate([
       { $match: { userId: user._id, hotelId: { $in: hotelIds } } },
@@ -272,7 +292,12 @@ export async function runScheduledScrapeOnce() {
       latestRecords.map(r => [String(r._id), new Date(r.scrapedAt).getTime()])
     );
 
+    let backedOffCount = 0;
     const due = prodHotels.filter(h => {
+      // P1-d 失败退避门：退避期内不再入队（仅 scheduler 源；manual/monitor_add 不走此判定）
+      if (isBackedOff(h, now)) { backedOffCount += 1; return false; }
+      // P1-e 入队会话门：携程酒店会话非 active → 跳过（暂停语义，重绑后自动恢复）
+      if (!ctripScheduleGateOk(h.hotelId, ctripSessionActive)) return false;
       const key = `${user._id}_${h.hotelId}`;
       const memoryLast = lastScrapeMap.get(key) || 0;
       const persistedLast = persistedLastMap.get(String(h.hotelId)) || 0;
@@ -284,6 +309,9 @@ export async function runScheduledScrapeOnce() {
       const safeInterval = Math.max(intervalMs, schedulerCfg.minRevisitMs);
       return now - last >= safeInterval;
     });
+    if (backedOffCount > 0) {
+      console.log(`[scheduler] 用户 ${user._id} 跳过退避中酒店 ${backedOffCount} 家`);
+    }
 
     if (!due.length) continue;
 

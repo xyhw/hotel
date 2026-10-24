@@ -36,6 +36,14 @@ const ctripSessionSchema = new mongoose.Schema({
   lastRebindAt: { type: Date, default: null },
   // 最近一次登录成功的耗时（ms，运维观测用）
   lastLoginDurationMs: { type: Number, default: 0 },
+  // P1-e 真实校验时间戳：最近一次采集实际探得的结果（status=active 是扫码时的乐观值，此为运行时权威判定）
+  lastVerifiedAt: { type: Date, default: null },
+  // P1-e 校验结果：ok=采集成功验证；login_wall=采集探出登录墙；no_session=未绑定
+  lastVerifiedResult: {
+    type: String,
+    enum: ['', 'ok', 'login_wall', 'no_session'],
+    default: '',
+  },
 }, { timestamps: true });
 
 // 查询高频路径：按状态扫全量活跃/待重绑会话（运维面板用）

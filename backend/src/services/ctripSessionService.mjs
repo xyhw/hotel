@@ -213,6 +213,34 @@ export async function resolveCtripProfileDirForUser(userId, deps = {}) {
   return { code: 'CTRIP_NO_SESSION', reason: 'ctrip_no_session（该用户尚未完成携程扫码绑定）' };
 }
 
+// ---- P1-e：真实校验结果（调度入队会话门判据 + probe 权威判定展示） ----
+// status=active 是扫码时的乐观值；lastVerified* 记录运行时采集实际探得的结果与时间。
+
+// 会话是否可采集（调度入队门判据）
+export function isCtripSessionActive(record) {
+  return String(record?.status || '') === 'active';
+}
+
+// 记录一次真实采集校验结果（不 upsert：无会话行 = 未绑定，probe 按 unbound 展示，语义等价；
+// 未绑定用户的 no_session 结果由 handleCtripLoginExpired 的 upsert 分支补写）
+export async function recordCtripVerification(userId, result, deps = {}) {
+  const sessionModel = deps.sessionModel || CtripSession;
+  const uid = String(userId ?? '').trim();
+  const normalized = ['ok', 'login_wall', 'no_session'].includes(result) ? result : '';
+  if (!uid || !normalized) return null;
+  const now = deps.now ? new Date(deps.now()) : new Date();
+  try {
+    return await sessionModel.findOneAndUpdate(
+      { userId: uid },
+      { $set: { lastVerifiedAt: now, lastVerifiedResult: normalized } },
+      { new: true },
+    );
+  } catch (err) {
+    console.error(`[ctrip-session] 校验结果落库失败(userId=${uid}):`, err?.message || err);
+    return null;
+  }
+}
+
 // ---- 会话状态落库 ----
 // 给 admin 路由/重绑流程用的状态机写入口；返回写后的记录（失败返回 null，不抛）
 export async function markCtripSessionStatus(userId, { status, profileDir, patch = {} } = {}, deps = {}) {
@@ -266,6 +294,9 @@ export async function handleCtripLoginExpired({ userId, hotelId, code } = {}, de
   try {
     const sessionModel = deps.sessionModel || CtripSession;
     const now = deps.now || (() => Date.now());
+    // P1-e：采集真实探出登录墙/无会话 → 记录权威校验结果（先于防轰炸窗口判定：本轮采集确实命中）
+    const verifiedResult = String(code || '').toUpperCase() === 'CTRIP_NO_SESSION' ? 'no_session' : 'login_wall';
+    await recordCtripVerification(uid, verifiedResult, { sessionModel, now }).catch(() => {});
     const spamWindowMs = Number(deps.spamWindowMs ?? CTRIP_NOTIFY_SPAM_WINDOW_MS);
     const resolvePushTarget = deps.resolvePushTarget || resolveCtripPushTarget;
     const acquireLock = deps.acquireLock || acquireCtripLoginLock;
@@ -284,7 +315,7 @@ export async function handleCtripLoginExpired({ userId, hotelId, code } = {}, de
       await sessionModel
         .updateOne(
           { userId: uid },
-          { $set: { status: 'expired', lastLoginWallAt: new Date(now()) } },
+          { $set: { status: 'expired', lastLoginWallAt: new Date(now()), lastVerifiedAt: new Date(now()), lastVerifiedResult: verifiedResult } },
           { upsert: true },
         )
         .catch(() => {});
@@ -317,6 +348,8 @@ export async function handleCtripLoginExpired({ userId, hotelId, code } = {}, de
             lastLoginWallAt: nowDate,
             lastNotifyAt: nowDate, // 防轰炸窗口从此刻起算
             lastRebindAt: nowDate,
+            lastVerifiedAt: nowDate,
+            lastVerifiedResult: verifiedResult,
           },
         },
         { upsert: true },

@@ -71,7 +71,8 @@ const ScrapeJobSchema = new mongoose.Schema({
   finishedAt: { type: Date, default: null },
 
   // 结果摘要
-  durationMs:    { type: Number, default: null },   // 采集耗时（ms）
+  durationMs:    { type: Number, default: null },   // 入队到结束耗时（兼容历史统计）
+  scrapeDurationMs: { type: Number, default: null }, // 开始采集到结束耗时
   scrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null },
 
   // 失败原因

@@ -17,7 +17,7 @@ export const reviewCreditRecharge = (id, data) => request.post(`/admin/credit-re
 export const getAdminMonitors = (params) => request.get('/admin/monitors', { params })
 export const getAdminMonitorSubscribers = (hotelId) => request.get(`/admin/monitors/${hotelId}/subscribers`)
 export const triggerAdminMonitorRefresh = (hotelId) => request.post(`/admin/monitors/${hotelId}/refresh`)
-export const getScrapeJobStats = () => request.get('/admin/scrape-jobs/stats')
+export const getScrapeJobStats = (params = {}) => request.get('/admin/scrape-jobs/stats', { params })
 export const getScrapeJobs = (params) => request.get('/admin/scrape-jobs', { params })
 export const getRangeAdviceLogs = (params) => request.get('/admin/range-advice-logs', { params })
 export const getAiAdviceFeedbacks = (params) => request.get('/admin/ai-advice-feedbacks', { params })

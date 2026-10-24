@@ -20,6 +20,48 @@
         <el-statistic title="平均耗时(ms)" :value="stats.avgDurationMs || 0" />
       </div>
 
+      <div class="stats-row secondary observation-row" v-if="stats.observation">
+        <el-statistic :title="`近${stats.observation.days}天采集耗时 P50(ms)`" :value="stats.observation.latency?.p50Ms ?? 0" />
+        <el-statistic :title="`近${stats.observation.days}天采集耗时 P95(ms)`" :value="stats.observation.latency?.p95Ms ?? 0" />
+        <el-statistic title="窗口单店日请求峰值" :value="stats.observation.hotelDailyRequests?.maxRequestsPerHotelPerDay || 0">
+          <template #suffix><span> / {{ stats.observation.hotelDailyRequests?.dailyQuota || 500 }}</span></template>
+        </el-statistic>
+        <div class="mini-lines observation-hotels">
+          <div v-for="row in stats.observation.hotelDailyRequests?.topHotels?.slice(0, 3) || []" :key="row.hotelId">
+            {{ row.hotelId }}：{{ row.requests }} 次/日
+          </div>
+          <span class="observation-sample">样本 {{ stats.observation.sampleCount }} / {{ stats.observation.sampleLimit }} 条</span>
+        </div>
+      </div>
+
+      <div class="stats-row secondary" v-if="stats.observation && (observationProviderRows.length || stats.observation.topFailingHotels?.length || observationErrorRows.length)">
+        <el-card shadow="never" class="mini-card">
+          <template #header>近窗口通道健康（provider/类型）</template>
+          <div v-if="observationProviderRows.length" class="mini-lines">
+            <div v-for="row in observationProviderRows" :key="`${row.providerId}/${row.jobType}`">
+              {{ row.providerId }}/{{ row.jobType }}：{{ row.success }}/{{ row.success + row.failed }}（{{ row.successRate ?? '-' }}%）
+            </div>
+          </div>
+          <el-empty v-else description="暂无数据" :image-size="36" />
+        </el-card>
+        <el-card shadow="never" class="mini-card">
+          <template #header>近窗口失败 TOP 酒店</template>
+          <div v-if="stats.observation.topFailingHotels?.length" class="mini-lines">
+            <div v-for="row in stats.observation.topFailingHotels" :key="row.hotelId">
+              {{ row.hotelName || row.hotelId }}：{{ row.failed }} 次
+            </div>
+          </div>
+          <el-empty v-else description="暂无失败" :image-size="36" />
+        </el-card>
+        <el-card shadow="never" class="mini-card">
+          <template #header>近窗口错误码分布</template>
+          <div v-if="observationErrorRows.length" class="mini-lines">
+            <div v-for="row in observationErrorRows" :key="row.errorCode">{{ row.errorCode }}：{{ row.count }}</div>
+          </div>
+          <el-empty v-else description="暂无失败样本" :image-size="36" />
+        </el-card>
+      </div>
+
       <div class="stats-row secondary" v-if="channelStats.length || cooldownStats.length || dedupeSummary.hasData">
         <el-card shadow="never" class="mini-card">
           <template #header>通道成功率</template>
@@ -202,6 +244,10 @@ const dedupeSummary = computed(() => {
 
 const errorCodeStats = computed(() => stats.value?.errorCodeStats || [])
 
+const observationProviderRows = computed(() => stats.value?.observation?.providerJobTypeStats || [])
+
+const observationErrorRows = computed(() => stats.value?.observation?.errorCodeStats || [])
+
 const efficiencyTips = computed(() => {
   const total = Number(stats.value?.today?.total || 0)
   const failed = Number(stats.value?.today?.failed || 0)
@@ -265,6 +311,9 @@ onMounted(refreshAll)
 .card-header { display:flex; justify-content:space-between; align-items:center; gap:10px; font-weight:600; }
 .stats-row { display:grid; grid-template-columns: repeat(6, minmax(120px, 1fr)); gap:12px; }
 .stats-row.secondary { grid-template-columns: repeat(3, minmax(240px, 1fr)); margin-top: 12px; }
+.observation-row { grid-template-columns: repeat(4, minmax(150px, 1fr)); align-items: center; }
+.observation-hotels { font-size: 12px; color: #606266; }
+.observation-sample { color: #909399; font-size: 12px; }
 .mini-card :deep(.el-card__header) { padding: 10px 14px; font-weight: 600; }
 .mini-card :deep(.el-card__body) { padding: 10px 14px; }
 .mini-lines { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }

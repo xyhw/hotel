@@ -15,6 +15,7 @@ import { opLog } from '../../middleware/logger.mjs';
 import { requirePermission } from '../../middleware/auth.mjs';
 import { grantCredits, normalizeCreditPoints } from '../../services/creditService.mjs';
 import { getSchedulerMetrics, runScheduledScrapeOnce } from '../../services/scheduler.mjs';
+import { calculateHotelDailyRequestStats, calculateProviderJobTypeStats, calculateScrapeLatencyStats, calculateTopFailingHotels, calculateWindowErrorCodeStats } from '../../services/scrapeStats.mjs';
 
 const PM2_LOG_FILES = {
   backend: {
@@ -517,7 +518,9 @@ export function createAdminOperationsRouter() {
   router.get('/scrape-jobs/stats', async (req, res, next) => {
     try {
       const today = dayjs().startOf('day').toDate();
-      const [queued, running, success, failed, recentFailedJobs, avgDuration, errorCodeStats, sourceStats, channelStats, cooldownStats, todayJobs] = await Promise.all([
+      const days = Math.max(1, Math.min(30, Number(req.query.days) || 7));
+      const windowStart = dayjs().subtract(days, 'day').toDate();
+      const [queued, running, success, failed, recentFailedJobs, avgDuration, errorCodeStats, sourceStats, channelStats, cooldownStats, todayJobs, windowJobs] = await Promise.all([
         ScrapeJob.countDocuments({ status: 'queued', queuedAt: { $gte: today } }),
         ScrapeJob.countDocuments({ status: 'running', queuedAt: { $gte: today } }),
         ScrapeJob.countDocuments({ status: 'success', queuedAt: { $gte: today } }),
@@ -548,12 +551,18 @@ export function createAdminOperationsRouter() {
           { $sort: { count: -1 } },
         ]),
         ScrapeJob.find({ queuedAt: { $gte: today } }, { hotelId: 1, hotelName: 1, status: 1, source: 1 }).lean(),
+        ScrapeJob.find({ queuedAt: { $gte: windowStart } }, { hotelId: 1, hotelName: 1, status: 1, queuedAt: 1, durationMs: 1, scrapeDurationMs: 1, providerId: 1, jobType: 1, errorCode: 1 }).sort({ queuedAt: -1 }).limit(5000).lean(),
       ]);
       const total = queued + running + success + failed;
       const testJobs = todayJobs.filter(isTestHotelJob);
       const testFailed = testJobs.filter((item) => item.status === 'failed').length;
       const testRunning = testJobs.filter((item) => item.status === 'running').length;
       const schedulerMetrics = getSchedulerMetrics();
+      const latencyStats = calculateScrapeLatencyStats(windowJobs);
+      const hotelDailyRequestStats = calculateHotelDailyRequestStats(windowJobs);
+      const providerJobTypeStats = calculateProviderJobTypeStats(windowJobs);
+      const windowErrorCodeStats = calculateWindowErrorCodeStats(windowJobs);
+      const topFailingHotels = calculateTopFailingHotels(windowJobs);
       const knownChannelStats = channelStats.filter((item) => String(item._id || '').trim() && String(item._id || '').toUpperCase() !== 'UNKNOWN');
       const unknownChannelTotal = channelStats
         .filter((item) => !String(item._id || '').trim() || String(item._id || '').toUpperCase() === 'UNKNOWN')
@@ -580,6 +589,16 @@ export function createAdminOperationsRouter() {
 
       res.json({
         today: { queued, running, success, failed, total },
+        observation: {
+          days,
+          sampleCount: windowJobs.length,
+          sampleLimit: 5000,
+          latency: latencyStats,
+          providerJobTypeStats,
+          errorCodeStats: windowErrorCodeStats,
+          topFailingHotels,
+          hotelDailyRequests: hotelDailyRequestStats,
+        },
         pollutionHint: {
           testHotelJobs: testJobs.length,
           testHotelFailed: testFailed,

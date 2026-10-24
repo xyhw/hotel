@@ -103,12 +103,13 @@ describe('user ctrip routes', () => {
       }
     });
 
-    it('active 会话 + 有身份 → 状态与时间透传', async () => {
+    it('active 会话 + 有身份 → 状态与时间透传（含 P1-e 真实校验时间）', async () => {
       const lastLoginAt = new Date('2026-10-11T00:00:00Z');
+      const lastVerifiedAt = new Date('2026-10-22T08:00:00Z');
       const fx = await buildApp({
         deps: {
           sessionModel: makeFakeSessionModel([
-            { userId: 'u1', profileDir: '/p/u1', status: 'active', lastLoginAt, lastNotifyAt: null },
+            { userId: 'u1', profileDir: '/p/u1', status: 'active', lastLoginAt, lastNotifyAt: null, lastVerifiedAt, lastVerifiedResult: 'ok' },
           ]),
           resolvePushTarget: async () => TARGET,
         },
@@ -119,6 +120,8 @@ describe('user ctrip routes', () => {
         assert.equal(body.status, 'active');
         assert.equal(body.hasPushTarget, true);
         assert.equal(new Date(body.lastLoginAt).getTime(), lastLoginAt.getTime());
+        assert.equal(new Date(body.lastVerifiedAt).getTime(), lastVerifiedAt.getTime());
+        assert.equal(body.lastVerifiedResult, 'ok');
       } finally {
         fx.server.close();
       }
@@ -260,17 +263,22 @@ describe('user ctrip routes', () => {
         assert.equal(status, 200);
         assert.equal(body.ok, false);
         assert.equal(body.state, 'unbound');
+        assert.equal(body.lastVerifiedAt, null);
+        assert.equal(body.lastVerifiedResult, '');
       } finally {
         fx.server.close();
       }
     });
 
-    it('响应式查询状态：active 会话返回 logged_in', async () => {
+    it('响应式查询状态：active 会话返回 logged_in（附真实校验时间）', async () => {
+      const lastVerifiedAt = new Date('2026-10-22T08:00:00Z');
       const fakeModel = makeFakeSessionModel([
         {
           userId: 'u1',
           status: 'active',
           lastLoginAt: new Date(),
+          lastVerifiedAt,
+          lastVerifiedResult: 'ok',
         },
       ]);
       const fx = await buildApp({
@@ -284,6 +292,8 @@ describe('user ctrip routes', () => {
         assert.equal(body.ok, true);
         assert.equal(body.state, 'logged_in');
         assert.equal(body.reason, '登录态有效');
+        assert.equal(new Date(body.lastVerifiedAt).getTime(), lastVerifiedAt.getTime());
+        assert.equal(body.lastVerifiedResult, 'ok');
       } finally {
         fx.server.close();
       }

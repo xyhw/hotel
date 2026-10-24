@@ -277,6 +277,9 @@ export function createAdminCtripRouter({ deps = {} } = {}) {
                 status: r.status,
                 lastLoginAt: r.lastLoginAt,
                 lastNotifyAt: r.lastNotifyAt,
+                // P1-e 真实校验：采集实际探得的结果与时间（status=active 是扫码乐观值）
+                lastVerifiedAt: r.lastVerifiedAt || null,
+                lastVerifiedResult: r.lastVerifiedResult || '',
               }));
             } catch {
               return [];
@@ -327,6 +330,9 @@ export function createAdminCtripRouter({ deps = {} } = {}) {
         ok: isOk,
         state,
         reason,
+        // P1-e 真实校验时间：采集实际探得的结果与时间，替代乐观 active 的权威判定
+        lastVerifiedAt: row?.lastVerifiedAt || null,
+        lastVerifiedResult: row?.lastVerifiedResult || '',
       });
     } catch (err) {
       next(err);

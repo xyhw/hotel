@@ -5,6 +5,7 @@
 
 import ScrapeJob from '../models/ScrapeJob.mjs';
 import { normalizeProviderContext } from './providerCatalog.mjs';
+import { recordScrapeFailureBackoff } from './scrapeBackoff.mjs';
 
 // 消费者配置
 const POLL_MS = Math.max(500, Number(process.env.SCRAPE_QUEUE_POLL_MS || 2000));
@@ -343,6 +344,7 @@ async function _markDerivedJobSuccess(job) {
     status: 'success',
     finishedAt,
     durationMs: finishedAt - new Date(job.queuedAt),
+    scrapeDurationMs: job.startedAt ? finishedAt - new Date(job.startedAt) : null,
     errorMessage: '',
     errorCode: '',
     errorLayer: '',
@@ -361,6 +363,7 @@ async function _markJobFailed(job, err) {
   await ScrapeJob.findByIdAndUpdate(job._id, {
     status: 'failed',
     finishedAt: new Date(),
+    scrapeDurationMs: job.startedAt ? Date.now() - new Date(job.startedAt) : null,
     errorMessage,
     errorCode,
     errorLayer,
@@ -368,6 +371,13 @@ async function _markJobFailed(job, err) {
     channelChain,
     cooldownHit,
   }).catch(() => {});
+
+  // P1-d 失败退避：主采失败且白名单码 → 推后该酒店调度资格（fire-and-forget，不阻塞失败链路）
+  if (job.jobType === 'main') {
+    recordScrapeFailureBackoff({ userId: job.userId, hotelId: job.hotelId, errorCode })
+      .then((r) => { if (r) console.log(`[queue] 退避：${job.hotelId} 连续失败 ${r.failures} 次，${new Date(r.nextEligibleAt).toISOString()} 前不再调度`); })
+      .catch((e) => console.error('[queue] 退避更新失败:', e?.message || e));
+  }
 }
 
 function _notifyCompletion(jobId, result) {

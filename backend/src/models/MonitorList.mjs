@@ -54,6 +54,9 @@ const monitorListSchema = new mongoose.Schema({
   competitorNextAdjustAt: { type: Date, default: null },
   // 兼容旧字段
   nearbyHotelIds: { type: [String], default: [] },
+  // P1-d 失败退避：连续失败计数 + 下次可调度时间（仅约束 scheduler 源；manual/monitor_add 不受限）
+  scrapeConsecutiveFailures: { type: Number, default: 0 },
+  scrapeNextEligibleAt: { type: Date, default: null },
   isActive: { type: Boolean, default: true },
   addedAt:  { type: Date, default: Date.now },
 }, { timestamps: true });

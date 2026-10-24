@@ -7,6 +7,8 @@ import { checkAlerts, checkCompareAlerts } from './alertService.mjs';
 import { cacheDel } from '../config/redis.mjs';
 import { searchNearbyCrossBrand } from './geoHotelSearch.mjs';
 import { normalizeProviderContext } from './providerCatalog.mjs';
+import { resetScrapeBackoff } from './scrapeBackoff.mjs';
+import { recordCtripVerification } from './ctripSessionService.mjs';
 import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
 import dayjs from 'dayjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
@@ -1195,6 +1197,7 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
       status: 'success',
       finishedAt,
       durationMs: finishedAt - job.queuedAt,
+      scrapeDurationMs: job.startedAt ? finishedAt - new Date(job.startedAt) : null,
       scrapeRecordId: saved._id,
       retryCount: fetchRetryUsed,
       errorMessage: '',
@@ -1204,6 +1207,16 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
       channelChain: Array.isArray(data?._channelChain) ? data._channelChain : (data?.source ? [String(data.source).toUpperCase()] : []),
       cooldownHit: data?._cooldownHit === true,
     });
+
+    // P1-d 失败退避：主采成功 → 清零退避（fire-and-forget）
+    resetScrapeBackoff({ userId: job.userId, hotelId: job.hotelId })
+      .catch((e) => console.error('[scrape] 退避清零失败:', e?.message || e));
+
+    // P1-e 真实校验：携程主采成功 → 会话验证 ok（fire-and-forget）
+    if (normalizeProviderContext(job).providerId === 'ctrip') {
+      recordCtripVerification(job.userId, 'ok')
+        .catch((e) => console.error('[scrape] 校验落库失败:', e?.message || e));
+    }
   }
 
   console.log(`[scrape] ✅ ${hotel.name} 主采完成 最低价:${minPrice}`);

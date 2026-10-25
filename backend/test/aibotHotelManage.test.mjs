@@ -492,3 +492,58 @@ describe('deps 契约:daemon 须提供三个操作依赖', () => {
     assert.equal(r.error, 'not_found');
   });
 });
+
+describe('deps 契约:②-a 加监控 cityCode 城市名兜底解析', () => {
+  // 哨兵在 upsert 后截断：捕获落库 payload 后抛错，addMonitorHotel 顶层无 try/catch 会原样拋出，
+  // 断言同时验证「确实走到 upsert」与「payload 内容」，且不进入 fire-and-forget 首采（无 DB 会卡缓冲）。
+  const STOP = new Error('STOP_AFTER_UPSERT');
+  function makeModels(upserts) {
+    return {
+      User: { findById: async (id) => ({ _id: id, plan: 'free', username: 'u' }) },
+      MonitorList: {
+        findOne: () => ({ lean: async () => null }),
+        countDocuments: async () => 0,
+        findOneAndUpdate: async (_q, payload) => {
+          upserts.push(payload);
+          throw STOP;
+        },
+      },
+      OperationLog: { create: async () => ({}) },
+    };
+  }
+
+  it('行未带 cityCode → 按城市名兜底解析并落库（携程联想行场景）', async () => {
+    const upserts = [];
+    const deps = buildDbDepsFromModels(makeModels(upserts), {
+      resolveCityCode: async (city) => (city === '上海' ? 'AR01' : ''),
+      getUserEntitlements: async () => ({ hotelLimit: 5, competitorLimit: 3 }),
+    });
+    await assert.rejects(
+      deps.addMonitorHotel('u1', {
+        name: '全季上海人民广场店', brand: '全季',
+        providerId: 'jinjiang', providerHotelId: '123', hotelId: 'jj:123',
+        city: '上海', cityCode: '',
+      }),
+      STOP,
+    );
+    assert.equal(upserts.length, 1);
+    assert.equal(upserts[0].cityCode, 'AR01', 'upsert payload 须携带兜底解析出的锦江城市码');
+  });
+
+  it('行自带 cityCode → 原样保留，不触发兜底解析', async () => {
+    const upserts = [];
+    const deps = buildDbDepsFromModels(makeModels(upserts), {
+      resolveCityCode: async () => { throw new Error('兜底不应被调用'); },
+      getUserEntitlements: async () => ({ hotelLimit: 5, competitorLimit: 3 }),
+    });
+    await assert.rejects(
+      deps.addMonitorHotel('u1', {
+        name: '全季上海人民广场店', brand: '全季',
+        providerId: 'jinjiang', providerHotelId: '123', hotelId: 'jj:123',
+        city: '上海', cityCode: 'KEEP',
+      }),
+      STOP,
+    );
+    assert.equal(upserts[0].cityCode, 'KEEP');
+  });
+});

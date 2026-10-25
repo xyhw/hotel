@@ -74,6 +74,62 @@ describe('竞争圈跨品牌回归守护', () => {
     assert.deepEqual(geoOptions.providerIds, ['jinjiang', 'huazhu']);
   });
 
+  it('②-d: 本店为携程时 own 路直接跳过——不打携程，候选仅来自 geo 路（锦江/华住）', async () => {
+    const { searchNearbyCrossBrand } = await import('../src/services/geoHotelSearch.mjs');
+    let ownCalled = 0;
+    let geoOptions;
+    const rows = await searchNearbyCrossBrand({
+      lat: 31.2,
+      lng: 121.4,
+      city: '上海',
+      cityCode: 'SHA',
+      providerId: 'ctrip',
+      providerHotelId: '132615689',
+      hotelId: 'ctrip:132615689',
+    }, {
+      searchNearby: async () => {
+        ownCalled += 1;
+        return [{ hotelId: 'ctrip-near', providerId: 'ctrip', name: '携程附近店' }];
+      },
+      searchGeoHotels: async (_lat, _lng, _city, options) => {
+        geoOptions = options;
+        return { results: [
+          { hotelId: 'jinjiang:jj-near', providerId: 'jinjiang', name: '锦江附近店' },
+          { hotelId: 'huazhu:hz-near', providerId: 'huazhu', name: '华住附近店' },
+        ] };
+      },
+    });
+    assert.equal(ownCalled, 0, 'own 路不得打携程（零携程增量）');
+    assert.deepEqual(rows.map((r) => r.hotelId), ['jinjiang:jj-near', 'huazhu:hz-near']);
+    assert.deepEqual(geoOptions.providerIds, ['jinjiang', 'huazhu']);
+  });
+
+  it('②-4：合并结果统一半径过滤——超出 radiusKm 裁掉、distance 不可知（null）保留', async () => {
+    const { searchNearbyCrossBrand } = await import('../src/services/geoHotelSearch.mjs');
+    const rows = await searchNearbyCrossBrand({
+      lat: 31.2,
+      lng: 121.4,
+      radiusKm: 10,
+      city: '上海',
+      providerId: 'jinjiang',
+    }, {
+      searchNearby: async () => [
+        { hotelId: 'jj-near', providerId: 'jinjiang', name: '近店', distance: 5000 },
+        { hotelId: 'jj-far', providerId: 'jinjiang', name: 'own路远店', distance: 15000 },
+      ],
+      searchGeoHotels: async () => ({ results: [
+        { hotelId: 'huazhu:hz-null', providerId: 'huazhu', name: '无距店' },
+        { hotelId: 'huazhu:hz-far', providerId: 'huazhu', name: 'geo远店', distance: 12000 },
+        { hotelId: 'huazhu:hz-ok', providerId: 'huazhu', name: 'geo近店', distance: 9000 },
+      ] }),
+    });
+    assert.deepEqual(
+      rows.map((r) => r.hotelId),
+      ['jj-near', 'huazhu:hz-null', 'huazhu:hz-ok'],
+      '超 10km 裁掉（own/geo 两路同口径），distance null 保留',
+    );
+  });
+
   it('华住本店刷新时仍通过 geo 搜索获取华住候选，不受参考店推荐结果限制', async () => {
     const { searchNearbyCrossBrand } = await import('../src/services/geoHotelSearch.mjs');
     const { normalizeNearbyCandidateRows } = await import('../src/services/nearbyContext.mjs');

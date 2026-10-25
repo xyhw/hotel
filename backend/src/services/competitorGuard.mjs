@@ -44,11 +44,13 @@ export function validateCompetitorChange({ entitlements, item, incomingRows, now
   }
 
   // 门 3:跨品牌(免费档拦新增;存量已选的跨品牌店 grandfather 保用)
-  const crossBrandEnabled = entitlements?.competitorCrossBrandEnabled === true;
+  // ②-e：ctrip 本店豁免——携程酒店的可选竞对本来就只能是锦江/华住（候选集零携程增量），不属套餐升级拦截场景。
   const existingIds = new Set(
     (Array.isArray(item?.competitorHotels) ? item.competitorHotels : []).map((row) => String(row?.hotelId || '')),
   );
   const expectedProviderId = normalizeProviderId(item?.providerId);
+  const crossBrandEnabled = entitlements?.competitorCrossBrandEnabled === true
+    || expectedProviderId === 'ctrip';
   if (!crossBrandEnabled && normalized.some((row) =>
     !existingIds.has(String(row.hotelId || '')) && normalizeProviderId(row.providerId) !== expectedProviderId,
   )) {

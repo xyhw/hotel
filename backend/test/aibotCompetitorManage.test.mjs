@@ -151,6 +151,18 @@ describe('competitorGuard 四道门(冷却→限额→跨品牌→归一)', () =
     assert.match(r.error, /当前套餐仅支持本集团竞争圈对比/);
   });
 
+  it('门 3 ②-e:ctrip 本店豁免跨品牌门——免费档可选锦江/华住竞对（可选集本来就只能是跨品牌）', () => {
+    const ctripItem = { providerId: 'ctrip', competitorHotels: [], competitorNextAdjustAt: null };
+    const incoming = [
+      { hotelId: 'jinjiang:JJ001', providerId: 'jinjiang', providerHotelId: 'JJ001', name: '锦江都城·高铁店', distance: 900 },
+      { hotelId: 'huazhu:HZ001', providerId: 'huazhu', providerHotelId: 'HZ001', name: '全季·人民广场店', distance: 800 },
+    ];
+    const r = validateCompetitorChange({ entitlements: ENT, item: ctripItem, incomingRows: incoming, now: NOW });
+    assert.equal(r.ok, true, 'ctrip 本店的跨品牌候选不属套餐升级拦截场景');
+    assert.equal(r.rows.length, 2);
+    assert.ok(r.rows.every((x) => x.providerId !== 'ctrip'), '竞争圈落库集不得含携程竞对');
+  });
+
   it('门 3 grandfather:存量异集团行保留不拦(仅拦新增)', () => {
     const grandfathered = { providerId: 'huazhu', competitorHotels: [
       { hotelId: 'jinjiang:JJ001', providerId: 'jinjiang', name: '锦江都城·存量店', distance: 900 },

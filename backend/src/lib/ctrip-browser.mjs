@@ -124,6 +124,24 @@ export function parseRoomListResponse(json) {
   const loginWall =
     hiddenCount > 0 || sales.some((s) => s?.bookingStatusInfo?.isHidePrice === true);
 
+  // ②-b 详情坐标提取：真实响应字段名未核实，按 ctrip 常见命名候选式防御扫描；
+  // null/undefined 不会被 Number() 误判为 0，查不到 → lat/lng = null（geo 路保持不可用，不误写）。
+  let lat = null;
+  let lng = null;
+  for (const src of [data?.hotelBasicInfo, data?.hotelInfo, data?.baseInfo, data?.detailInfo, data?.position, data?.coordinate, data]) {
+    if (!src || typeof src !== 'object') continue;
+    const maybeLat = src?.latitude ?? src?.lat;
+    const maybeLng = src?.longitude ?? src?.lng ?? src?.lon;
+    if (maybeLat == null || maybeLat === '' || maybeLng == null || maybeLng === '') continue;
+    const latNum = Number(maybeLat);
+    const lngNum = Number(maybeLng);
+    if (Number.isFinite(latNum) && Number.isFinite(lngNum)) {
+      lat = latNum;
+      lng = lngNum;
+      break;
+    }
+  }
+
   return {
     ok: true,
     loginWall,
@@ -131,6 +149,8 @@ export function parseRoomListResponse(json) {
     hotelName: String(data?.hotelBasicInfo?.name || '').trim(),
     isLogin: data?.isLogin === true,
     isRoomListSoldOut: data?.isRoomListSoldOut === true,
+    lat,
+    lng,
   };
 }
 
@@ -478,6 +498,9 @@ async function _scrapeOnce(url, { profileDir, launchPersistentContext } = {}) {
       hotelName: captured.hotelName || nameFromTitle,
       isLogin: captured.isLogin,
       isRoomListSoldOut: captured.isRoomListSoldOut,
+      // ②-b 详情坐标透传：供 meta 回写 MonitorList.lat/lng（响应未携带时为 null）
+      lat: captured.lat,
+      lng: captured.lng,
     };
   } catch (err) {
     return { ok: false, code: 'SCRAPE_FAILED', error: err?.message || String(err) };

@@ -15,6 +15,7 @@ import {
 import { searchGeoHotels, searchNearbyCrossBrand } from '../services/geoHotelSearch.mjs';
 import { validateCompetitorChange } from '../services/competitorGuard.mjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
+import { resolveCityCodeSafe } from '../utils/city-codes.mjs';
 
 const router = Router();
 
@@ -218,6 +219,8 @@ router.get('/monitor/:hotelId/competitors', authenticate, async (req, res, next)
       competitorChangeCooldownDays: Math.max(0, Number(entitlements?.competitorChangeCooldownDays) || 0),
       providerId: String(item.providerId || ''),
       competitorLimit,
+      // ②-6：H5 竞争圈编辑器空态区分「坐标未回写（待首采）」vs「真无候选」
+      hasGeo: item.lat != null && item.lng != null,
       nearbySource,
     });
   } catch (err) { next(err); }
@@ -279,6 +282,11 @@ router.post('/monitor',
       return res.status(403).json({ error: `当前套餐最多监控 ${hotelLimit} 家酒店，请升级套餐` });
     }
 
+    // ②-a 锦江城市码兜底：联想行未带 cityCode（如携程酒店）时按城市名查表补齐，
+    // 供竞争圈 geo 路的锦江城市级候选使用；查不到/查表失败 → 空串，不阻断加监控
+    const resolvedCityCode = String(cityCode || '').trim()
+      || await resolveCityCodeSafe(String(city || '').trim());
+
     let nearbyCandidates = [];
     let defaultCompetitors = [];
     if (lat != null && lng != null) {
@@ -288,7 +296,7 @@ router.post('/monitor',
         lng,
         radiusKm: 10,
         city: String(city || ''),
-        cityCode: String(cityCode || '').trim(),
+        cityCode: resolvedCityCode,
         providerId: ctx.providerId,
         providerHotelId: ctx.providerHotelId,
         hotelId: ctx.hotelId,
@@ -312,7 +320,7 @@ router.post('/monitor',
         brand,
         brandCode: String(brandCode || '').trim(),
         city,
-        cityCode: String(cityCode || '').trim(),
+        cityCode: resolvedCityCode,
         lat,
         lng,
         address: String(address || '').trim(),

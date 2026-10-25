@@ -172,15 +172,18 @@ export async function searchNearbyCrossBrand(ctx = {}, deps = {}) {
   const geoProviderIds = CROSS_BRAND_PROVIDER_IDS;
 
   // 参考店检索补充本店品牌结果；geo 检索始终覆盖锦江与华住，避免同品牌 POI 只取推荐前三家。
-  const ownSearch = Promise.resolve()
-    .then(() => searchNearbyFn(latNum, lngNum, radiusKm, city, {
-      providerId: ownProviderId,
-      providerHotelId: String(ctx.providerHotelId || '').trim(),
-      hotelId: String(ctx.hotelId || '').trim(),
-      cityCode,
-    }))
-    .then((rows) => ({ ok: true, rows: Array.isArray(rows) ? rows : [] }))
-    .catch((error) => ({ ok: false, rows: [], error }));
+  // ②-d：本店为携程时 own 路直接跳过——竞争圈候选只来自锦江/华住（geo 路恒覆盖），零携程增量。
+  const ownSearch = ownProviderId === 'ctrip'
+    ? Promise.resolve({ ok: true, rows: [] })
+    : Promise.resolve()
+      .then(() => searchNearbyFn(latNum, lngNum, radiusKm, city, {
+        providerId: ownProviderId,
+        providerHotelId: String(ctx.providerHotelId || '').trim(),
+        hotelId: String(ctx.hotelId || '').trim(),
+        cityCode,
+      }))
+      .then((rows) => ({ ok: true, rows: Array.isArray(rows) ? rows : [] }))
+      .catch((error) => ({ ok: false, rows: [], error }));
 
   const geoSearch = Promise.resolve()
     .then(() => searchGeoHotelsFn(latNum, lngNum, city, {
@@ -204,7 +207,14 @@ export async function searchNearbyCrossBrand(ctx = {}, deps = {}) {
     throw error;
   }
 
-  return dedupeRows([...ownResult.rows, ...geoResult.rows]);
+  // ②-4：合并结果统一半径过滤——provider 层各自过滤后，合并层再按同口径兑底裁一次
+  //（geo 路 normalize 出的计算距离可纠正 provider 侧 distance=null 但坐标超范围的行）；
+  // distance 不可知（null）保留（设计口径：锦江城市级候选 distance null 保留）。
+  const maxDistanceMeters = radiusKm * 1000;
+  return dedupeRows([...ownResult.rows, ...geoResult.rows]).filter((row) => {
+    const distance = toFiniteNumberOrNull(row?.distance ?? row?.dis ?? null);
+    return distance == null || distance <= maxDistanceMeters;
+  });
 }
 
 export default {

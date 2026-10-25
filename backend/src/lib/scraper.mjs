@@ -659,6 +659,9 @@ export class HotelScraper {
       hotelName: res.hotelName || '',
       source: 'ctrip_browser',
       rooms: res.rooms,
+      // ②-b 详情坐标并入统一 data：persistSuccessfulScrape 回写 MonitorList.lat/lng（仅响应携带时）
+      ...(res.lat != null ? { lat: Number(res.lat) } : {}),
+      ...(res.lng != null ? { lng: Number(res.lng) } : {}),
     };
   }
 

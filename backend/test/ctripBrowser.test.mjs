@@ -3,6 +3,7 @@
 // fixture 结构按 2026-10-10 真机 132615689 实测响应（getHotelRoomListInland）手工精简。
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   parseRoomListResponse,
@@ -283,5 +284,81 @@ describe('parseSearchCandidates（T3.2 联想候选解析）', () => {
     assert.equal(parseSearchCandidates(fixture, { limit: -1 }).length, 2);
     assert.equal(parseSearchCandidates([], { limit: 5 }).length, 0);
     assert.equal(parseSearchCandidates(null).length, 0);
+  });
+});
+
+// ②-b 详情坐标提取（竞争圈 geo 路前置）：真实响应字段名未核实，按 ctrip 常见命名候选式防御；
+// 提取不到 → lat/lng = null，不误写、不影响既有解析。
+describe('parseRoomListResponse ②-b 坐标提取', () => {
+  const SALES = [sale(101, 547018058)];
+  const PHYS = [phys(547018058, '大床房')];
+
+  it('hotelBasicInfo.latitude/longitude → lat/lng（字符串数字可解析）', () => {
+    const json = roomListPayload({
+      sales: SALES,
+      phys: PHYS,
+      extraData: { hotelBasicInfo: { name: 'X', latitude: '34.61', longitude: '112.45' } },
+    });
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.lat, 34.61);
+    assert.equal(parsed.lng, 112.45);
+  });
+
+  it('短键 lat/lng（含 position/coordinate 对象候选）', () => {
+    const json = roomListPayload({
+      sales: SALES,
+      phys: PHYS,
+      extraData: { position: { lat: 34.6, lng: 112.4 } },
+    });
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.lat, 34.6);
+    assert.equal(parsed.lng, 112.4);
+  });
+
+  it('顶层 data.latitude/longitude 兜底', () => {
+    const json = roomListPayload({
+      sales: SALES,
+      phys: PHYS,
+      extraData: { latitude: 34.66, longitude: 112.46 },
+    });
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.lat, 34.66);
+    assert.equal(parsed.lng, 112.46);
+  });
+
+  it('无坐标 → lat/lng 为 null（不影响正常解析）', () => {
+    const parsed = parseRoomListResponse(roomListPayload({ sales: SALES, phys: PHYS }));
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.lat, null);
+    assert.equal(parsed.lng, null);
+  });
+
+  it('脏坐标防御：null 不会被 Number() 误判为 0', () => {
+    const json = roomListPayload({
+      sales: SALES,
+      phys: PHYS,
+      extraData: { hotelBasicInfo: { name: 'X', latitude: null, longitude: null } },
+    });
+    const parsed = parseRoomListResponse(json);
+    assert.equal(parsed.lat, null);
+    assert.equal(parsed.lng, null);
+  });
+});
+
+// ②-b 坐标透传源码契约（薄胶水无 DI 缝，按 hotelsRouteSource 模式做源码断言）：
+// parse → _scrapeOnce 结果 → scraper ctrip 通道 → persistSuccessfulScrape 既有 lat/lng 回写。
+describe('②-b 坐标透传源码契约', () => {
+  const ctripSource = readFileSync(new URL('../src/lib/ctrip-browser.mjs', import.meta.url), 'utf8');
+  const scraperSource = readFileSync(new URL('../src/lib/scraper.mjs', import.meta.url), 'utf8');
+
+  it('_scrapeOnce 成功结果携带解析出的坐标', () => {
+    assert.ok(/lat:\s*captured\.lat/.test(ctripSource), '_scrapeOnce ok 结果须透传 lat');
+    assert.ok(/lng:\s*captured\.lng/.test(ctripSource), '_scrapeOnce ok 结果须透传 lng');
+  });
+
+  it('scraper ctrip 通道把坐标并入统一 data（供 persistSuccessfulScrape 回写）', () => {
+    assert.ok(/res\.lat\s*!=\s*null/.test(scraperSource), '_fetchViaCtrip 须并入 lat');
+    assert.ok(/res\.lng\s*!=\s*null/.test(scraperSource), '_fetchViaCtrip 须并入 lng');
   });
 });

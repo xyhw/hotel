@@ -204,3 +204,21 @@ export function getCityNamesSync() {
 export async function refreshCityCodes() {
   return getCityCodes({ forceRefresh: true });
 }
+
+/**
+ * ②-a 加监控兜底：按城市名解析锦江 AR 码（联想/详情行未带 cityCode 时用）。
+ * 失败静默：查不到或查表异常 → 返回 ''，绝不阻断加监控主流程。
+ * @param {string} cityName - 城市名
+ * @param {object} [deps] - { cityCodes?: Record<string,string> } 注入映射则纯查表（测试/离线），不注入则走缓存/官网
+ * @returns {Promise<string>} AR 码或 ''
+ */
+export async function resolveCityCodeSafe(cityName, deps = {}) {
+  const city = String(cityName ?? '').trim();
+  if (!city) return '';
+  try {
+    const { code } = await findCityCode(city, deps.cityCodes ?? null);
+    return String(code || '').trim();
+  } catch {
+    return '';
+  }
+}

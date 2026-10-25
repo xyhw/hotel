@@ -41,6 +41,13 @@ describe('竞争圈跨品牌候选筛选', () => {
   });
 });
 
+describe('竞争圈无坐标空态（②-6）', () => {
+  it('无坐标专属空态文案「待首次采集完成后可圈选竞争酒店」，消费 hasGeo 区分真无候选', () => {
+    assert.ok(competitors.includes('待首次采集完成后可圈选竞争酒店'), '须有无坐标专属空态文案（设计改动面 6）');
+    assert.ok(competitors.includes('hasGeo'), '须消费后端 hasGeo 标志区分「待首采」与「真无候选」');
+  });
+});
+
 describe('卡片内 cell group 对齐', () => {
   it('只清除卡片内部 inset group 的额外外边距，不影响弹窗 inset group', () => {
     assert.match(baseCss, /\.card\s+\.van-cell-group\.van-cell-group--inset\s*\{[^}]*margin:\s*0\s*;/s);

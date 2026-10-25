@@ -129,7 +129,12 @@ export async function buildDbDeps() {
 // 数据作用域铁律:所有查询必须带 userId —— 群内查询的数据归属 = 绑定归属账号。
 // 生产上同一 hotelId 常被多账号同时监控(各账号独立采集),不带 userId 会随机
 // 拿到别人的采集/告警/建议(数据串号)。
-export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User, OperationLog }) {
+// extras（可选注入，测试用）：{ resolveCityCode }（②-a 城市码兜底）、{ getUserEntitlements }；
+// 生产走默认实现（utils/city-codes 查表 / services/entitlements），测试注入桩避免真实 DB/网络。
+export function buildDbDepsFromModels(
+  { Alert, ScrapeRecord, MonitorList, AibotBot, AibotBinding, AibotIdentity, User, OperationLog },
+  extras = {},
+) {
   return {
     // 按口令找 pending 绑定:口令哈希是查询键
     findPendingByCode: async (code) => {
@@ -669,7 +674,8 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       const ctx = normalizeProviderContext(row || {});
       if (!ctx.providerHotelId || !row?.name) return { ok: false, error: 'missing_info' };
       const count = await MonitorList.countDocuments({ userId, isActive: true });
-      const { getUserEntitlements } = await import('../services/entitlements.mjs');
+      const getUserEntitlements = extras?.getUserEntitlements
+        || (await import('../services/entitlements.mjs')).getUserEntitlements;
       const ent = await getUserEntitlements(user);
       const hotelLimit = Number(ent?.hotelLimit ?? 1);
       if (count >= hotelLimit) {
@@ -677,6 +683,12 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
       }
       const dup = await MonitorList.findOne({ userId, hotelId: ctx.hotelId }).lean().catch(() => null);
       if (dup) return { ok: false, error: 'duplicate', hotelName: dup.name };
+      // ②-a 锦江城市码兜底：行未带 cityCode（如携程联想行）时按城市名查表补齐，
+      // 供竞争圈 geo 路的锦江城市级候选使用；查不到/查表失败 → 空串，不阻断加监控
+      const resolveCityCode = extras?.resolveCityCode
+        || (async (city) => (await import('../utils/city-codes.mjs')).resolveCityCodeSafe(city));
+      const resolvedCityCode = String(row.cityCode || '').trim()
+        || String((await resolveCityCode(String(row.city || '').trim())) || '').trim();
       let nearbyCandidates = [];
       let defaultCompetitors = [];
       if (row.lat != null && row.lng != null) {
@@ -687,7 +699,7 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
           lng: row.lng,
           radiusKm: 10,
           city: String(row.city || ''),
-          cityCode: String(row.cityCode || '').trim(),
+          cityCode: resolvedCityCode,
           providerId: ctx.providerId,
           providerHotelId: ctx.providerHotelId,
           hotelId: ctx.hotelId,
@@ -708,7 +720,7 @@ export function buildDbDepsFromModels({ Alert, ScrapeRecord, MonitorList, AibotB
           brand: row.brand,
           brandCode: String(row.brandCode || '').trim(),
           city: row.city,
-          cityCode: String(row.cityCode || '').trim(),
+          cityCode: resolvedCityCode,
           lat: row.lat,
           lng: row.lng,
           address: String(row.address || '').trim(),

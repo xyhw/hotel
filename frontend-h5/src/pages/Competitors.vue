@@ -61,6 +61,7 @@
         </div>
 
         <van-empty v-if="candidateLoading && candidates.length===0" description="正在加载候选酒店" />
+        <van-empty v-else-if="candidates.length===0 && !hasGeo" description="待首次采集完成后可圈选竞争酒店" />
         <van-empty v-else-if="candidates.length===0" description="暂无候选酒店" />
         <van-empty v-else-if="filteredCandidates.length===0" description="该品牌暂无候选酒店" />
         <div v-else class="candidate-list">
@@ -130,12 +131,15 @@ const filteredCandidates = computed(() => {
 const selectedIds = ref<string[]>([])
 const candidateLoading = ref(false)
 const candidateSource = ref<'cache' | 'live' | 'empty' | ''>('')
+// ②-6：本店是否已有坐标（携程店待首次采集回写 lat/lng）；旧后端无该字段时默认 true 保持原空态文案
+const hasGeo = ref(true)
 let editorRequestSeq = 0
 
 const candidateSourceText = computed(() => {
   if (candidateLoading.value) return '正在加载候选...'
   if (candidateSource.value === 'live') return '当前为最新候选'
   if (candidateSource.value === 'cache') return '当前为已缓存候选'
+  if (candidateSource.value === 'empty' && !hasGeo.value) return '待首次采集完成后可圈选'
   if (candidateSource.value === 'empty') return '当前暂无已缓存候选'
   return '候选酒店'
 })
@@ -196,6 +200,7 @@ async function loadCompetitorEditor(item: any, refresh = false) {
     crossBrandEnabled.value = Boolean(data?.competitorCrossBrandEnabled ?? crossBrandEnabled.value)
     cooldownDays.value = Math.max(0, Number(data?.competitorChangeCooldownDays) || 0)
     currentProviderId.value = String(data?.providerId || '')
+    hasGeo.value = data?.hasGeo !== false
     const limit = Number(data?.competitorLimit)
     if (Number.isFinite(limit) && limit >= 1) competitorLimit.value = Math.floor(limit)
     candidates.value = Array.isArray(data?.nearbyCandidates) ? data.nearbyCandidates : []

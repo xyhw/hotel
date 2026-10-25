@@ -787,6 +787,42 @@ export function buildDbDepsFromModels(
     // 企微二期 P0-4:竞争圈列表+冷却状态(纯读,增删流程的数据源。
     // 注意操作对象是 MonitorList.competitorHotels 配置圈,与「竞对」比价视图渲染的
     // nearby 采集快照是两回事——快照无 hotelId 无法下钻,配置圈才可增删)
+    // 候选挑选流数据源（2026-10-25）：有坐标 → 现场跨品牌 geo 检索（同 addMonitorHotel/补圈口径）；
+    // 无坐标回落 nearbyCandidates 快照（首采前添加时的唯一来源）。rows 为空与 hasGeo 分开表达，
+    // 供命令层区分「待首采」与「真无候选」两种空态。
+    getCompetitorCandidates: async (userId, hotelId) => {
+      if (!MonitorList || !User) return null;
+      const user = await User.findById(userId);
+      if (!user) return { ok: false, error: 'user_not_found' };
+      const item = await MonitorList.findOne({ userId, hotelId }).lean().catch(() => null);
+      if (!item) return { ok: false, error: 'not_found' };
+      const { normalizeNearbyCandidateRows } = await import('../services/nearbyContext.mjs');
+      const hasGeo = item.lat != null && item.lng != null;
+      if (hasGeo) {
+        try {
+          const { searchNearbyCrossBrand } = await import('../services/geoHotelSearch.mjs');
+          const geoRows = await searchNearbyCrossBrand({
+            lat: item.lat,
+            lng: item.lng,
+            radiusKm: 10,
+            city: String(item.city || ''),
+            cityCode: String(item.cityCode || ''),
+            providerId: item.providerId,
+            providerHotelId: item.providerHotelId,
+            hotelId: item.hotelId,
+          }).catch(() => []);
+          const rows = normalizeNearbyCandidateRows(geoRows, item.hotelId);
+          if (rows.length) return { ok: true, rows, hasGeo: true };
+          // geo 现场检索为空时也回落快照（快照可能已有补圈候选）
+          const snapshotRows = normalizeNearbyCandidateRows(Array.isArray(item.nearbyCandidates) ? item.nearbyCandidates : [], item.hotelId);
+          return { ok: true, rows: snapshotRows, hasGeo: true };
+        } catch (e) {
+          console.error('[aibot] getCompetitorCandidates geo 检索失败:', e?.message || e);
+        }
+      }
+      const snapshotRows = normalizeNearbyCandidateRows(Array.isArray(item.nearbyCandidates) ? item.nearbyCandidates : [], item.hotelId);
+      return { ok: true, rows: snapshotRows, hasGeo };
+    },
     getMonitorCompetitors: async (userId, hotelId) => {
       if (!MonitorList || !User) return null;
       const user = await User.findById(userId);

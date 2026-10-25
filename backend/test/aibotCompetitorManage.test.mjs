@@ -587,3 +587,138 @@ describe('deps 契约:daemon 须提供两个竞对操作依赖', () => {
     assert.equal(r.error, 'not_found');
   });
 });
+
+// ---- 候选挑选流（2026-10-25 飞书单聊反馈）：裸发「添加竞对」列分集团候选 → 序号多选 → 写入 ----
+// 单聊与群聊同步；带关键词的搜索模式保持兼容。
+describe('添加竞对：分集团候选列表挑选（单聊/群聊同步）', () => {
+  // 候选桩：华住 3 + 锦江 3，距离升序（normalizeNearbyCandidateRows 已分桶限 10/组）
+  const CANDIDATE_ROWS = [
+    { providerId: 'huazhu', providerHotelId: 'HZ201', hotelId: 'huazhu:HZ201', name: '全季·金水店', brand: '全季', city: '郑州', distance: 320 },
+    { providerId: 'huazhu', providerHotelId: 'HZ202', hotelId: 'huazhu:HZ202', name: '汉庭·中原店', brand: '汉庭', city: '郑州', distance: 610 },
+    { providerId: 'huazhu', providerHotelId: 'HZ203', hotelId: 'huazhu:HZ203', name: '桔子·东区店', brand: '桔子', city: '郑州', distance: 900 },
+    { providerId: 'jinjiang', providerHotelId: 'JJ201', hotelId: 'jinjiang:JJ201', name: '维也纳·CBD店', brand: '维也纳', city: '郑州', distance: 450 },
+    { providerId: 'jinjiang', providerHotelId: 'JJ202', hotelId: 'jinjiang:JJ202', name: '丽枫·高铁店', brand: '丽枫', city: '郑州', distance: 780 },
+    { providerId: 'jinjiang', providerHotelId: 'JJ203', hotelId: 'jinjiang:JJ203', name: '喆啡·二七店', brand: '喆啡', city: '郑州', distance: 1200 },
+  ];
+
+  const mkDepsPick = (over = {}) => makeDeps({
+    findActiveByChatid: async () => BINDING,
+    findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+    getMonitorCompetitors: async () => mkCur(),
+    getCompetitorCandidates: async () => ({ ok: true, rows: CANDIDATE_ROWS.map((r) => ({ ...r })), hasGeo: true }),
+    updateCompetitors: async () => mkUpdOk(3),
+    searchHotelRows: async () => ({ ok: false, error: 'no_result' }),
+    ...over,
+  });
+
+  it('群聊裸发「添加竞对」→ 列分集团候选（华住/锦江分组 + 序号 + 距离 + 多选提示）', async () => {
+    const deps = mkDepsPick();
+    const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 添加竞对'), deps);
+    assert.match(out.content, /华住/);
+    assert.match(out.content, /锦江/);
+    assert.match(out.content, /1\. 全季·金水店/);
+    assert.match(out.content, /维也纳·CBD店/);
+    assert.match(out.content, /距离/);
+    assert.match(out.content, /可多选/);
+    assert.match(out.content, /汉庭·郑州测试店/); // 目标店标明
+  });
+
+  it('群聊多选「1 4」→ updateCompetitors 收到现圈+两家候选（现圈在前）', async () => {
+    const updates = [];
+    const deps = mkDepsPick({
+      getMonitorCompetitors: async () => mkCur({ competitorLimit: 5 }),
+      updateCompetitors: async (userId, hotelId, rows) => { updates.push({ userId, hotelId, rows }); return mkUpdOk(4); },
+    });
+    await handleAibotCommand(FRAME_GROUP('@HotelRadar 添加竞对'), deps);
+    const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 1 4'), deps);
+    assert.match(out.content, /全季·金水店/);
+    assert.match(out.content, /维也纳·CBD店/);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].hotelId, BINDING.hotelId);
+    const ids = updates[0].rows.map((r) => r.hotelId);
+    assert.deepEqual(ids, ['huazhu:HZ101', 'huazhu:HZ102', 'huazhu:HZ201', 'jinjiang:JJ201']); // 现圈2 + 新增2
+  });
+
+  it('多选中含已在圈内的序号 → 跳过该行并提示，其余照加', async () => {
+    // 现圈含 HZ101（全季·东站店）；候选首行放同名同行模拟已在圈内
+    const candidates = [
+      { providerId: 'huazhu', providerHotelId: 'HZ101', hotelId: 'huazhu:HZ101', name: '全季·东站店', brand: '全季', distance: 300 },
+      { providerId: 'huazhu', providerHotelId: 'HZ210', hotelId: 'huazhu:HZ210', name: '汉庭·新店', brand: '汉庭', distance: 800 },
+    ];
+    const updates = [];
+    const deps = mkDepsPick({
+      getCompetitorCandidates: async () => ({ ok: true, rows: candidates, hasGeo: true }),
+      updateCompetitors: async (u, h, rows) => { updates.push(rows); return mkUpdOk(3); },
+    });
+    await handleAibotCommand(FRAME_GROUP('@HotelRadar 添加竞对'), deps);
+    const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 1 2'), deps);
+    assert.match(out.content, /已在竞争圈/);
+    const ids = updates[0].map((r) => r.hotelId);
+    assert.deepEqual(ids, ['huazhu:HZ101', 'huazhu:HZ102', 'huazhu:HZ210']); // 跳过重复，不重复写入
+  });
+
+  it('多选超出剩余名额 → 按选择顺序截断并提示（圈 2/3 选 2 新 → 只加 1）', async () => {
+    const updates = [];
+    const deps = mkDepsPick({
+      updateCompetitors: async (u, h, rows) => { updates.push(rows); return mkUpdOk(3); },
+    });
+    await handleAibotCommand(FRAME_GROUP('@HotelRadar 添加竞对'), deps);
+    const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 1 2'), deps);
+    assert.match(out.content, /名额/);
+    assert.equal(updates[0].length, 3);
+    assert.deepEqual(updates[0].map((r) => r.hotelId), ['huazhu:HZ101', 'huazhu:HZ102', 'huazhu:HZ201']); // 只加了第 1 个新选
+  });
+
+  it('无坐标无快照 → 引导先采集，不调 updateCompetitors', async () => {
+    const updates = [];
+    const deps = mkDepsPick({
+      getCompetitorCandidates: async () => ({ ok: true, rows: [], hasGeo: false }),
+      updateCompetitors: async (u, h, rows) => { updates.push(rows); return mkUpdOk(1); },
+    });
+    const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 添加竞对'), deps);
+    assert.match(out.content, /首次采集/);
+    assert.equal(updates.length, 0);
+  });
+
+  it('候选为空但有坐标（真无候选）→ 空态文案，不调 updateCompetitors', async () => {
+    const deps = mkDepsPick({
+      getCompetitorCandidates: async () => ({ ok: true, rows: [], hasGeo: true }),
+    });
+    const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 添加竞对'), deps);
+    assert.match(out.content, /暂无候选/);
+  });
+
+  it('单聊裸发「添加竞对」→ 同流同文案（目标店=会话选中店）', async () => {
+    const deps = mkDepsPick({
+      getMonitorCompetitors: async () => mkCur({ competitorLimit: 5 }),
+      listUserHotels: async () => [
+        { hotelId: 'WYN123', hotelName: '汉庭·郑州测试店', providerId: 'huazhu' },
+        { hotelId: 'OTHER', hotelName: '其他店', providerId: 'jinjiang' },
+      ],
+    });
+    const out = await handleSingleChat(FRAME_SINGLE('添加竞对'), deps);
+    assert.match(out.content, /华住/);
+    assert.match(out.content, /汉庭·郑州测试店/);
+    // 多选消费：单聊同一套序号语义
+    const out2 = await handleSingleChat(FRAME_SINGLE('2 5'), deps);
+    assert.match(out2.content, /汉庭·中原店/);
+    assert.match(out2.content, /丽枫·高铁店/);
+  });
+
+  it('单聊多选写入目标店（会话选中店而非默认第一家）', async () => {
+    const updates = [];
+    const deps = mkDepsPick({
+      getMonitorCompetitors: async () => mkCur({ competitorLimit: 5 }),
+      listUserHotels: async () => [
+        { hotelId: 'WYN123', hotelName: '汉庭·郑州测试店', providerId: 'huazhu' },
+        { hotelId: 'OTHER', hotelName: '其他店', providerId: 'jinjiang' },
+      ],
+      updateCompetitors: async (u, h, rows) => { updates.push({ h, rows }); return mkUpdOk(4); },
+    });
+    await handleSingleChat(FRAME_SINGLE('添加竞对'), deps);
+    await handleSingleChat(FRAME_SINGLE('1 4'), deps);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].h, 'WYN123');
+    assert.equal(updates[0].rows.length, 4);
+  });
+});

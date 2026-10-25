@@ -725,6 +725,98 @@ function fmtCompetitorAddResult(r, selectedName, hotelName) {
   return '加入失败，请稍后再试。';
 }
 
+// 多序号解析（候选挑选流）：「1 3」「1,3」「1、3」→ [1,3]；非法/空 → null。
+// 仅在 action=competitor_add_pick 的会话里使用，不影响既有单序号下钻。
+function splitPickNumbers(text) {
+  const t = String(text || '').replace(/[，,、\s]+/g, ' ').trim();
+  if (!t) return null;
+  const parts = t.split(' ').filter(Boolean);
+  if (!parts.length || parts.length > 10) return null;
+  const nums = [];
+  for (const p of parts) {
+    if (!/^\d{1,2}$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 1 || n > 30) return null;
+    if (!nums.includes(n)) nums.push(n);
+  }
+  return nums.length ? nums : null;
+}
+
+// 距离文案：米 → 「350m」；千米 → 「1.2km」；缺失 → ''
+function pickDistText(distance) {
+  if (distance == null) return '';
+  const m = Number(distance);
+  if (!Number.isFinite(m) || m < 0) return '';
+  return m >= 1000 ? ` · 距离 ${(m / 1000).toFixed(1)}km` : ' · 距离 1km 内';
+}
+
+// 候选挑选列表（裸发「添加竞对」）：分集团分组 + 连续序号 + 距离 + 多选提示
+function fmtCompetitorPickList(candidates, cur, hotelName) {
+  if (!candidates?.ok) {
+    if (candidates?.error === 'not_found') return '未找到该门店的监控记录，可能已被移除。';
+    if (candidates?.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+    return '候选查询失败，请稍后再试。';
+  }
+  const rows = candidates.rows || [];
+  if (!rows.length) {
+    if (!candidates.hasGeo) {
+      return truncateLines([
+        `⏳ 「${hotelName}」还没有坐标，候选需等首次采集完成后自动生成。`,
+        '届时发「添加竞对」即可从周边候选圈选；也可直接发「添加竞对 关键词」搜索添加。',
+      ].join('\n'));
+    }
+    return truncateLines([
+      `🔍 「${hotelName}」周边 10km 暂无候选酒店。`,
+      '可直接发「添加竞对 关键词」搜索指定门店加入。',
+    ].join('\n'));
+  }
+  // 已在圈内的候选行标灰提示，不可选也不占“新增名额”语义
+  const inCircle = new Set((cur?.rows || []).map((c) => String(c.hotelId)));
+  const byProvider = new Map();
+  for (const row of rows) {
+    const pid = String(row.providerId || '');
+    if (!byProvider.has(pid)) byProvider.set(pid, []);
+    byProvider.get(pid).push(row);
+  }
+  const lines = [`👥 **「${hotelName}」周边候选**（已选 ${cur?.rows?.length || 0}/${cur?.competitorLimit || '?'} 家）`];
+  let seq = 0;
+  for (const [pid, group] of byProvider) {
+    const label = { huazhu: '华住', jinjiang: '锦江', ctrip: '携程' }[pid] || pid;
+    lines.push(`**${label}（${group.length} 家）**`);
+    for (const row of group) {
+      seq += 1;
+      const brand = row.brand ? ` · ${row.brand}` : '';
+      const dist = pickDistText(row.distance);
+      const tagged = inCircle.has(String(row.hotelId)) ? '（已在竞争圈）' : '';
+      lines.push(`${seq}. ${row.name}${brand}${dist}${tagged}`);
+    }
+  }
+  lines.push('', `💡 回复序号加入（可多选，如「1 3」），回复「取消」放弃`);
+  return truncateLines(lines.join('\n'));
+}
+
+// 候选挑选写后回执：新增列表 + 跳过/截断提示
+function fmtCompetitorPickResult(r, addedNames, hotelName, skippedIn, truncatedCount) {
+  if (!r) return '暂不支持该指令。';
+  if (!r.ok) {
+    if (r.code === 'competitor_cooldown' || r.code === 'competitor_limit' || r.code === 'cross_brand_not_allowed') {
+      return `⚠️ ${r.error}`;
+    }
+    if (r.error === 'not_found') return '未找到该门店的监控记录，可能已被移除。';
+    if (r.error === 'user_not_found') return '账号状态异常，请稍后再试。';
+    return '加入失败，请稍后再试。';
+  }
+  const lines = [`✅ **已将 ${addedNames.length} 家酒店加入「${hotelName}」的竞争圈**`];
+  for (const n of addedNames.slice(0, 8)) lines.push(`· ${n}`);
+  if (addedNames.length > 8) lines.push(`· …等共 ${addedNames.length} 家`);
+  if (skippedIn > 0) lines.push(`ℹ️ ${skippedIn} 家已在竞争圈中，自动跳过。`);
+  if (truncatedCount > 0) lines.push(`⚠️ 超出名额限制，按选择顺序保留了前 ${addedNames.length} 家，其余 ${truncatedCount} 家未加入。`);
+  lines.push(`当前竞争圈：${r.rows.length}/${r.competitorLimit} 家`);
+  if (r.cooldownDays > 0) lines.push(`下次调整：${r.cooldownDays} 天后（每店每 ${r.cooldownDays} 天可调整 1 次）`);
+  lines.push('发送「竞对」可比价。');
+  return truncateLines(lines.join('\n'));
+}
+
 // 移除竞对列表(多轮第②步)
 function fmtCompetitorRemovePickList(cur, hotelName) {
   const lines = [`**🗑️ 选择要移除的竞对**（「${hotelName}」当前 ${cur.rows.length}/${cur.competitorLimit} 家）`];
@@ -1177,6 +1269,50 @@ export async function handleAibotCommand(frameInfo, deps) {
         return { kind: 'reply', content: '已取消，未做任何改动。' };
       }
       const gDrill = splitDrillNumber(text);
+      if (gSess.action === 'competitor_add_pick') {
+        // 候选挑选多选消费：必须在 splitDrillNumber 之前拦截（「1 3」会被误拆成单序号+功能词）
+        if (!isOwner) {
+          return { kind: 'reply', content: '该操作由其他成员发起，仅发起人可选择序号；或重新发送指令发起自己的操作。' };
+        }
+        const canceled = /^(取消|算了)$/.test((text || '').replace(/\s+/g, ''));
+        if (canceled) {
+          gSess.action = null;
+          return { kind: 'reply', content: '已取消，未做任何改动。' };
+        }
+        const nums = splitPickNumbers(text);
+        if (!nums) {
+          return { kind: 'reply', content: '请回复序号选择候选（可多选，如「1 3」），或回复「取消」放弃。' };
+        }
+        const outOfRange = nums.filter((n) => n > gSess.rows.length);
+        if (outOfRange.length) {
+          return { kind: 'reply', content: `序号超出范围（共 ${gSess.rows.length} 项），回复「取消」放弃。` };
+        }
+        const existingRows = gSess.competitorRows || [];
+        const existingIds = new Set(existingRows.map((c) => String(c.hotelId)));
+        const limit = Number(gSess.competitorLimit) || existingRows.length + nums.length;
+        const inCircleNames = [];
+        const pickedRows = [];
+        for (const n of nums) {
+          const row = gSess.rows[n - 1];
+          if (existingIds.has(String(row.hotelId))) {
+            inCircleNames.push(row.name);
+            continue;
+          }
+          if (pickedRows.length + existingRows.length >= limit) continue;
+          pickedRows.push(row);
+        }
+        if (!pickedRows.length) {
+          const reason = inCircleNames.length
+            ? `所选酒店已在竞争圈中，无需重复添加（${inCircleNames.join('、')}）。`
+            : '所选序号无可新增的候选（可能已超出名额）。';
+          return { kind: 'reply', content: reason };
+        }
+        gSess.action = null;
+        const truncatedCount = nums.length - pickedRows.length - inCircleNames.length;
+        const r = typeof deps.updateCompetitors === 'function'
+          ? await deps.updateCompetitors(gSess.actionUserId, gSess.targetHotelId, [...existingRows, ...pickedRows]) : null;
+        return { kind: 'reply', content: fmtCompetitorPickResult(r, pickedRows.map((x) => x.name), gSess.targetHotelName, inCircleNames.length, truncatedCount > 0 ? truncatedCount : 0) };
+      }
       if (gDrill && gSess.action) {
         if (!isOwner) {
           return { kind: 'reply', content: '该操作由其他成员发起，仅发起人可选择序号；或重新发送指令发起自己的操作。' };
@@ -1501,6 +1637,24 @@ export async function handleAibotCommand(frameInfo, deps) {
           return { kind: 'reply', content: `⚠️ 「${targetHotelName}」的竞争圈已满（${cur.competitorLimit} 家）。\n先发「移除竞对」腾出名额，或升级套餐增加名额。` };
         }
         const kw = stripIntentKeyword(text, 'competitor_add');
+        // 裸发（无关键词）→ 分集团候选挑选流（2026-10-25 飞书反馈：先列候选再选）
+        if (!kw && typeof deps.getCompetitorCandidates === 'function') {
+          const candidates = await deps.getCompetitorCandidates(binding.userId, binding.hotelId);
+          const listText = fmtCompetitorPickList(candidates, cur, targetHotelName);
+          if ((candidates?.rows || []).length) {
+            rememberGroupSession(frameInfo.botId, chatid, {
+              action: 'competitor_add_pick',
+              actionUserId: opUserId,
+              rows: candidates.rows,
+              pendingAction: null,
+              targetHotelId: binding.hotelId,
+              targetHotelName,
+              competitorRows: cur.rows,
+              competitorLimit: cur.competitorLimit,
+            });
+          }
+          return { kind: 'reply', content: listText };
+        }
         const r = await deps.searchHotelRows(opUserId, kw, binding.hotelId);
         if (r?.ok) {
           rememberGroupSession(frameInfo.botId, chatid, {
@@ -2155,6 +2309,47 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
   }
   {
     const aDrill = splitDrillNumber(text);
+    if (sess?.action === 'competitor_add_pick') {
+      // 候选挑选多选消费：必须在 splitDrillNumber 之前拦截（「1 3」会被误拆成单序号+功能词）
+      const canceled = /^(取消|算了)$/.test((text || '').replace(/\s+/g, ''));
+      if (canceled) {
+        sess.action = null;
+        return { kind: 'reply', content: '已取消，未做任何改动。' };
+      }
+      const nums = splitPickNumbers(text);
+      if (!nums) {
+        return { kind: 'reply', content: '请回复序号选择候选（可多选，如「1 3」），或回复「取消」放弃。' };
+      }
+      const outOfRange = nums.filter((n) => n > sess.rows.length);
+      if (outOfRange.length) {
+        return { kind: 'reply', content: `序号超出范围（共 ${sess.rows.length} 项），回复「取消」放弃。` };
+      }
+      const existingRows = sess.competitorRows || [];
+      const existingIds = new Set(existingRows.map((c) => String(c.hotelId)));
+      const limit = Number(sess.competitorLimit) || existingRows.length + nums.length;
+      const inCircleNames = [];
+      const pickedRows = [];
+      for (const n of nums) {
+        const row = sess.rows[n - 1];
+        if (existingIds.has(String(row.hotelId))) {
+          inCircleNames.push(row.name);
+          continue;
+        }
+        if (pickedRows.length + existingRows.length >= limit) continue;
+        pickedRows.push(row);
+      }
+      if (!pickedRows.length) {
+        const reason = inCircleNames.length
+          ? `所选酒店已在竞争圈中，无需重复添加（${inCircleNames.join('、')}）。`
+          : '所选序号无可新增的候选（可能已超出名额）。';
+        return { kind: 'reply', content: reason };
+      }
+      sess.action = null;
+      const truncatedCount = nums.length - pickedRows.length - inCircleNames.length;
+      const r = typeof deps.updateCompetitors === 'function'
+        ? await deps.updateCompetitors(identity.userId, sess.targetHotelId, [...existingRows, ...pickedRows]) : null;
+      return { kind: 'reply', content: fmtCompetitorPickResult(r, pickedRows.map((x) => x.name), sess.targetHotelName, inCircleNames.length, truncatedCount > 0 ? truncatedCount : 0) };
+    }
     if (aDrill && sess?.action) {
       const idx = aDrill.n - 1;
       if (idx >= sess.rows.length) {
@@ -2439,6 +2634,22 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
       return { kind: 'reply', content: `⚠️ 「${targetCtx.hotelName}」的竞争圈已满（${cur.competitorLimit} 家）。\n先发「移除竞对」腾出名额，或升级套餐增加名额。` };
     }
     const kw = stripIntentKeyword(text, 'competitor_add');
+    // 裸发（无关键词）→ 分集团候选挑选流（与群聊同步，2026-10-25）
+    if (!kw && typeof deps.getCompetitorCandidates === 'function') {
+      const candidates = await deps.getCompetitorCandidates(identity.userId, targetCtx.hotelId);
+      const listText = fmtCompetitorPickList(candidates, cur, targetCtx.hotelName);
+      if ((candidates?.rows || []).length) {
+        rememberSingleMenu(frameInfo?.botId, wecomUserid, candidates.rows, {
+          action: 'competitor_add_pick',
+          pendingAction: null,
+          targetHotelId: targetCtx.hotelId,
+          targetHotelName: targetCtx.hotelName,
+          competitorRows: cur.rows,
+          competitorLimit: cur.competitorLimit,
+        });
+      }
+      return { kind: 'reply', content: listText };
+    }
     const r = await deps.searchHotelRows(identity.userId, kw, targetCtx.hotelId);
     if (r?.ok) {
       rememberSingleMenu(frameInfo?.botId, wecomUserid, r.rows, {

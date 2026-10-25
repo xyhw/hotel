@@ -19,6 +19,7 @@ export const REQUIRED_BUSINESS_DEPS = [
   'addMonitorHotel',
   'removeMonitorHotel',
   'getMonitorCompetitors',
+  'getCompetitorCandidates',
   'updateCompetitors',
   // 单店数据
   'getTodayPrice',

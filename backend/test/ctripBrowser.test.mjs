@@ -14,6 +14,7 @@ import {
   extractCtripHotelId,
   parseCtripDistrict,
   parseSearchCandidates,
+  extractHotelPosition,
 } from '../src/lib/ctrip-browser.mjs';
 
 // —— fixture 构造器（还原真机字段形态）——
@@ -352,13 +353,47 @@ describe('②-b 坐标透传源码契约', () => {
   const ctripSource = readFileSync(new URL('../src/lib/ctrip-browser.mjs', import.meta.url), 'utf8');
   const scraperSource = readFileSync(new URL('../src/lib/scraper.mjs', import.meta.url), 'utf8');
 
-  it('_scrapeOnce 成功结果携带解析出的坐标', () => {
-    assert.ok(/lat:\s*captured\.lat/.test(ctripSource), '_scrapeOnce ok 结果须透传 lat');
-    assert.ok(/lng:\s*captured\.lng/.test(ctripSource), '_scrapeOnce ok 结果须透传 lng');
+  it('_scrapeOnce 成功结果携带坐标（__NEXT_DATA__ 优先，roomList 解析兑底）', () => {
+    assert.ok(/__NEXT_DATA__/.test(ctripSource), '须读页面内嵌 __NEXT_DATA__（roomList 响应不含坐标）');
+    assert.ok(/extractHotelPosition\(/.test(ctripSource), '须复用 extractHotelPosition 纯函数');
+    assert.ok(/lat:\s*pagePosition\.lat\s*\?\?/.test(ctripSource), '_scrapeOnce ok 结果须透传页面坐标');
+    assert.ok(/lng:\s*pagePosition\.lng\s*\?\?/.test(ctripSource), '_scrapeOnce ok 结果须透传页面坐标');
   });
 
   it('scraper ctrip 通道把坐标并入统一 data（供 persistSuccessfulScrape 回写）', () => {
     assert.ok(/res\.lat\s*!=\s*null/.test(scraperSource), '_fetchViaCtrip 须并入 lat');
     assert.ok(/res\.lng\s*!=\s*null/.test(scraperSource), '_fetchViaCtrip 须并入 lng');
+  });
+});
+
+// ②-b 真实坐标源（2026-10-25 真机实测）：roomList 响应不含酒店坐标
+// （hotelBasicInfo 仅 isOneRoomHotel/isOneRoomNonStandardHotel 两个布尔字段），
+// 本店坐标固定在 PC 详情页内嵌 __NEXT_DATA__ 的 hotelDetailResponse.hotelPositionInfo。
+describe('extractHotelPosition（②-b 真实坐标源 __NEXT_DATA__）', () => {
+  const nextData = (pos) => ({ props: { pageProps: { hotelDetailResponse: { hotelPositionInfo: pos } } } });
+
+  it('hotelDetailResponse.hotelPositionInfo.lat/lng → 数字（真机值 34.680537/112.478558）', () => {
+    assert.deepEqual(
+      extractHotelPosition(nextData({ lat: 34.680537, lng: 112.478558 })),
+      { lat: 34.680537, lng: 112.478558 },
+    );
+  });
+
+  it('字符串数字可解析', () => {
+    assert.deepEqual(extractHotelPosition(nextData({ lat: '34.6', lng: '112.4' })), { lat: 34.6, lng: 112.4 });
+  });
+
+  it('缺失/异常结构 → null，不阻断采集', () => {
+    assert.deepEqual(extractHotelPosition(null), { lat: null, lng: null });
+    assert.deepEqual(extractHotelPosition({ props: {} }), { lat: null, lng: null });
+    assert.deepEqual(extractHotelPosition(nextData(undefined)), { lat: null, lng: null });
+  });
+
+  it('null/空串不误判为 0', () => {
+    assert.deepEqual(extractHotelPosition(nextData({ lat: null, lng: '' })), { lat: null, lng: null });
+  });
+
+  it('直接传 positionInfo 也支持（evaluate 返回值形态）', () => {
+    assert.deepEqual(extractHotelPosition({ lat: 34.5, lng: 112.5 }), { lat: 34.5, lng: 112.5 });
   });
 });

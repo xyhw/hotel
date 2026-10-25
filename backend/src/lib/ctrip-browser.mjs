@@ -409,6 +409,21 @@ async function _searchOnce(keyword, { city, limit, launchPersistentContext }) {
 // 返回 { ok, rooms?, hotelName?, error?, code?, loginWall? }
 // 失败码：INVALID_HOTEL_ID / NOT_FOUND / TIMEOUT / CTRIP_LOGIN_WALL / SCRAPE_FAILED / EMPTY_ROOM_LIST
 // profileDir：per-user 登录态目录（T4，由 scraper 解析后传入；缺省系统 profile）
+// ②-b 真实坐标源（2026-10-25 真机实测）：
+// roomList 响应不含酒店坐标（hotelBasicInfo 仅 isOneRoomHotel/isOneRoomNonStandardHotel 两个布尔字段），
+// 本店坐标固定在 PC 详情页内嵌 __NEXT_DATA__.props.pageProps.hotelDetailResponse.hotelPositionInfo。
+// 兼容两种入参：完整 nextData（便于单测）或 evaluate 直接返回的 positionInfo。
+export function extractHotelPosition(source) {
+  const pos = source?.props?.pageProps?.hotelDetailResponse?.hotelPositionInfo ?? source;
+  return { lat: toFiniteOrNull(pos?.lat), lng: toFiniteOrNull(pos?.lng) };
+}
+
+function toFiniteOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 export async function scrapeCtripHotel({
   providerHotelId,
   checkIn,
@@ -492,15 +507,25 @@ async function _scrapeOnce(url, { profileDir, launchPersistentContext } = {}) {
         hotelName: captured.hotelName || nameFromTitle,
       };
     }
+    // ②-b 坐标：roomList 响应不含酒店坐标（2026-10-25 真机实测），从页面内嵌 __NEXT_DATA__
+    // 读本店位置（hotelDetailResponse.hotelPositionInfo）；取不到 → null，不阻断采集。
+    const rawPosition = await page
+      .evaluate(() => {
+        const p = window.__NEXT_DATA__?.props?.pageProps?.hotelDetailResponse?.hotelPositionInfo;
+        return p ? { lat: p.lat, lng: p.lng } : null;
+      })
+      .catch(() => null);
+    const pagePosition = extractHotelPosition(rawPosition);
+
     return {
       ok: true,
       rooms: captured.rooms,
       hotelName: captured.hotelName || nameFromTitle,
       isLogin: captured.isLogin,
       isRoomListSoldOut: captured.isRoomListSoldOut,
-      // ②-b 详情坐标透传：供 meta 回写 MonitorList.lat/lng（响应未携带时为 null）
-      lat: captured.lat,
-      lng: captured.lng,
+      // ②-b 坐标透传：页面 __NEXT_DATA__ 优先，roomList 解析兑底（供 meta 回写 MonitorList.lat/lng）
+      lat: pagePosition.lat ?? captured.lat,
+      lng: pagePosition.lng ?? captured.lng,
     };
   } catch (err) {
     return { ok: false, code: 'SCRAPE_FAILED', error: err?.message || String(err) };

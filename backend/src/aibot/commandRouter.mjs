@@ -2105,6 +2105,10 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
       }
       identity = regRes.identity; // 立即提升为已激活身份
       const createdLine = '✅ 专属账号已创建，已自动绑定您的平台身份（称呼随时可发「改名 xx」修改）。';
+      // 需求 1（2026-10-25）：已有 App 账号的老用户私聊会静默建空号，若不提示
+      // 口令绑定路径，他会以为 H5 里的门店数据丢了。此行让两种用户都不迷路：
+      // 新用户忽略即可，老用户照指引发口令即可关联现有账号。
+      const legacyBindLine = '如果您已有 App 账号：到 App「我的 → 智能机器人」生成配对口令，直接发给我即可绑定现有账号与门店数据。';;
       // 分流顺序：hotel_add 智能穿透 > 集团选择 > 寒暄引导。
       // （品牌词如「全季」会同时命中集团选择，必须让「添加酒店 全季 郑州…」优先走一句话直达）
       if (parseIntent(text).intent === 'hotel_add') {
@@ -2127,6 +2131,8 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
               '',
               '**请问分店位于哪个城市？**',
               '👉 请直接回复城市名称（例如：郑州、杭州、上海）：',
+              '',
+              legacyBindLine,
             ].join('\n'),
           };
         }
@@ -2135,7 +2141,7 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
           onboarding_step: 'ask_provider',
           userId: identity.userId,
         });
-        return { kind: 'reply', content: [createdLine, '', PROVIDER_CHOICE_MENU].join('\n') };
+        return { kind: 'reply', content: [createdLine, '', PROVIDER_CHOICE_MENU, '', legacyBindLine].join('\n') };
       }
     } else {
       // 兑底：注册依赖缺失时至少给出价值引导

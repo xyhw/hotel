@@ -76,28 +76,35 @@ describe('reviewPastAdvice 建议回看', () => {
 
 // ============ 2. 周几规律升级为决策分支 ============
 describe('周几规律升级分支（旺日/淡日影响决策）', () => {
-  // 构造 45 天历史：周五/周六/周一 ¥350（旺日），平日 ¥250；今天周日，明天周一（旺日）
+  // 构造 45 天历史：旺日动态取「明天的 dow」（历史里该周几恒 ¥350，平日 ¥250）。
+  // 旧版写死周五/周六/周一为旺日、依赖今天恰好周日 → 跨天就挂（2026-10-26 周一凌晨真实翻车）。
+  // 现在：无论哪天跑，明天必是旺日；今天低位价，触发旺日提价分支。
+  // 注意 dow 一律从 date 字符串反推（new Date(date + 'T12:00:00').getDay()），
+  // 与 buildAiAdvice/extractHistoricalPatterns 同口径——本地时区（如 CST 凌晨跨日）与
+  // toISOString 的 UTC 日期会错位 1 天，绝不能直接用 new Date().getDay()。
   function buildDowHistory() {
     const recs = [];
     const today = new Date();
+    const todayStr = today.toISOString().slice(0, 10);
+    const todayDow = new Date(todayStr + 'T12:00:00').getDay();
+    const peakDow = (todayDow + 1) % 7; // 「明天」的 dow 恒为旺日
     for (let i = 45; i >= 1; i--) {
       const d = new Date(today.getTime() - i * 86400000);
       const date = d.toISOString().slice(0, 10);
-      const dow = d.getDay();
-      const price = (dow === 5 || dow === 6 || dow === 1) ? 350 : 250;
+      const dow = new Date(date + 'T12:00:00').getDay();
+      const price = dow === peakDow ? 350 : 250;
       recs.push({ date, scrapedAt: d, minPrice: price, nearby: [{ minPrice: 260 }] });
     }
-    // 今天（周日）最新一条：低位价 250
-    const todayStr = today.toISOString().slice(0, 10);
+    // 今天最新一条：低位价 250（明天才是旺日，今天必是平日）
     recs.push({ date: todayStr, scrapedAt: today, minPrice: 250, nearby: [{ minPrice: 260 }] });
-    return recs;
+    return { recs, peakDow };
   }
 
   it('价格低位 + 明天旺日 → 强提价建议（提到旺日价）', async () => {
-    const recs = buildDowHistory();
+    const { recs, peakDow } = buildDowHistory();
     // 直接测 extractHistoricalPatterns + 分支逻辑组合
     const p = extractHistoricalPatterns(recs);
-    assert.ok(p.dowProfile.some(x => x.dow === 5 && x.devPct > 10), '周五应为旺日');
+    assert.ok(p.dowProfile.some(x => x.dow === peakDow && x.devPct > 10), '明天对应周几应为旺日');
 
     // buildAiAdvice 集成：周四晚上 + 今日价 250（低位）→ 应出现「旺日提价」
     const advice = buildAiAdvice(recs, { rooms: [], nearby: [{ minPrice: 260 }], futurePrices: [] });

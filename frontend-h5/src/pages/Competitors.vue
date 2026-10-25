@@ -35,6 +35,7 @@
 
     <van-popup v-model:show="showPopup" position="bottom" round :style="{ height: '72%' }">
       <div class="popup-wrap">
+        <div class="popup-header">
         <div class="popup-title">管理竞争圈酒店</div>
         <div class="popup-sub">{{ currentMonitor?.name || '' }}</div>
         <div class="popup-tip">
@@ -59,7 +60,9 @@
           </div>
           <span class="candidate-selected">已选 {{ selectedIds.length }}/{{ competitorLimit }}</span>
         </div>
+        </div>
 
+        <div class="popup-body">
         <van-empty v-if="candidateLoading && candidates.length===0" description="正在加载候选酒店" />
         <van-empty v-else-if="candidates.length===0 && !hasGeo" description="待首次采集完成后可圈选竞争酒店" />
         <van-empty v-else-if="candidates.length===0" description="暂无候选酒店" />
@@ -73,8 +76,9 @@
             <input type="checkbox" :checked="selectedIds.includes(item.hotelId)" :disabled="!canAdjustNow && !selectedIds.includes(item.hotelId)" @change="toggleSelected(item.hotelId)" />
           </label>
         </div>
+        </div>
 
-        <div class="popup-actions">
+        <div class="popup-footer">
           <van-button block @click="showPopup=false">关闭</van-button>
           <van-button block type="primary" :disabled="!canAdjustNow" :loading="saving" @click="saveCurrent">保存</van-button>
         </div>
@@ -293,7 +297,9 @@ onMounted(async () => {
 .monitor-sub { margin-top: 4px; font-size: 12px; color: #888; }
 .monitor-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .monitor-meta { font-size: 12px; color: #999; }
-.popup-wrap { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); overflow: auto; height: 100%; box-sizing: border-box; }
+.popup-wrap { display: flex; flex-direction: column; padding: 16px 16px 0; height: 100%; box-sizing: border-box; }
+.popup-header { flex: 0 0 auto; }
+.popup-body { flex: 1 1 auto; overflow: auto; padding-bottom: 12px; }
 .popup-title { font-size: 16px; font-weight: 700; color: #222; }
 .popup-sub { margin-top: 6px; font-size: 13px; color: #666; }
 .popup-tip { margin-top: 6px; margin-bottom: 12px; font-size: 12px; color: #999; line-height: 1.6; }
@@ -310,5 +316,5 @@ onMounted(async () => {
 .candidate-main { min-width: 0; flex: 1; }
 .candidate-name { font-size: 14px; font-weight: 600; color: #222; }
 .candidate-meta { margin-top: 4px; font-size: 12px; color: #888; }
-.popup-actions { display: flex; gap: 10px; margin-top: 16px; }
+.popup-footer { display: flex; gap: 10px; flex: 0 0 auto; padding: 12px 0 calc(12px + env(safe-area-inset-bottom)); }
 </style>

@@ -48,6 +48,18 @@ describe('竞争圈无坐标空态（②-6）', () => {
   });
 });
 
+describe('竞争圈编辑器底部操作区（保存/关闭固定 footer，不与底部导航重叠）', () => {
+  it('保存/关闭固定在弹窗 footer，不随内容滚到最底缘', () => {
+    assert.ok(competitors.includes('popup-footer'), '须有固定 footer 容器（保存/关闭不进滚动流）');
+    assert.match(competitors, /\.popup-footer\s*\{[^}]*flex:\s*0\s+0\s+auto/, 'footer 固定不随滚动');
+    assert.match(competitors, /\.popup-body\s*\{[^}]*overflow:\s*auto/, '内容区独立滚动');
+  });
+
+  it('footer 留 safe-area 间距，保存按钮不贴屏幕底缘（防误触系统手势/遮罩关闭）', () => {
+    assert.match(competitors, /\.popup-footer\s*\{[^}]*safe-area-inset-bottom/, 'footer 须含 safe-area padding');
+  });
+});
+
 describe('卡片内 cell group 对齐', () => {
   it('只清除卡片内部 inset group 的额外外边距，不影响弹窗 inset group', () => {
     assert.match(baseCss, /\.card\s+\.van-cell-group\.van-cell-group--inset\s*\{[^}]*margin:\s*0\s*;/s);

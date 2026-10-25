@@ -23,7 +23,8 @@ describe('competitor editor quality contract', () => {
   });
 
   it('keeps popup actions above the device safe area', () => {
-    assert.ok(sources.competitors.includes('padding: 16px 16px calc(16px + env(safe-area-inset-bottom));'));
+    // 布局改版（2026-10-25）：操作区从滚动流末尾改为固定 footer，safe-area 契约不变
+    assert.match(sources.competitors, /\.popup-footer\s*\{[^}]*safe-area-inset-bottom/, '保存/关闭固定 footer 须含 safe-area 间距');
   });
 
   it('uses native button semantics for the manage action', () => {

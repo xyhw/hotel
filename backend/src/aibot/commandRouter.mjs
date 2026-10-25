@@ -877,6 +877,36 @@ function noData(icon, title, hotel, reason = '可能尚未采集数据') {
   return `${icon} ${title}${hotel ? ` · ${hotel}` : ''}\n暂无数据（${reason}）。`;
 }
 
+// 携程店查询死态引导（方案 A，2026-10-25 用户拍板）：
+// LP酒店真实死态——用户从未绑定携程、无机器人身份（推码不可达）、调度门静默跳过，
+// 查询永远「暂无数据」不提根因。此处在查询回执上追加一行根因，让用户第一次查就撞见答案。
+// 口径：仅携程店 + 查询类意图；会话 active 或非携程店零开销（不查库、不改文案）。
+const CTRIP_QUERY_INTENTS = new Set(['overview', 'price', 'future', 'stock', 'advice', 'competitor']);
+
+function isCtripHotelId(hotelId) {
+  return String(hotelId || '').startsWith('ctrip:');
+}
+
+// 返回提示文案（无需追加则返回 ''）。deps 缺 getCtripSessionStatus 时静默返回 ''（不阻塞主流程）
+async function ctripQueryHint(deps, userId, hotelId, intent) {
+  if (!isCtripHotelId(hotelId)) return '';
+  if (!CTRIP_QUERY_INTENTS.has(intent)) return '';
+  if (typeof deps.getCtripSessionStatus !== 'function') return '';
+  let status = null;
+  try {
+    status = await deps.getCtripSessionStatus(userId);
+  } catch (e) {
+    console.error('[aibot] 携程会话状态查询失败:', e?.message || e);
+    return '';
+  }
+  const state = String(status?.status || '');
+  if (state === 'active') return '';
+  if (state) {
+    return '\n\n🔑 携程渠道提示：该店携程登录已过期，数据暂停更新。\n回复「采集」重新扫码，成功后自动恢复采集。';
+  }
+  return '\n\n🔑 携程渠道提示：该店尚未完成扫码绑定，无法采集。\n回复「采集」推送绑定二维码，或到 App「我的 → 携程账号绑定」发起。';
+}
+
 // MM-DD:未来走势用短日期,群里不需看年份
 function shortDate(dateStr) {
   const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -1455,27 +1485,31 @@ export async function handleAibotCommand(frameInfo, deps) {
       binding = picked;
     }
 
+    // 携程店查询死态引导（方案 A）：switch 前算一次，查询类 case 追加；
+    // 非携程店/非查询意图/会话 active → hint 为空，零开销。
+    const ctripHint = await ctripQueryHint(deps, binding.userId, binding.hotelId, cmd);
+
     switch (cmd) {
       case 'overview': {
         const o = typeof deps.getOverview === 'function' ? await deps.getOverview(binding.userId, binding.hotelId) : null;
-        return { kind: 'reply', content: fmtOverviewBlock(o, binding) };
+        return { kind: 'reply', content: fmtOverviewBlock(o, binding) + ctripHint };
       }
       case 'price': {
         const p = await deps.getTodayPrice(binding.userId, binding.hotelId);
-        return { kind: 'reply', content: fmtPriceBlock(p, binding, { minPrice: p?.prevMinPrice }) };
+        return { kind: 'reply', content: fmtPriceBlock(p, binding, { minPrice: p?.prevMinPrice }) + ctripHint };
       }
       case 'future': {
         const days = slots.days || 7;
         const f = typeof deps.getFuturePrices === 'function' ? await deps.getFuturePrices(binding.userId, binding.hotelId, days) : null;
-        return { kind: 'reply', content: fmtFutureBlock(f, binding, days) };
+        return { kind: 'reply', content: fmtFutureBlock(f, binding, days) + ctripHint };
       }
       case 'stock': {
         const p = await deps.getTodayPrice(binding.userId, binding.hotelId);
-        return { kind: 'reply', content: fmtStockBlock(p, binding) };
+        return { kind: 'reply', content: fmtStockBlock(p, binding) + ctripHint };
       }
       case 'advice': {
         const a = typeof deps.getAdvice === 'function' ? await deps.getAdvice(binding.userId, binding.hotelId) : null;
-        return { kind: 'reply', content: fmtAdviceBlock(a, binding) };
+        return { kind: 'reply', content: fmtAdviceBlock(a, binding) + ctripHint };
       }
       case 'advice_review': {
         const sc = typeof deps.getAdviceScorecard === 'function'
@@ -1485,7 +1519,7 @@ export async function handleAibotCommand(frameInfo, deps) {
       }
       case 'competitor': {
         const c = await deps.getCompetitorCompare(binding.userId, binding.hotelId);
-        return { kind: 'reply', content: fmtCompetitorBlock(c, binding) };
+        return { kind: 'reply', content: fmtCompetitorBlock(c, binding) + ctripHint };
       }
       case 'alerts': {
         const alerts = await deps.getRecentAlerts(binding.userId, binding.hotelId, 5);
@@ -2735,7 +2769,10 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
   const targetCtx = { hotelName: target.hotelName || target.hotelId, hotelId: target.hotelId };
 
   const block = await runSingleHotelIntent(intent, identity, deps, targetCtx);
-  if (block != null) return { kind: 'reply', content: block };
+  if (block != null) {
+    const hint = await ctripQueryHint(deps, identity.userId, targetCtx.hotelId, intent);
+    return { kind: 'reply', content: block + hint };
+  }
   if (intent === 'myhotels') return { kind: 'reply', content: fmtMyHotels(hotels) };
   return { kind: 'reply', content: singleHelpText() };
 }

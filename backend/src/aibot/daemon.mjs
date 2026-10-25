@@ -762,7 +762,7 @@ export function buildDbDepsFromModels(
         result: 'success',
         message: '',
       }).catch(() => {});
-      return { ok: true, hotelName: item.name, hotelId: item.hotelId, competitorCount: defaultCompetitors.length };
+      return { ok: true, hotelName: item.name, hotelId: item.hotelId, providerId: ctx.providerId, competitorCount: defaultCompetitors.length };
     },
     // 企微二期 P0-3:移除监控酒店(口径复刻 DELETE /hotels/monitor/:hotelId,
     // action 对齐路由侧 monitor.remove;群绑定不自动清理,与 H5 删除行为一致)

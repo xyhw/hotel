@@ -603,12 +603,20 @@ function fmtHotelAddSearchList(r, kw) {
 }
 
 // 添加回执渲染(多轮第③步或直接带词命中后)
-function fmtHotelAddResult(r) {
+// 携程店添加时无坐标 → 自动圈空：回执预告首采后自动补圈，不再沉默；
+// 非 ctrip 无竞对（跨品牌门未开/无候选）→ 引导 App 手动圈选。
+export function fmtHotelAddResult(r) {
   if (!r) return '暂不支持该指令。';
   if (r.ok) {
     const lines = [`✅ **已添加「${r.hotelName}」到你的账号**`];
     lines.push('首次采集进行中，1-3 分钟后发送「价格」可查看。');
-    if (r.competitorCount > 0) lines.push(`已自动匹配 ${r.competitorCount} 家周边竞对，发送「竞对」可比价。`);
+    if (r.competitorCount > 0) {
+      lines.push(`已自动匹配 ${r.competitorCount} 家周边竞对，发送「竞对」可比价。`);
+    } else if (String(r.providerId || '') === 'ctrip') {
+      lines.push('首次采集完成后自动匹配周边竞对（锦江、华住品牌），届时发送「竞对」可比价。');
+    } else {
+      lines.push('周边暂未匹配到竞对，可在 App 竞争圈页手动圈选。');
+    }
     lines.push('后续可在 App「我的 → 监控酒店」管理。');
     return truncateLines(lines.join('\n'));
   }

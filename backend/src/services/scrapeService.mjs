@@ -1107,6 +1107,44 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
   // 快照 nearby 截断上限：按用户套餐的竞争圈上限
   const nearbyEntitlements = await getUserEntitlements(user);
   const nearbyLimit = Number(nearbyEntitlements?.competitorLimit) || 3;
+
+  // 采集带回坐标且配置圈为空 → 自动补默认竞争圈（与 addMonitorHotel 默认圈同口径）。
+  // 场景：携程店添加时无坐标自动圈空，首采回写坐标的当下顺势补圈；
+  // 用户已手动设置过（配置圈非空）则永不覆盖。失败不阻断采集落库。
+  if (data?.lat != null && data?.lng != null) {
+    const current = await MonitorList.findOne({ userId: user._id, hotelId: hotel.hotelId }).lean().catch(() => null);
+    if (current && !(current.competitorHotels || []).length) {
+      try {
+        const { searchNearbyCrossBrand } = await import('../services/geoHotelSearch.mjs');
+        const { normalizeNearbyCandidateRows, normalizeCompetitorRows } = await import('../services/nearbyContext.mjs');
+        const geoRows = await searchNearbyCrossBrand({
+          lat: Number(data.lat),
+          lng: Number(data.lng),
+          radiusKm: 10,
+          city: String(current.city || hotel.city || ''),
+          cityCode: String(current.cityCode || ''),
+          providerId: hotelCtx.providerId,
+          providerHotelId: hotelCtx.providerHotelId,
+          hotelId: hotel.hotelId,
+        });
+        const candidates = normalizeNearbyCandidateRows(geoRows, hotel.hotelId);
+        const backfilled = normalizeCompetitorRows(candidates, nearbyLimit);
+        if (backfilled.length) {
+          await MonitorList.updateOne(
+            { userId: user._id, hotelId: hotel.hotelId },
+            {
+              competitorHotels: backfilled,
+              nearbyHotelIds: backfilled.map((x) => x.hotelId).filter(Boolean),
+              ...(candidates.length ? { nearbyCandidates: candidates } : {}),
+            }
+          );
+          console.log(`[competitor-auto-backfill] ${hotel.name}(${hotel.hotelId}) 首采带回坐标自动补圈 ${backfilled.length} 家`);
+        }
+      } catch (e) {
+        console.error('[competitor-auto-backfill] failed:', e?.message || e);
+      }
+    }
+  }
   const nearby = Array.isArray(data?.nearby)
     ? (data.nearby || [])
         .filter(n => (n.hotelId || n.id || '') !== hotel.hotelId)

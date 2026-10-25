@@ -1,5 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 // 企微二期 P0-3「添加/移除酒店」:catalog 登记 + 多轮状态机(搜索→序号→添加;
 // 移除→二次确认) + 群内发起人身份铁律 + deps 契约。
@@ -545,5 +546,46 @@ describe('deps 契约:②-a 加监控 cityCode 城市名兜底解析', () => {
       STOP,
     );
     assert.equal(upserts[0].cityCode, 'KEEP');
+  });
+});
+
+// 添加酒店后竞对闭环（2026-10-25 飞书单聊实测反馈）：
+// 锦江/华住店（有坐标）添加时已自动圈默认竞对；携程店添加时无坐标 → 自动圈空，
+// 首采回写坐标的当下应自动补圈（persistSuccessfulScrape），回执按 providerId 分流引导。
+describe('添加后竞对闭环（回执分流 + 自动补圈契约）', () => {
+  it('fmtHotelAddResult：ctrip 无竞对 → 预告首采后自动匹配（不再沉默）', async () => {
+    const { fmtHotelAddResult } = await import('../src/aibot/commandRouter.mjs');
+    const out = fmtHotelAddResult({ ok: true, hotelName: '喜鹊倾城酒店', providerId: 'ctrip', competitorCount: 0 });
+    assert.match(out, /已添加「喜鹊倾城酒店」/);
+    assert.match(out, /首次采集完成后自动匹配周边竞对/, 'ctrip 无竞对时须预告自动补圈');
+    assert.doesNotMatch(out, /已自动匹配/, '无竞对时不得显示已匹配文案');
+  });
+
+  it('fmtHotelAddResult：有竞对 → 守存「已自动匹配 N 家」文案', async () => {
+    const { fmtHotelAddResult } = await import('../src/aibot/commandRouter.mjs');
+    const out = fmtHotelAddResult({ ok: true, hotelName: '全季·郑州东站店', providerId: 'huazhu', competitorCount: 3 });
+    assert.match(out, /已自动匹配 3 家周边竞对/);
+  });
+
+  it('fmtHotelAddResult：非 ctrip 无竞对 → 引导 App 手动圈选', async () => {
+    const { fmtHotelAddResult } = await import('../src/aibot/commandRouter.mjs');
+    const out = fmtHotelAddResult({ ok: true, hotelName: '全季·郑州东站店', providerId: 'huazhu', competitorCount: 0 });
+    assert.match(out, /App 竞争圈页手动圈选/);
+    assert.doesNotMatch(out, /已自动匹配/);
+  });
+
+  it('daemon.addMonitorHotel 返回 providerId（供回执分流）', () => {
+    const src = readFileSync(new URL('../src/aibot/daemon.mjs', import.meta.url), 'utf8');
+    const m = /addMonitorHotel:[\s\S]*?return \{ ok: true, hotelName: item\.name, hotelId: item\.hotelId[^}]*\};/.exec(src);
+    assert.ok(m, 'addMonitorHotel 成功 return 实体存在');
+    assert.match(m[0], /providerId: ctx\.providerId/, '返回须携带 providerId 供回执分流');
+  });
+
+  it('persistSuccessfulScrape：首采带回坐标且配置圈为空时自动补圈（永不覆盖手动设置）', () => {
+    const src = readFileSync(new URL('../src/services/scrapeService.mjs', import.meta.url), 'utf8');
+    assert.ok(src.includes('competitor-auto-backfill'), '须有自动补圈块');
+    assert.ok(/competitorHotels \|\| \[\]\)\.length/.test(src), '守卫须判「配置圈为空」，已手动设置永不覆盖');
+    assert.match(src, /searchNearbyCrossBrand\(\{[\s\S]{0,600}?radiusKm: 10/, '补圈走跨品牌 geo 检索（同 addMonitorHotel 默认圈口径）');
+    assert.ok(/normalizeCompetitorRows\(candidates, nearbyLimit\)/.test(src), '补圈须受套餐 competitorLimit 截断');
   });
 });

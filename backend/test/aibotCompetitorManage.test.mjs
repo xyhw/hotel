@@ -639,6 +639,11 @@ describe('添加竞对：分集团候选列表挑选（单聊/群聊同步）', 
     assert.deepEqual(ids, ['huazhu:HZ101', 'huazhu:HZ102', 'huazhu:HZ201', 'jinjiang:JJ201']); // 现圈2 + 新增2
   });
 
+  it('帮助菜单口径：添加竞对按候选挑选流描述（不再只写「搜索」）', () => {
+    const it = getIntent('competitor_add');
+    assert.ok(/分集团|候选/.test(it.desc), 'desc 须体现候选列表挑选，而非仅搜索');
+  });
+
   it('多选中含已在圈内的序号 → 跳过该行并提示，其余照加', async () => {
     // 现圈含 HZ101（全季·东站店）；候选首行放同名同行模拟已在圈内
     const candidates = [

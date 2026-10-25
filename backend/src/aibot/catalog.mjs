@@ -232,7 +232,7 @@ export const INTENTS = [
     label: '添加竞对',
     usage: '添加竞对',
     aliases: ['添加竞对', '加竞对', '圈竞对'],
-    desc: '搜索并加入当前店的竞争圈（受名额/冷却限制）',
+    desc: '列出周边候选分集团，回复序号即可加入（可多选；也可带关键词搜索）',
     implemented: true,
   },
   {

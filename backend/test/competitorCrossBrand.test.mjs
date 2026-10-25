@@ -370,3 +370,35 @@ describe('竞争圈跨品牌回归守护', () => {
     assert.ok(huazhuGeoFn.includes('if (!safeCity) return []'), '华住 geo 搜索缺城市名称时应安全返回');
   });
 });
+
+// ③ provider-generic 收口：分组/计数不再硬编码两品牌，按行内 providerId 动态生成；
+// results 平铺保留，grouped/counts 向后兼容（仅两品牌时输出旧契约形状）。
+describe('③ buildGeoHotelSearchResponse 动态分组', () => {
+  it('grouped/counts 按行内 providerId 动态生成，results 平铺保留', async () => {
+    const { buildGeoHotelSearchResponse } = await import('../src/services/geoHotelSearch.mjs');
+    // 用真实注册的第三品牌 ctrip 验证（未注册 id 会被 normalizeProviderId 归一化，不入分组测试范围）
+    const res = buildGeoHotelSearchResponse([
+      { hotelId: 'jinjiang:J1', name: '锦江A', providerId: 'jinjiang', distance: 100 },
+      { hotelId: 'huazhu:H1', name: '华住B', providerId: 'huazhu', distance: 200 },
+      { hotelId: 'ctrip:C1', name: '携程C', providerId: 'ctrip', distance: 300 },
+    ]);
+    assert.equal(res.results.length, 3, 'results 平铺保留全部行');
+    assert.equal(res.grouped.ctrip?.length, 1, '第三品牌也能分组（不再硬编码）');
+    assert.equal(res.counts.ctrip, 1, 'counts 按品牌动态计数');
+    assert.equal(res.grouped.jinjiang?.length, 1);
+    assert.equal(res.counts.huazhu, 1);
+  });
+
+  it('仅两品牌时与旧契约形状一致（向后兼容）', async () => {
+    const { buildGeoHotelSearchResponse } = await import('../src/services/geoHotelSearch.mjs');
+    const res = buildGeoHotelSearchResponse([
+      { hotelId: 'jinjiang:J1', name: '锦江A', providerId: 'jinjiang', distance: 100 },
+      { hotelId: 'huazhu:H1', name: '华住B', providerId: 'huazhu', distance: 200 },
+    ]);
+    assert.equal(res.grouped.jinjiang.length, 1);
+    assert.equal(res.grouped.huazhu.length, 1);
+    assert.equal(res.counts.jinjiang, 1);
+    assert.equal(res.counts.huazhu, 1);
+    assert.equal(res.counts.total, 2);
+  });
+});

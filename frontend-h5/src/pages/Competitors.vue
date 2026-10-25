@@ -39,7 +39,7 @@
         <div class="popup-title">管理竞争圈酒店</div>
         <div class="popup-sub">{{ currentMonitor?.name || '' }}</div>
         <div class="popup-tip">
-          最多选择 {{ competitorLimit }} 家。{{ crossBrandEnabled ? '候选为锦江、华住各最多 10 家。' : '当前套餐仅支持本集团候选。' }}{{ cooldownDays > 0 ? `每店每 ${cooldownDays} 天可调整 1 次。` : '' }}{{ currentNextAdjustAt ? `下次可调整：${formatTime(currentNextAdjustAt)}` : '' }}
+          最多选择 {{ competitorLimit }} 家。{{ crossBrandEnabled ? '候选为' + CROSS_BRAND_LABEL_TEXT + '品牌。' : '当前套餐仅支持本集团候选。' }}{{ cooldownDays > 0 ? `每店每 ${cooldownDays} 天可调整 1 次。` : '' }}{{ currentNextAdjustAt ? `下次可调整：${formatTime(currentNextAdjustAt)}` : '' }}
         </div>
         <div class="popup-toolbar">
           <span class="popup-source">{{ candidateSourceText }}</span>
@@ -92,7 +92,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { showToast } from 'vant'
 import { getMonitorList, getCompetitors, updateCompetitors } from '../services/hotels'
-import { providerLabel } from '../utils/providers'
+import { providerLabel, CROSS_BRAND_LABEL_TEXT } from '../utils/providers'
 import { currentHotelId as globalHotelId } from '../store/hotelContext'
 
 const route = useRoute()
@@ -109,7 +109,7 @@ const crossBrandEnabled = ref(true)
 const cooldownDays = ref(0)
 const currentProviderId = ref('')
 const candidates = ref<any[]>([])
-const candidateTab = ref<'all' | 'jinjiang' | 'huazhu'>('all')
+const candidateTab = ref<string>('all')
 // B2 套餐门控：跨品牌候选按 competitorCrossBrandEnabled 过滤（免费档仅本集团）；
 // 爷爷条款——存量已选的跨品牌店保持可见可管理（存量保用、新建受限）
 const baseCandidates = computed(() => {
@@ -121,16 +121,24 @@ const baseCandidates = computed(() => {
   const held = all.filter((item: any) => selectedIds.value.includes(String(item.hotelId)) && !filtered.includes(item))
   return held.length ? [...filtered, ...held] : filtered
 })
-const candidateTabs = computed(() => [
-  { id: 'all' as const, label: '全部', count: baseCandidates.value.length },
-  { id: 'jinjiang' as const, label: '锦江', count: baseCandidates.value.filter((item: any) => item.providerId !== 'huazhu').length },
-  { id: 'huazhu' as const, label: '华住', count: baseCandidates.value.filter((item: any) => item.providerId === 'huazhu').length },
-])
+const candidateTabs = computed(() => {
+  const tabs: Array<{ id: string; label: string; count: number }> = [
+    { id: 'all', label: '全部', count: baseCandidates.value.length },
+  ]
+  // ③ 按候选实际品牌动态生成 tab（显式 providerId 匹配，不再硬编码两品牌、不用「非华住」混入）
+  const pids = [...new Set(baseCandidates.value.map((item: any) => String(item.providerId || '').trim()).filter(Boolean))]
+  for (const pid of pids) {
+    tabs.push({
+      id: pid,
+      label: providerLabel(pid),
+      count: baseCandidates.value.filter((item: any) => item.providerId === pid).length,
+    })
+  }
+  return tabs
+})
 const filteredCandidates = computed(() => {
   if (candidateTab.value === 'all') return baseCandidates.value
-  return baseCandidates.value.filter((item: any) => (
-    candidateTab.value === 'huazhu' ? item.providerId === 'huazhu' : item.providerId !== 'huazhu'
-  ))
+  return baseCandidates.value.filter((item: any) => item.providerId === candidateTab.value)
 })
 const selectedIds = ref<string[]>([])
 const candidateLoading = ref(false)

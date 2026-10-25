@@ -74,10 +74,16 @@ export function buildGeoHotelSearchResponse(rows = [], options = {}) {
     .filter((row) => row.hotelId && row.name);
   const sorted = sortGeoHotelRows(normalized);
 
-  const grouped = {
-    jinjiang: sorted.filter((row) => row.providerId === 'jinjiang'),
-    huazhu: sorted.filter((row) => row.providerId === 'huazhu'),
-  };
+  // ③ provider-generic 收口：分组/计数按行内 providerId 动态生成，不再硬编码两品牌；
+  // results 平铺保留，grouped/counts 向后兼容（仅两品牌时输出旧契约形状）。
+  const grouped = {};
+  for (const row of sorted) {
+    const pid = String(row.providerId || '').trim();
+    if (!pid) continue;
+    (grouped[pid] ||= []).push(row);
+  }
+  const counts = { total: sorted.length };
+  for (const [pid, rows] of Object.entries(grouped)) counts[pid] = rows.length;
 
   return {
     location: {
@@ -90,11 +96,7 @@ export function buildGeoHotelSearchResponse(rows = [], options = {}) {
     sortText: '按距离从近到远排序',
     results: sorted,
     grouped,
-    counts: {
-      total: sorted.length,
-      jinjiang: grouped.jinjiang.length,
-      huazhu: grouped.huazhu.length,
-    },
+    counts,
   };
 }
 

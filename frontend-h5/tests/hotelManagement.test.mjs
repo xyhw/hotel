@@ -22,15 +22,13 @@ describe('我的酒店删除入口', () => {
 });
 
 describe('竞争圈跨品牌候选筛选', () => {
-  it('提供全部、锦江、华住 tab，并按 providerId 过滤候选', () => {
-    assert.ok(competitors.includes("ref<'all' | 'jinjiang' | 'huazhu'>('all')"));
+  it('提供全部 + 按候选品牌动态 tab，并按 providerId 显式过滤候选（③ 收口）', () => {
+    assert.ok(competitors.includes("ref<string>('all')"));
     assert.ok(competitors.includes('candidateTab'));
     assert.ok(competitors.includes('filteredCandidates'));
     assert.ok(competitors.includes("candidateTab.value === 'all'"));
-    assert.ok(competitors.includes("candidateTab.value === 'huazhu'"));
     assert.ok(competitors.includes('全部'));
-    assert.ok(competitors.includes('锦江'));
-    assert.ok(competitors.includes('华住'));
+    assert.ok(competitors.includes('providerLabel(pid)'), 'tab 标签须由 providerLabel 动态生成');
     assert.ok(competitors.includes('v-for="item in filteredCandidates"'));
   });
 
@@ -57,6 +55,18 @@ describe('竞争圈编辑器底部操作区（保存/关闭固定 footer，不�
 
   it('footer 留 safe-area 间距，保存按钮不贴屏幕底缘（防误触系统手势/遮罩关闭）', () => {
     assert.match(competitors, /\.popup-footer\s*\{[^}]*safe-area-inset-bottom/, 'footer 须含 safe-area padding');
+  });
+});
+
+describe('③ 竞争圈 tab 显式品牌匹配与文案动态化（provider-generic 收口）', () => {
+  it('tab 按候选实际品牌动态生成，不再用「非华住」混入逻辑', () => {
+    assert.ok(!competitors.includes("!== 'huazhu'"), '不得用「非华住」混入逻辑（第三品牌会混入锦江 tab）');
+    assert.ok(competitors.includes('PROVIDER_LABELS') || competitors.includes('providerLabel('), 'tab 标签须走 providerLabel（与后端注册表对齐）');
+  });
+
+  it('套餐门控文案品牌名动态拼接（不硬编码「锦江、华住」）', () => {
+    assert.ok(!competitors.includes('候选为锦江、华住'), '品牌名不得硬编码');
+    assert.ok(competitors.includes('CROSS_BRAND_LABEL_TEXT'), '文案须用动态拼接的品牌名');
   });
 });
 

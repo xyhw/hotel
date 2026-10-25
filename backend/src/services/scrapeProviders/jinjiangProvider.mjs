@@ -1,4 +1,5 @@
 import * as h5Api from '../../lib/jj-h5-api.mjs';
+import { pickJinjiangCoord } from '../../lib/jj-h5-api.mjs';
 import * as pcApi from '../../lib/jj-api.mjs';
 import { findCityCode } from '../../lib/city-codes.mjs';
 import { buildStoredHotelId } from '../providerCatalog.mjs';
@@ -44,6 +45,7 @@ export const jinjiangProvider = {
     return hotels.slice(0, 20).map((hotel) => {
       const providerHotelId = String(hotel.hotelId || hotel.id || '').trim();
       const hotelId = buildStoredHotelId('jinjiang', providerHotelId);
+      const coord = pickJinjiangCoord(hotel);
       return {
         providerId: 'jinjiang',
         providerLabel: '锦江',
@@ -54,8 +56,8 @@ export const jinjiangProvider = {
         city: hotel.city || matchedCity || city,
         cityCode,
         address: hotel.address || '',
-        lat: hotel.lat || null,
-        lng: hotel.lng || null,
+        lat: coord.lat,
+        lng: coord.lng,
         rating: hotel.score || hotel.rating || 0,
         price: hotel.lowestPrice || null,
         detailUrl: buildHotelDetailUrl(hotelId, { providerId: 'jinjiang', providerHotelId }),
@@ -90,6 +92,7 @@ export const jinjiangProvider = {
         .map((hotel) => {
           const providerHotelId = String(hotel.id || '').trim();
           const hotelId = buildStoredHotelId('jinjiang', providerHotelId);
+          const coord = pickJinjiangCoord(hotel);
           return {
             providerId: 'jinjiang',
             providerLabel: '锦江',
@@ -100,8 +103,8 @@ export const jinjiangProvider = {
             city: hotel.cityName || hotel.city || '',
             cityCode,
             address: hotel.address || '',
-            lat: hotel.latitude || hotel.lat || null,
-            lng: hotel.longitude || hotel.lng || null,
+            lat: coord.lat,
+            lng: coord.lng,
             distance: normalizeProviderDistanceMeters('jinjiang', hotel.distance),
             detailUrl: buildHotelDetailUrl(hotelId, { providerId: 'jinjiang', providerHotelId }),
           };

@@ -485,6 +485,29 @@ export async function getRoomRates(hotelId, checkIn, checkOut, hotelInfo = null)
   return rooms;
 }
 
+/**
+ * 锦江坐标提取（2026-10-25 真实响应实测）：
+ * - searchHotels 行有顶层 latitude/longitude；
+ * - searchNearbyByLocation 行只有 mapInfo 双坐标系数组（mapType:0 高德系 / mapType:1 百度系）。
+ * provider 两处映射共用；取不到 → null，不误判为 0。
+ */
+export function pickJinjiangCoord(hotel) {
+  const src = hotel || {};
+  const lat = toCoordNum(src.latitude ?? src.lat);
+  const lng = toCoordNum(src.longitude ?? src.lng);
+  if (lat != null && lng != null) return { lat, lng };
+  const mapInfo = Array.isArray(src.mapInfo) ? src.mapInfo : [];
+  const primary = mapInfo.find((m) => m && m.mapType === 0) || mapInfo[0] || null;
+  if (primary) return { lat: toCoordNum(primary.lat), lng: toCoordNum(primary.lng) };
+  return { lat: null, lng: null };
+}
+
+function toCoordNum(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 export default {
   searchHotels,
   getHotelDetail,

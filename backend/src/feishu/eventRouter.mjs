@@ -125,6 +125,7 @@ export async function handleFeishuMessageEvent(appId, eventData, options = {}) {
     feishuTenantKey: tenantKey,
     feishuUnionId: unionId,
     feishuMessageId: message?.message_id,
+    feishuChatId: message?.chat_id || '', // p2p 会话信息回落的名字源（外部组织用户 contact 41050 时）
     frame: {
       body: {
         chattype: 'single',

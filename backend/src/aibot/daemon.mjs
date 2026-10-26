@@ -561,11 +561,14 @@ export function buildDbDepsFromModels(
     // 企微/飞书原生极速注册：未配对用户即时建号与身份激活。
     // username 留空 = 自动模式：用户名从平台身份 ID 派生（飞书 fs_<openId> / 企微 wx_<userid>），
     // 与平台身份强绑定、天然唯一，用户无需再起“张店长”式昵称（称呼随时可「改名」）。
-    registerUserByBot: async ({ username, platform, openId, unionId, botId, phone: phoneRaw }) => {
+    registerUserByBot: async ({ username, platform, openId, unionId, botId, phone: phoneRaw, displayName: displayRaw }) => {
       if (!User || !AibotIdentity) return { ok: false, error: 'deps_unavailable' };
       const trimmed = String(username || '').trim();
       // 手机号（非必填，2026-10-26）：飞书机器人自动匹配已有 App 账号的键。
       const phone = normalizePhone(phoneRaw);
+      // 飞书名同步（2026-10-26 用户拍板「系统用户名跟飞书身份字段同步，不会乱」）：
+      // 内部用户 contact API name / 外部用户 p2p 会话名，清洗后作 username/nickname。
+      const displayName = String(displayRaw || '').replace(/[\s\r\n]+/g, '').slice(0, 20);
 
       // 幂等护栏：同平台同身份 ID 已有激活身份时直接返回既有账号，
       // 避免 findIdentity 瞬时失败（如 App 状态切换）触发重复建号。
@@ -620,15 +623,17 @@ export function buildDbDepsFromModels(
 
       let finalUsername = trimmed;
       if (!finalUsername) {
-        // 自动派生模式：飞书侧优先用手机号（fs_13800138000，admin 可辨识），无手机号回落平台 ID。
-        if (phone) {
+        // 自动派生模式优先级：飞书名（可读不乱）> 手机号（fs_138xxxx，admin 可辨识）> 平台 ID
+        if (displayName && displayName.length >= 2) {
+          finalUsername = displayName;
+        } else if (phone) {
           finalUsername = platform === 'feishu' ? `fs_${phone}` : `wx_${phone}`;
         } else {
           const rawId = String(openId || '').replace(/^ou_/, '').trim();
           if (!rawId) return { ok: false, error: 'invalid_username' };
           finalUsername = platform === 'feishu' ? `fs_${rawId.slice(0, 20)}` : `wx_${rawId.slice(0, 20)}`;
         }
-        // 极小概率的截断碰撞：追加时间戳后缀保证唯一
+        // 同名/截断碰撞：追加时间戳后缀保证唯一
         if (await User.findOne({ username: finalUsername }).lean()) {
           finalUsername = `${finalUsername}_${Date.now().toString(36).slice(-4)}`;
         }
@@ -638,7 +643,7 @@ export function buildDbDepsFromModels(
           return { ok: false, error: 'duplicate_username' };
         }
       }
-      const nickname = trimmed || (platform === 'feishu' ? '飞书用户' : '企微用户');
+      const nickname = trimmed || displayName || (platform === 'feishu' ? '飞书用户' : '企微用户');
 
       // 创建新用户
       const newUser = await User.create({
@@ -683,10 +688,12 @@ export function buildDbDepsFromModels(
 
       return { ok: true, user: newUser, identity };
     },
-    // 飞书手机号自动匹配（2026-10-26）：openId → 飞书 contact API 查手机号。
-    // 用途：未配对用户私聊时命中已有 App 账号（User.phone）免口令直接关联。
-    // 降级：外部用户（41050 no user authority）/无手机号/任何错误 → { ok:false }，路由层零打扰回落建号。
-    getFeishuUserMobile: async (botId, openId) => {
+    // 飞书身份档案（2026-10-26）：openId(+chatId) → name/mobile。
+    // 第一层 contact API：应用可见范围内用户（内部），返回 name + mobile；
+    // 外部组织用户报 41050 no user authority → 第二层 p2p 会话信息
+    // GET /im/v1/chats/:chat_id 的 name 即对方名字（机器人是会话成员，权限已具备）。
+    // 两个名字源都拿不到 → { ok:false }，路由层兑底 fs_<openId> 派生。
+    getFeishuUserProfile: async (botId, openId, chatId) => {
       try {
         if (!botId || !openId) return { ok: false, error: 'missing_args' };
         const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
@@ -695,17 +702,36 @@ export function buildDbDepsFromModels(
         const { getTenantAccessToken } = await import('../services/feishuTokenService.mjs');
         const tok = await getTenantAccessToken(app.appId, app.appSecret);
         if (!tok.ok) return { ok: false, error: tok.error || 'token_failed' };
-        const res = await fetch(`https://open.feishu.cn/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`, {
-          headers: { Authorization: `Bearer ${tok.token}` },
-          signal: AbortSignal.timeout(8000),
-        });
-        const json = await res.json().catch(() => null);
-        if (!json || (json.code !== undefined && json.code !== 0)) {
-          return { ok: false, error: `api_${json?.code ?? 'unknown'}` };
+        const headers = { Authorization: `Bearer ${tok.token}` };
+        let name = '';
+        let mobile = '';
+        // 第一层：contact API（可见范围内用户）
+        try {
+          const res = await fetch(`https://open.feishu.cn/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`, {
+            headers,
+            signal: AbortSignal.timeout(8000),
+          });
+          const json = await res.json().catch(() => null);
+          if (!json || json.code === 0 || json.code === undefined) {
+            name = json?.data?.user?.name || '';
+            mobile = json?.data?.user?.mobile || '';
+          }
+        } catch { /* 落会话信息兑底 */ }
+        // 第二层：p2p 会话信息（外部组织用户唯一可靠的名字源）
+        if (!name && chatId) {
+          try {
+            const res2 = await fetch(`https://open.feishu.cn/open-apis/im/v1/chats/${encodeURIComponent(chatId)}?user_id_type=open_id`, {
+              headers,
+              signal: AbortSignal.timeout(8000),
+            });
+            const json2 = await res2.json().catch(() => null);
+            if (!json2 || json2.code === 0 || json2.code === undefined) {
+              name = json2?.data?.name || '';
+            }
+          } catch { /* 名字兑底失败 → 空 */ }
         }
-        const mobile = json?.data?.user?.mobile || '';
-        if (!mobile) return { ok: false, error: 'no_mobile' };
-        return { ok: true, mobile };
+        if (!name && !mobile) return { ok: false, error: 'no_profile' };
+        return { ok: true, name, mobile };
       } catch (err) {
         return { ok: false, error: err?.message || 'unknown' };
       }

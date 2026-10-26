@@ -2094,26 +2094,32 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     //    建号后首条消息智能分流：① 集团选择 → 直接进漏斗第 2 阶；② 「添加酒店…」→ 顺流落入智能穿透；
     //    ③ 其余(你好/在吗等) → 确认建号 + 第一步选集团引导。
     if (typeof deps.registerUserByBot === 'function' && userid) {
-      // 飞书手机号自动匹配（2026-10-26）：openId → 飞书 contact API 查手机号 →
-      // 命中已有 App 账号（User.phone）免口令直接关联。外部用户（41050 no user
-      // authority）拿不到手机号 → phoneHint 空 → 完全走既有建号流程，零打扰。
-      // 口令消息已在上方优先处理，不会走到这里（口令优先级高于手机号匹配）。
+      // 飞书身份档案（2026-10-26）：openId+chatId → name/mobile。
+      // ① 手机号匹配：mobile 命中已有 App 账号（User.phone）免口令直接关联；
+      // ② 用户名同步：飞书名（内部 contact API / 外部 p2p 会话名）作 displayName，
+      //    建号不再用不可读的 fs_<openId>（用户拍板「系统用户名跟飞书身份字段同步」）。
+      // 口令消息已在上方优先处理，不会走到这里（口令优先级高于手机号/名字查询）。
       let phoneHint = '';
-      if ((frameInfo.platform || 'wecom') === 'feishu' && typeof deps.getFeishuUserMobile === 'function') {
+      let nameHint = '';
+      if ((frameInfo.platform || 'wecom') === 'feishu' && typeof deps.getFeishuUserProfile === 'function') {
         try {
-          const m = await deps.getFeishuUserMobile(frameInfo.botId, userid);
-          if (m?.ok && m?.mobile) phoneHint = normalizePhone(m.mobile);
+          const p = await deps.getFeishuUserProfile(frameInfo.botId, userid, frameInfo.feishuChatId);
+          if (p?.ok) {
+            if (p.mobile) phoneHint = normalizePhone(p.mobile);
+            if (p.name) nameHint = String(p.name).trim().slice(0, 40); // daemon 侧再清洗限长
+          }
         } catch (err) {
-          console.error('[aibot] 飞书手机号查询失败:', err?.message || err);
+          console.error('[aibot] 飞书身份查询失败:', err?.message || err);
         }
       }
       const regRes = await deps.registerUserByBot({
-        username: '', // 留空 = 自动模式：从平台 ID 派生，与身份强绑定
+        username: '', // 留空 = 自动模式：从平台身份派生，与身份强绑定
         platform: frameInfo.platform || 'wecom',
         openId: userid,
         unionId: frameInfo.feishuUnionId || '',
         botId: frameInfo.botId,
         phone: phoneHint || undefined,
+        displayName: nameHint || undefined,
       });
       if (!regRes?.ok || !regRes?.identity) {
         return { kind: 'reply', content: '账号创建遇到一点小问题，请稍后再试或回复「取消」。' };

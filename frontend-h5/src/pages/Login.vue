@@ -33,6 +33,7 @@
           <van-field v-model="registerForm.username" label="用户名" placeholder="3-32位，字母数字下划线" />
           <van-field v-model="registerForm.nickname" label="昵称" placeholder="可选" />
           <van-field v-model="registerForm.email" label="邮箱" placeholder="用于找回密码（建议填写）" />
+          <van-field v-model="registerForm.phone" label="手机号" type="tel" maxlength="13" placeholder="选填；填写后机器人私聊自动关联账号" />
           <van-field v-model="registerForm.password" label="密码" type="password" placeholder="至少6位" />
           <van-button block type="primary" plain :loading="loadingRegister" @click="onRegister">注册并登录</van-button>
         </van-tab>
@@ -60,7 +61,7 @@ const router = useRouter()
 const route = useRoute()
 
 const loginForm = reactive({ username: '', password: '' })
-const registerForm = reactive({ username: '', nickname: '', email: '', password: '' })
+const registerForm = reactive({ username: '', nickname: '', email: '', phone: '', password: '' })
 const forgotEmail = ref('')
 const forgotVisible = ref(false)
 const devResetUrl = ref('')
@@ -98,6 +99,7 @@ const onRegister = async () => {
       password: registerForm.password,
       nickname: registerForm.nickname,
       email: registerForm.email,
+      phone: registerForm.phone || undefined,
     })
     showToast('注册成功，已自动登录')
     router.replace(nextPath())

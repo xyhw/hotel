@@ -13,6 +13,9 @@ const userSchema = new mongoose.Schema({
   // 账号密码登录字段
   username: { type: String, unique: true, index: true, sparse: true, trim: true, default: undefined },
   email: { type: String, unique: true, index: true, sparse: true, trim: true, lowercase: true, default: undefined },
+  // 手机号（非必填，2026-10-26）：用于飞书机器人自动匹配已有 App 账号（免口令配对）。
+  // 存裸 11 位；sparse 唯一：未填写互不冲突，已绑定不可重复。
+  phone: { type: String, unique: true, index: true, sparse: true, trim: true, default: undefined },
   emailVerified: { type: Boolean, default: false },
   emailVerifiedAt: { type: Date, default: null },
   emailVerifyTokenHash: { type: String, default: undefined },

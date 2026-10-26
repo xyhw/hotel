@@ -6,6 +6,7 @@
 import { isBindingCodeValid, normalizeBindingCode, hashBindingCode } from './bindingCode.mjs';
 import { buildAliasMap, renderHelpText, renderUnknownText, getIntent } from './catalog.mjs';
 import { relTime, table, truncateLines, clipText } from './replyFormat.mjs';
+import { normalizePhone } from '../util/phone.mjs';
 
 
 export const HANDLER_NO_REPLY = Symbol('NO_REPLY');
@@ -2093,17 +2094,41 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
     //    建号后首条消息智能分流：① 集团选择 → 直接进漏斗第 2 阶；② 「添加酒店…」→ 顺流落入智能穿透；
     //    ③ 其余(你好/在吗等) → 确认建号 + 第一步选集团引导。
     if (typeof deps.registerUserByBot === 'function' && userid) {
+      // 飞书手机号自动匹配（2026-10-26）：openId → 飞书 contact API 查手机号 →
+      // 命中已有 App 账号（User.phone）免口令直接关联。外部用户（41050 no user
+      // authority）拿不到手机号 → phoneHint 空 → 完全走既有建号流程，零打扰。
+      // 口令消息已在上方优先处理，不会走到这里（口令优先级高于手机号匹配）。
+      let phoneHint = '';
+      if ((frameInfo.platform || 'wecom') === 'feishu' && typeof deps.getFeishuUserMobile === 'function') {
+        try {
+          const m = await deps.getFeishuUserMobile(frameInfo.botId, userid);
+          if (m?.ok && m?.mobile) phoneHint = normalizePhone(m.mobile);
+        } catch (err) {
+          console.error('[aibot] 飞书手机号查询失败:', err?.message || err);
+        }
+      }
       const regRes = await deps.registerUserByBot({
         username: '', // 留空 = 自动模式：从平台 ID 派生，与身份强绑定
         platform: frameInfo.platform || 'wecom',
         openId: userid,
         unionId: frameInfo.feishuUnionId || '',
         botId: frameInfo.botId,
+        phone: phoneHint || undefined,
       });
       if (!regRes?.ok || !regRes?.identity) {
         return { kind: 'reply', content: '账号创建遇到一点小问题，请稍后再试或回复「取消」。' };
       }
       identity = regRes.identity; // 立即提升为已激活身份
+      // 手机号命中已有账号：直接确认关联，不进建号漏斗（老用户即刻可用）
+      if (regRes.matchedByPhone) {
+        return { kind: 'reply', content: [
+          `✅ 已自动关联您的 App 账号「${regRes.user?.username || ''}」，门店数据已就绪。`,
+          '- 「全部门店」—— 看所有门店今日情况',
+          '- 「价格」「竞对」—— 单店查询与比价',
+          '',
+          '💡 如这不是您的账号，请到 App「我的 → 智能机器人」生成配对口令发给我重新绑定。',
+        ].join('\n') };
+      }
       const createdLine = '✅ 专属账号已创建，已自动绑定您的平台身份（称呼随时可发「改名 xx」修改）。';
       // 需求 1（2026-10-25）：已有 App 账号的老用户私聊会静默建空号，若不提示
       // 口令绑定路径，他会以为 H5 里的门店数据丢了。此行让两种用户都不迷路：

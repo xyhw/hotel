@@ -120,6 +120,8 @@
     <van-popup teleport="body" v-model:show="editVisible" round position="bottom" :style="{ padding: '16px 16px 24px' }">
       <div class="popup-title">编辑资料</div>
       <van-field v-model="form.nickname" label="昵称" placeholder="请输入昵称" />
+      <van-field v-model="form.phone" label="手机号" type="tel" maxlength="13" placeholder="选填；填写后飞书机器人私聊自动关联" />
+      <div class="helper-text">手机号用于智能机器人自动识别您的账号（免口令配对），建议填写飞书绑定的手机号。</div>
       <div class="popup-actions">
         <van-button block @click="editVisible = false">取消</van-button>
         <van-button type="primary" block @click="save" :loading="saving" :disabled="!isDirty || saving">保存</van-button>
@@ -170,10 +172,10 @@ import { getPlanDefinitions } from '../services/credits'
 
 const router = useRouter()
 const profile = reactive<any>({})
-const form = reactive({ nickname: '' })
+const form = reactive({ nickname: '', phone: '' })
 const emailForm = reactive({ email: '' })
 const passwordForm = reactive({ currentPassword: '', newPassword: '', confirmPassword: '' })
-const origin = reactive({ nickname: '' })
+const origin = reactive({ nickname: '', phone: '' })
 const stats = reactive({ monitorCount: 0, pendingAlerts: 0, unreadAlerts: 0, roleLabelShort: '用户' })
 const loading = ref(false)
 const saving = ref(false)
@@ -245,7 +247,7 @@ function fmtCell(r: any, p: any) {
   return `${v ?? '—'}${r.unit || ''}`
 }
 
-const isDirty = computed(() => form.nickname !== origin.nickname)
+const isDirty = computed(() => form.nickname !== origin.nickname || form.phone !== origin.phone)
 const hasPassword = computed(() => {
   const methods = Array.isArray(profile.authProviders) ? profile.authProviders : []
   return methods.includes('password')
@@ -253,8 +255,10 @@ const hasPassword = computed(() => {
 
 function syncForm(p: any) {
   form.nickname = p.nickname || ''
+  form.phone = p.phone || ''
   emailForm.email = p.email || ''
   origin.nickname = form.nickname
+  origin.phone = form.phone
 }
 
 function openEdit() {
@@ -290,7 +294,7 @@ async function save() {
   if (!isDirty.value) return
   saving.value = true
   try {
-    await updateProfile({ nickname: form.nickname })
+    await updateProfile({ nickname: form.nickname, phone: form.phone })
     showToast('已保存')
     editVisible.value = false
     await load()

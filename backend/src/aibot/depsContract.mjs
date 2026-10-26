@@ -38,6 +38,8 @@ export const REQUIRED_BUSINESS_DEPS = [
   'setUserNotifyMode',
   // 零门槛注册建号与身份维护
   'registerUserByBot',
+  // 飞书手机号自动匹配（openId → 飞书 contact API 手机号；外部用户降级 ok:false）
+  'getFeishuUserMobile',
   'updateUserNickname',
   'getCtripSessionStatus',
   // 身份维护（平台无关部分：只按 _id 更新 lastMsgAt）

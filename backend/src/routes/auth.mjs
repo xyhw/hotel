@@ -12,6 +12,7 @@ import { getCreditAccountSummary } from '../services/creditService.mjs';
 import { getUserEntitlements } from '../services/entitlements.mjs';
 import { ensureBaselineAlertRules } from '../services/alertRuleDefaults.mjs';
 import { buildEmailVerifyUrl, buildPasswordResetUrl, sendEmailVerifyMail, sendPasswordResetMail } from '../services/authMail.mjs';
+import { normalizePhone, isValidPhone } from '../util/phone.mjs';
 import { authenticate } from '../middleware/auth.mjs';
 const router = Router();
 const JWT_SECRET = (() => {
@@ -52,6 +53,7 @@ async function toUserPayload(user) {
     id: user._id,
     username: user.username || '',
     email: user.email || '',
+    phone: user.phone || '',
     emailVerified: user.emailVerified === true,
     nickname: user.nickname,
     avatarUrl: user.avatarUrl || '',
@@ -131,6 +133,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
     const password = String(req.body?.password || '');
     const nickname = String(req.body?.nickname || '').trim();
     const email = normalizeEmail(req.body?.email);
+    const phone = normalizePhone(req.body?.phone);
 
     if (!username || username.length < 3 || username.length > 32) {
       return res.status(400).json({ error: '用户名长度需在 3~32 之间' });
@@ -144,19 +147,25 @@ router.post('/register', authLimiter, async (req, res, next) => {
     if (email && !isValidEmail(email)) {
       return res.status(400).json({ error: '邮箱格式不正确' });
     }
+    if (phone && !isValidPhone(phone)) {
+      return res.status(400).json({ error: '手机号格式不正确' });
+    }
 
-    const [existsUsername, existsEmail] = await Promise.all([
+    const [existsUsername, existsEmail, existsPhone] = await Promise.all([
       User.findOne({ username }),
       email ? User.findOne({ email }) : null,
+      phone ? User.findOne({ phone }) : null,
     ]);
     if (existsUsername) return res.status(409).json({ error: '用户名已存在' });
     if (existsEmail) return res.status(409).json({ error: '邮箱已存在' });
+    if (existsPhone) return res.status(409).json({ error: '手机号已被绑定' });
 
     const passwordHash = await bcrypt.hash(password, 10);
     const user = await User.create({
       username,
       email,
       emailVerified: false,
+      phone: phone || undefined,
       passwordHash,
       nickname: nickname || username,
       role: 'user',
@@ -319,6 +328,20 @@ router.patch('/profile', authenticate, async (req, res, next) => {
     const update = {};
     if (nickname !== undefined) update.nickname = nickname;
     if (avatarUrl !== undefined) update.avatarUrl = avatarUrl;
+    // 手机号（非必填，2026-10-26）：老用户后补绑定，用于飞书机器人自动匹配；传空串/null 清除绑定。
+    if (req.body?.phone !== undefined) {
+      const phone = normalizePhone(req.body?.phone);
+      if (phone && !isValidPhone(phone)) {
+        return res.status(400).json({ error: '手机号格式不正确' });
+      }
+      if (phone) {
+        const exists = await User.findOne({ phone, _id: { $ne: req.user._id } });
+        if (exists) return res.status(409).json({ error: '手机号已被绑定' });
+        update.phone = phone;
+      } else {
+        update.phone = undefined; // 清除绑定（sparse 索引下不占唯一位）
+      }
+    }
     await User.findByIdAndUpdate(req.user._id, update);
     res.json({ ok: true });
   } catch (err) {

@@ -30,6 +30,7 @@ export async function getProfile() {
     emailVerified?: boolean
     nickname: string
     avatarUrl?: string
+    phone?: string
     role?: string
     plan?: string
     planExpiry?: string

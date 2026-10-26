@@ -11,6 +11,7 @@ export type RegisterPayload = {
   password: string
   nickname?: string
   email?: string
+  phone?: string
 }
 
 function saveToken(token?: string) {

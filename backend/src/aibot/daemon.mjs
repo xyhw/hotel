@@ -7,6 +7,7 @@
 import mongoose from 'mongoose';
 import { handleAibotCommand, HANDLER_NO_REPLY, helpText, singleChatWelcome } from './commandRouter.mjs';
 import { isBindingCodeValid, hashBindingCode } from './bindingCode.mjs';
+import { normalizePhone } from '../util/phone.mjs';
 import { shanghaiDayStart } from '../services/scrapeReportService.mjs';
 import { validateCompetitorChange } from '../services/competitorGuard.mjs';
 import { buildAdviceScorecard } from '../services/adviceCore.mjs';
@@ -560,9 +561,11 @@ export function buildDbDepsFromModels(
     // 企微/飞书原生极速注册：未配对用户即时建号与身份激活。
     // username 留空 = 自动模式：用户名从平台身份 ID 派生（飞书 fs_<openId> / 企微 wx_<userid>），
     // 与平台身份强绑定、天然唯一，用户无需再起“张店长”式昵称（称呼随时可「改名」）。
-    registerUserByBot: async ({ username, platform, openId, unionId, botId }) => {
+    registerUserByBot: async ({ username, platform, openId, unionId, botId, phone: phoneRaw }) => {
       if (!User || !AibotIdentity) return { ok: false, error: 'deps_unavailable' };
       const trimmed = String(username || '').trim();
+      // 手机号（非必填，2026-10-26）：飞书机器人自动匹配已有 App 账号的键。
+      const phone = normalizePhone(phoneRaw);
 
       // 幂等护栏：同平台同身份 ID 已有激活身份时直接返回既有账号，
       // 避免 findIdentity 瞬时失败（如 App 状态切换）触发重复建号。
@@ -577,12 +580,54 @@ export function buildDbDepsFromModels(
         }
       }
 
+      // 手机号自动匹配：phone 命中已有 App 账号 → 直接关联该账号（免口令配对）。
+      // matchedByPhone=true 让路由层给出「已自动关联」回执（区别于新建号）。
+      if (phone) {
+        const phoneUser = await User.findOne({ phone }).lean();
+        if (phoneUser) {
+          let identity = null;
+          if (platform === 'feishu') {
+            const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
+            const app = await FeishuApp.findOne({ appId: botId }).select('_id').lean();
+            identity = await AibotIdentity.create({
+              userId: phoneUser._id,
+              platform: 'feishu',
+              feishuAppRef: app?._id || null,
+              feishuOpenId: openId,
+              feishuUnionId: unionId || '',
+              label: phoneUser.nickname || phoneUser.username,
+              status: 'active',
+              boundAt: new Date(),
+              lastMsgAt: new Date(),
+            });
+          } else {
+            const AibotBot = (await import('../models/AibotBot.mjs')).default;
+            const bot = await AibotBot.findOne({ botId }).select('_id').lean();
+            identity = await AibotIdentity.create({
+              userId: phoneUser._id,
+              platform: 'wecom',
+              botRef: bot?._id || null,
+              wecomUserid: openId,
+              label: phoneUser.nickname || phoneUser.username,
+              status: 'active',
+              boundAt: new Date(),
+              lastMsgAt: new Date(),
+            });
+          }
+          return { ok: true, user: phoneUser, identity, existing: true, matchedByPhone: true };
+        }
+      }
+
       let finalUsername = trimmed;
       if (!finalUsername) {
-        // 自动派生模式：以平台 ID 为准，永不再问用户“叫什么”
-        const rawId = String(openId || '').replace(/^ou_/, '').trim();
-        if (!rawId) return { ok: false, error: 'invalid_username' };
-        finalUsername = platform === 'feishu' ? `fs_${rawId.slice(0, 20)}` : `wx_${rawId.slice(0, 20)}`;
+        // 自动派生模式：飞书侧优先用手机号（fs_13800138000，admin 可辨识），无手机号回落平台 ID。
+        if (phone) {
+          finalUsername = platform === 'feishu' ? `fs_${phone}` : `wx_${phone}`;
+        } else {
+          const rawId = String(openId || '').replace(/^ou_/, '').trim();
+          if (!rawId) return { ok: false, error: 'invalid_username' };
+          finalUsername = platform === 'feishu' ? `fs_${rawId.slice(0, 20)}` : `wx_${rawId.slice(0, 20)}`;
+        }
         // 极小概率的截断碰撞：追加时间戳后缀保证唯一
         if (await User.findOne({ username: finalUsername }).lean()) {
           finalUsername = `${finalUsername}_${Date.now().toString(36).slice(-4)}`;
@@ -599,6 +644,7 @@ export function buildDbDepsFromModels(
       const newUser = await User.create({
         username: finalUsername,
         nickname,
+        phone: phone || undefined,
         role: 'user',
         plan: 'free',
         authProviders: [],
@@ -636,6 +682,33 @@ export function buildDbDepsFromModels(
       }
 
       return { ok: true, user: newUser, identity };
+    },
+    // 飞书手机号自动匹配（2026-10-26）：openId → 飞书 contact API 查手机号。
+    // 用途：未配对用户私聊时命中已有 App 账号（User.phone）免口令直接关联。
+    // 降级：外部用户（41050 no user authority）/无手机号/任何错误 → { ok:false }，路由层零打扰回落建号。
+    getFeishuUserMobile: async (botId, openId) => {
+      try {
+        if (!botId || !openId) return { ok: false, error: 'missing_args' };
+        const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
+        const app = await FeishuApp.findOne({ appId: botId, status: 'active' }).select('appId appSecret').lean();
+        if (!app?.appSecret) return { ok: false, error: 'app_secret_missing' };
+        const { getTenantAccessToken } = await import('../services/feishuTokenService.mjs');
+        const tok = await getTenantAccessToken(app.appId, app.appSecret);
+        if (!tok.ok) return { ok: false, error: tok.error || 'token_failed' };
+        const res = await fetch(`https://open.feishu.cn/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`, {
+          headers: { Authorization: `Bearer ${tok.token}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        const json = await res.json().catch(() => null);
+        if (!json || (json.code !== undefined && json.code !== 0)) {
+          return { ok: false, error: `api_${json?.code ?? 'unknown'}` };
+        }
+        const mobile = json?.data?.user?.mobile || '';
+        if (!mobile) return { ok: false, error: 'no_mobile' };
+        return { ok: true, mobile };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'unknown' };
+      }
     },
     // 单聊「改名」指令：更新展示称呼（User.nickname + 身份 label），登录名 username 不动
     updateUserNickname: async (userId, nickname) => {

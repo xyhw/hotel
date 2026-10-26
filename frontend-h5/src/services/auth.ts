@@ -29,6 +29,11 @@ export async function login(payload: LoginPayload) {
   return user
 }
 
+export async function exchangeMagicLogin(token: string) {
+  const res = await http.post('/api/auth/magic-login', { token })
+  return res.data as { token: string }
+}
+
 export async function register(payload: RegisterPayload) {
   const res = await http.post('/api/auth/register', payload)
   const { token, user } = res.data || {}

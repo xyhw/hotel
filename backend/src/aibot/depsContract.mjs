@@ -40,6 +40,8 @@ export const REQUIRED_BUSINESS_DEPS = [
   'registerUserByBot',
   // 飞书手机号自动匹配（openId → 飞书 contact API 手机号；外部用户降级 ok:false）
   'getFeishuUserProfile',
+  // 飞书免密登录：一次性 magic token + H5 链接
+  'createMagicLoginToken',
   'updateUserNickname',
   'getCtripSessionStatus',
   // 身份维护（平台无关部分：只按 _id 更新 lastMsgAt）

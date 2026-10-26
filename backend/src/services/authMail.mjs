@@ -29,18 +29,30 @@ async function getFrontendBaseUrl() {
   ).replace(/\/$/, '');
 }
 
+// 统一 H5 链接构造（new URL 对非法 base 会 throw，统一在此包裹并给出可定位的错误）
+async function buildFrontendPathUrl(pathname, params = {}) {
+  try {
+    const url = new URL(`${await getFrontendBaseUrl()}${pathname}`);
+    for (const [k, v] of Object.entries(params)) {
+      if (v) url.searchParams.set(k, String(v));
+    }
+    return url.toString();
+  } catch (err) {
+    throw new Error(`前端地址配置无效（${pathname}）: ${err?.message || err}`);
+  }
+}
+
 export async function buildPasswordResetUrl({ token, email }) {
-  const url = new URL(`${await getFrontendBaseUrl()}/reset-password`);
-  url.searchParams.set('token', token);
-  if (email) url.searchParams.set('email', email);
-  return url.toString();
+  return buildFrontendPathUrl('/reset-password', { token, email });
 }
 
 export async function buildEmailVerifyUrl({ token, email }) {
-  const url = new URL(`${await getFrontendBaseUrl()}/verify-email`);
-  url.searchParams.set('token', token);
-  if (email) url.searchParams.set('email', email);
-  return url.toString();
+  return buildFrontendPathUrl('/verify-email', { token, email });
+}
+
+// 飞书免密登录（2026-10-26）：一次性 magic token 的 H5 落地链接
+export async function buildMagicLoginUrl(token) {
+  return buildFrontendPathUrl('/auth/callback', { token });
 }
 
 async function sendViaPostal({ baseUrl, apiKey, from, to, subject, html }) {

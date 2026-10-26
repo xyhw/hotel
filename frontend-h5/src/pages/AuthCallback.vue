@@ -12,6 +12,7 @@
 import { useRouter, useRoute } from 'vue-router'
 import { showToast } from 'vant'
 import { saveAuthToken } from '../../../shared/authToken.mjs'
+import { exchangeMagicLogin } from '../services/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -26,10 +27,19 @@ async function init() {
     return
   }
   if (token) {
-    saveAuthToken(token)
-    showToast('登录成功')
-    const redirect = (route.query.redirect as string) || '/'
-    router.replace(redirect)
+    // 免密登录（2026-10-26）：magic token 一次性换取正式 JWT 后落地。
+    // 链接不含 JWT——泄露最多被消费一次，10 分钟后失效。
+    // 旧版微信回调直带 JWT 的兼容路径随微信登录下线一并废止。
+    try {
+      const res = await exchangeMagicLogin(token)
+      saveAuthToken(res.token)
+      showToast('登录成功')
+      const redirect = (route.query.redirect as string) || '/'
+      router.replace(redirect)
+    } catch (e: any) {
+      showToast(e?.response?.data?.error || '链接已失效，请回飞书重新发送「登录」')
+      router.replace('/login')
+    }
   }
   // 无 token 时不再发起微信授权，页面展示下线提示
 }

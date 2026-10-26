@@ -14,6 +14,7 @@ import { buildAdviceScorecard } from '../services/adviceCore.mjs';
 import { startBridge } from './bridge.mjs';
 import { assertDepsContract } from './depsContract.mjs';
 import { shouldProcessMessage } from '../util/messageDedup.mjs';
+import crypto from 'node:crypto';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
 //   主采形态(nearby/futurePrices/raw 存在)与竞对补采形态(仅 rooms 价格)。
@@ -623,9 +624,11 @@ export function buildDbDepsFromModels(
 
       let finalUsername = trimmed;
       if (!finalUsername) {
-        // 自动派生模式优先级：飞书名（可读不乱）> 手机号（fs_138xxxx，admin 可辨识）> 平台 ID
+        // 自动派生模式优先级：飞书名+openId尾（同 id 唯一，重名根治）> 手机号（fs_138xxxx）> 平台 ID
         if (displayName && displayName.length >= 2) {
-          finalUsername = displayName;
+          // 2026-10-26 用户拍板：用户名同步飞书名字和 id——名字可读，id 兊底唯一
+          const idTail = String(openId || '').replace(/^ou_/, '').slice(-6) || Date.now().toString(36).slice(-6);
+          finalUsername = `${displayName}_${idTail}`;
         } else if (phone) {
           finalUsername = platform === 'feishu' ? `fs_${phone}` : `wx_${phone}`;
         } else {
@@ -687,6 +690,24 @@ export function buildDbDepsFromModels(
       }
 
       return { ok: true, user: newUser, identity };
+    },
+    // 飞书免密登录（2026-10-26）：生成一次性 magic token（sha256 哈希存库，10 分钟，
+    // 兑换后即焚）+ H5 落地链接。链接不含 JWT——泄露最多被消费一次。
+    createMagicLoginToken: async (userId) => {
+      try {
+        if (!User) return { ok: false, error: 'deps_unavailable' };
+        const rawToken = crypto.randomBytes(24).toString('hex');
+        const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+        await User.findByIdAndUpdate(userId, {
+          magicLoginTokenHash: tokenHash,
+          magicLoginExpireAt: new Date(Date.now() + 10 * 60 * 1000),
+        });
+        const { buildMagicLoginUrl } = await import('../services/authMail.mjs');
+        const url = await buildMagicLoginUrl(rawToken);
+        return { ok: true, url, expiresInMin: 10 };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'unknown' };
+      }
     },
     // 飞书身份档案（2026-10-26）：openId(+chatId) → name/mobile。
     // 第一层 contact API：应用可见范围内用户（内部），返回 name + mobile；

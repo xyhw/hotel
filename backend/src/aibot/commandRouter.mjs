@@ -2028,6 +2028,7 @@ function singleHelpText() {
     '- 添加竞对 —— 列出周边候选（分集团），回复序号加入（可多选）',
     '- 移除竞对 —— 从当前门店的竞争圈移除对手（需二次确认）',
     '- 改名 xx —— 修改机器人对您的称呼',
+    '- 登录 —— 网页版免密登录链接（10 分钟有效，点开即登）',
     '',
     '💡 绑定门店、切换门店等群指令，请在门店群内 @机器人 使用',
   ].join('\n');
@@ -2775,6 +2776,24 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
       targetHotelName: targetCtx.hotelName,
     });
     return { kind: 'reply', content: fmtCompetitorRemovePickList(cur, targetCtx.hotelName) };
+  }
+
+  // 飞书免密登录链接（2026-10-26）：一次性 magic token 换 JWT，链接不含 JWT。
+  if (/^(登录|网页版?|h5|打开网页)[!！。~]?$/i.test(text)) {
+    if (typeof deps.createMagicLoginToken !== 'function') {
+      return { kind: 'reply', content: '暂不支持该指令。' };
+    }
+    const magic = await deps.createMagicLoginToken(identity.userId);
+    if (!magic?.ok || !magic?.url) {
+      return { kind: 'reply', content: '登录链接生成失败，请稍后再试。' };
+    }
+    return { kind: 'reply', content: [
+      '**🔑 网页版免密登录**',
+      '',
+      `👉 [点击打开 HotelRadar 网页版](${magic.url})`,
+      '',
+      `⏱ ${magic.expiresInMin || 10} 分钟内有效，仅可点击一次；过期请再发「登录」获取新链接。`,
+    ].join('\n') };
   }
 
   // 单聊 help 回文字帮助(方案 D 卡片交互已回退:企微事件帧回应仅支持

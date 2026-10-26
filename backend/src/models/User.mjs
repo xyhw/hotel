@@ -22,6 +22,9 @@ const userSchema = new mongoose.Schema({
   emailVerifyExpireAt: { type: Date, default: null },
   passwordHash: { type: String, default: undefined },
   passwordResetTokenHash: { type: String, default: undefined },
+  // 飞书免密登录（2026-10-26）：一次性 magic token（哈希存库，10 分钟，用后即焚）；链接不含 JWT
+  magicLoginTokenHash: { type: String, default: undefined },
+  magicLoginExpireAt: { type: Date, default: null },
   passwordResetExpireAt: { type: Date, default: null },
 
   authProviders: {

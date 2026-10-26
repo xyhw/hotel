@@ -479,6 +479,33 @@ router.post('/reset-password', authLimiter, async (req, res, next) => {
   }
 });
 
+// 飞书免密登录（2026-10-26）：magic token 一次性兑换 JWT。
+// 链接不含 JWT——token 泄露最多被消费一次，10 分钟后失效。
+router.post('/magic-login', authLimiter, async (req, res, next) => {
+  try {
+    const token = String(req.body?.token || '').trim();
+    if (!token || token.length > 128) return res.status(400).json({ error: '链接无效' });
+
+    const user = await User.findOne({
+      magicLoginTokenHash: hashToken(token),
+      magicLoginExpireAt: { $gt: new Date() },
+      isActive: true,
+    });
+    if (!user) return res.status(401).json({ error: '链接已失效，请回飞书重新发送「登录」获取新链接' });
+
+    // 用后即焚：兑换成功立即作废
+    await User.findByIdAndUpdate(user._id, {
+      magicLoginTokenHash: undefined,
+      magicLoginExpireAt: null,
+    });
+
+    const jwt = signToken(user);
+    res.json({ token: jwt, user: await toUserPayload(user) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/wechat/bind', authenticate, async (_req, res) => {
   respondWechatAuthDisabled(res, '微信绑定');
 });

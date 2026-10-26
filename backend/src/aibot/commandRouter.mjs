@@ -4,6 +4,7 @@
 // 这里只决定「回什么」,不做 IO 细节 —— 可单测、可复用。
 
 import { isBindingCodeValid, normalizeBindingCode, hashBindingCode } from './bindingCode.mjs';
+import { appendH5Link, appendIntentDetailLink } from './h5Links.mjs';
 import { buildAliasMap, renderHelpText, renderUnknownText, getIntent } from './catalog.mjs';
 import { relTime, table, truncateLines, clipText } from './replyFormat.mjs';
 import { normalizePhone } from '../util/phone.mjs';
@@ -903,9 +904,9 @@ async function ctripQueryHint(deps, userId, hotelId, intent) {
   const state = String(status?.status || '');
   if (state === 'active') return '';
   if (state) {
-    return '\n\n🔑 携程渠道提示：该店携程登录已过期，数据暂停更新。\n回复「采集」重新扫码，成功后自动恢复采集。';
+    return appendH5Link('\n\n🔑 携程渠道提示：该店携程登录已过期，数据暂停更新。\n回复「采集」重新扫码，成功后自动恢复采集。', { label: '查看绑定状态', path: '/ctrip-binding' });
   }
-  return '\n\n🔑 携程渠道提示：该店尚未完成扫码绑定，无法采集。\n回复「采集」推送绑定二维码，或到 App「我的 → 携程账号绑定」发起。';
+  return appendH5Link('\n\n🔑 携程渠道提示：该店尚未完成扫码绑定，无法采集。\n回复「采集」推送绑定二维码，或到 App「我的 → 携程账号绑定」发起。', { label: '查看绑定状态', path: '/ctrip-binding' });
 }
 
 // MM-DD:未来走势用短日期,群里不需看年份
@@ -1493,7 +1494,7 @@ export async function handleAibotCommand(frameInfo, deps) {
     switch (cmd) {
       case 'overview': {
         const o = typeof deps.getOverview === 'function' ? await deps.getOverview(binding.userId, binding.hotelId) : null;
-        return { kind: 'reply', content: fmtOverviewBlock(o, binding) + ctripHint };
+        return { kind: 'reply', content: await appendIntentDetailLink(fmtOverviewBlock(o, binding) + ctripHint, 'overview', binding) };
       }
       case 'price': {
         const p = await deps.getTodayPrice(binding.userId, binding.hotelId);
@@ -1510,21 +1511,21 @@ export async function handleAibotCommand(frameInfo, deps) {
       }
       case 'advice': {
         const a = typeof deps.getAdvice === 'function' ? await deps.getAdvice(binding.userId, binding.hotelId) : null;
-        return { kind: 'reply', content: fmtAdviceBlock(a, binding) + ctripHint };
+        return { kind: 'reply', content: await appendIntentDetailLink(fmtAdviceBlock(a, binding) + ctripHint, 'advice', binding) };
       }
       case 'advice_review': {
         const sc = typeof deps.getAdviceScorecard === 'function'
           ? await deps.getAdviceScorecard(binding.userId, binding.hotelId)
           : null;
-        return { kind: 'reply', content: fmtScorecardBlock(sc, binding) };
+        return { kind: 'reply', content: await appendIntentDetailLink(fmtScorecardBlock(sc, binding), 'advice_review', binding) };
       }
       case 'competitor': {
         const c = await deps.getCompetitorCompare(binding.userId, binding.hotelId);
-        return { kind: 'reply', content: fmtCompetitorBlock(c, binding) + ctripHint };
+        return { kind: 'reply', content: await appendIntentDetailLink(fmtCompetitorBlock(c, binding) + ctripHint, 'competitor', binding) };
       }
       case 'alerts': {
         const alerts = await deps.getRecentAlerts(binding.userId, binding.hotelId, 5);
-        return { kind: 'reply', content: fmtAlertsBlock(alerts, binding) };
+        return { kind: 'reply', content: await appendIntentDetailLink(fmtAlertsBlock(alerts, binding), 'alerts', binding) };
       }
       case 'myhotels': {
         if (typeof deps.listUserHotels !== 'function') {
@@ -2827,7 +2828,7 @@ async function handleSingleCommand(frameInfo, deps, identity, wecomUserid = '') 
   const block = await runSingleHotelIntent(intent, identity, deps, targetCtx);
   if (block != null) {
     const hint = await ctripQueryHint(deps, identity.userId, targetCtx.hotelId, intent);
-    return { kind: 'reply', content: block + hint };
+    return { kind: 'reply', content: await appendIntentDetailLink(block + hint, intent, targetCtx) };
   }
   if (intent === 'myhotels') return { kind: 'reply', content: fmtMyHotels(hotels) };
   return { kind: 'reply', content: singleHelpText() };

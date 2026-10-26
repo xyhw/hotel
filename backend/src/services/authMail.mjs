@@ -18,7 +18,7 @@ async function getResolvedMailConfig(overrideConfig) {
   }
 }
 
-async function getFrontendBaseUrl() {
+export async function getFrontendBaseUrl() {
   const dbConfig = await getResolvedMailConfig();
   return String(
     dbConfig?.frontendBaseUrl

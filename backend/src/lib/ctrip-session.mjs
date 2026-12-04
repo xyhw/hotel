@@ -10,7 +10,9 @@
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import crypto from 'node:crypto';
 import config from './config.mjs';
+import { ensureUsableTmpdir } from '../util/tmpdir.mjs';
 
 // ---- 路径与常量 ----
 // 单一配置源: src/lib/config.mjs 的 config.CTRIP
@@ -25,13 +27,40 @@ export const CTRIP_LOGIN_TIMEOUT_MS = c.loginTimeoutMs; // 默认等 5 分钟扫
 // NAS 到携程 CDN 的 UDP/DoH 不可达 → 大批资源握手挂起（performance 记 status 0 且 requestfailed 不触发）
 // → pcloginsdk 等核心 JS 加载失败 → 二维码 canvas 永不渲染（登录流程 10 次重试全空白兜底）。
 // 禁用后强制 TCP + 系统 DNS，与 curl 同网络栈秒通。三处 launch（登录流程/launchCtripBrowser/probe）统一注入。
-export const CLOAKBROWSER_FIX_ARGS = [
-  '--disable-quic',
-  '--disable-features=DnsOverHttps,UseDnsHttpsSvcbAlpn,Http3',
-];
+// ---- 反爬加固：指纹种子化（2026-10-28，业界共识 + CloakBrowser 原生能力）----
+// 风控关联的是「账号 × 指纹 × Cookie」三元组；同账号指纹跨启动漂移是最大嫌疑信号。
+// CloakBrowser README：Use a fixed fingerprint seed (--fingerprint=12345)
+// for consistent device identity across sessions。
+// 派生规则：sha256('ctrip-fp:<userId>') 前 4 字节；空 userId → 系统固定种子
+//（保证系统 profile 指纹也跨启动恒定）。
+export function fingerprintSeedForUser(userId) {
+  const raw = String(userId ?? '').trim();
+  const key = raw ? `ctrip-fp:${raw}` : 'ctrip-fp:system';
+  return crypto.createHash('sha256').update(key).digest().readUInt32BE(0);
+}
 
-// 已登录时携程应出现的票据类 cookie 关键字（宽松判据，最终判据靠页面门禁探测）
-const LOGIN_COOKIE_HINTS = ['ticket', 'MKT_Popup_Showed', 'usersite2009', 'sifr'];
+// 统一 launch args 构建器：指纹种子 + 网络修复 + 防后台节流（一处派生，全部 launch 点复用）。
+// 注意：种子变更会使既有登录态被携程判定“同 Cookie 换设备”，上线时需重扫一次码（已与用户确认）。
+export function buildLaunchArgs(userId = '') {
+  return [
+    `--fingerprint=${fingerprintSeedForUser(userId)}`,
+    '--disable-quic',
+    '--disable-features=DnsOverHttps,UseDnsHttpsSvcbAlpn,Http3',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+  ];
+}
+
+// 兼容导出：无用户上下文（系统 profile）的 args（既有测试/调用方仍可引用）
+export const CLOAKBROWSER_FIX_ARGS = buildLaunchArgs('');
+
+// 已登录时携程应出现的登录票据 cookie（2026-10-28 实测真实 profile 修正）：
+// 旧关键字 sifr / usersite2009 / MKT_Popup_Showed 在真实 profile（data/ctrip-profile Cookies SQLite）
+// 里一条都不存在，其中 MKT_Popup_Showed 只是「营销弹窗是否展示过」，保留会误判为已登录。
+// 实测权威信号：cticket（HttpOnly+持久，携程真正登录票据，约 30 天）+ login_uid。
+// 仍为宽松预判（供登录流程轮询用），最终判据靠页面门禁探测（detectLoginWall）。
+const LOGIN_COOKIE_HINTS = ['cticket', 'login_uid'];
 
 export function ensureProfileDir(dir = CTRIP_PROFILE_DIR) {
   mkdirSync(dir, { recursive: true });
@@ -88,6 +117,7 @@ export function detectLoginWall({ buttonText = '', isHidePrice, hasLoginButton }
 // deps.launchPersistentContext 可注入（默认 import cloakbrowser）——测试不打真实浏览器
 export async function launchCtripBrowser({ headless = true, userId = '', launchPersistentContext } = {}) {
   const dir = ensureProfileDir(resolveLoginProfileDir(userId));
+  ensureUsableTmpdir();
   const launchFn =
     launchPersistentContext ||
     (await import('cloakbrowser')).launchPersistentContext;
@@ -97,7 +127,7 @@ export async function launchCtripBrowser({ headless = true, userId = '', launchP
     locale: 'zh-CN',
     timezoneId: 'Asia/Shanghai',
     viewport: { width: 1440, height: 900 },
-    args: CLOAKBROWSER_FIX_ARGS,
+    args: buildLaunchArgs(userId),
   });
 }
 
@@ -222,6 +252,8 @@ export async function runCtripLoginFlow({
     return { ok: false, reason: `invalid_user_id: ${uid}` };
   }
   const profileDir = resolveLoginProfileDir(uid);
+  // 双保险：TMPDIR 失效时 Playwright mkdtemp 报 ENOENT，登录流程直接崩
+  ensureUsableTmpdir();
   const launchFn = deps.launchPersistentContext || (await import('cloakbrowser')).launchPersistentContext;
   const sendImage = deps.sendImage;
   const sendText = deps.sendText;
@@ -235,11 +267,23 @@ export async function runCtripLoginFlow({
     locale: 'zh-CN',
     timezoneId: 'Asia/Shanghai',
     viewport: { width: 1440, height: 900 },
-    args: CLOAKBROWSER_FIX_ARGS,
+    args: buildLaunchArgs(uid),
+    // 拟人化（反爬加固）：登录页停留 5 分钟 + 拟人鼠标/键盘，
+    // 降低行为评分。careful 预设最稳，对登录流程无副作用。
+    humanize: true,
+    humanPreset: 'careful',
   });
   const context = browser;
   const pages = context.pages?.() || [];
   const page = pages[0] || (await context.newPage());
+  // 页面必须前置（2026-10-28 实测）：后台标签页被 Chromium 节流，
+  // 二维码 canvas 可能永不渲染 → 登录流程必然超时。
+  // 用可选调用兼容测试桩（fake page 无此方法）。
+  try {
+    await page.bringToFront?.();
+  } catch {
+    /* 忽略：测试桩或无此 API 的实现 */
+  }
 
   try {
     const nav = await page.goto(CTRIP_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -353,7 +397,7 @@ export async function checkCtripLoginState({ userId = '', launchPersistentContex
       locale: 'zh-CN',
       timezoneId: 'Asia/Shanghai',
       viewport: { width: 1440, height: 900 },
-      args: CLOAKBROWSER_FIX_ARGS,
+      args: buildLaunchArgs(uid),
     });
     const page = (browser.pages?.() || [])[0] || (await browser.newPage());
     await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });

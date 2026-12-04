@@ -170,7 +170,8 @@ function depsWithActive(extra = {}) {
 
 describe('单聊指令集（已配对）', () => {
   it('群语义指令被屏蔽并给出提示', async () => {
-    for (const t of ['绑定 HR-ABC123', '解绑', '本群酒店', '切换 1']) {
+    // 2026-11-04：「切换 1」移出屏蔽列表——单聊多店账号支持切换门店（优化 2）
+    for (const t of ['绑定 HR-ABC123', '解绑', '本群酒店']) {
       const out = await handleSingleChat(singleFrame(t), depsWithActive());
       assert.match(out.content, /门店群里使用/, `「${t}」应被屏蔽`);
     }

@@ -37,7 +37,41 @@ describe('feishu/eventRouter 飞书入站事件路由适配', () => {
       },
     );
     assert.equal(r.handled, true);
-    assert.match(sentReply, /主要支持文字/);
+    // 2026-11-03：文案更新为「文字指令 + 位置」（位置消息已接入附近门店）
+    assert.match(sentReply, /文字指令|位置/);
+  });
+
+  it('位置消息 → 转成「附近 lat,lng」意图并委托 commandRouter 走附近门店', async () => {
+    let capturedReply = null;
+    const r = await handleFeishuMessageEvent(
+      'cli_test',
+      {
+        sender: { sender_type: 'user', sender_id: { open_id: 'ou_loc' } },
+        message: {
+          chat_type: 'p2p',
+          message_type: 'location',
+          content: JSON.stringify({ latitude: '34.759924', longitude: '113.890549', name: '郑州绿博大道' }),
+        },
+      },
+      {
+        deps: {
+          findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+          searchNearbyHotels: async (lat, lng) => {
+            assert.equal(lat, 34.759924);
+            assert.equal(lng, 113.890549);
+            return {
+              ok: true,
+              city: '郑州',
+              rows: [{ hotelId: 'hz-1', providerId: 'huazhu', name: '全季郑州绿博大道店', distance: 300 }],
+            };
+          },
+        },
+        sendReply: async (text) => { capturedReply = text; },
+      },
+    );
+    assert.equal(r.handled, true);
+    assert.match(capturedReply, /附近门店/);
+    assert.match(capturedReply, /全季郑州绿博大道店/);
   });
 
   it('未配对用户发送口令：触发 activateIdentity 激活并返回配对成功提示', async () => {

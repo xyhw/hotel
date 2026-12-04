@@ -6,6 +6,7 @@
 import ScrapeJob from '../models/ScrapeJob.mjs';
 import { normalizeProviderContext } from './providerCatalog.mjs';
 import { recordScrapeFailureBackoff } from './scrapeBackoff.mjs';
+import { getActiveProfileUserId } from '../lib/ctrip-browser.mjs';
 
 // 消费者配置
 const POLL_MS = Math.max(500, Number(process.env.SCRAPE_QUEUE_POLL_MS || 2000));
@@ -236,26 +237,47 @@ function _activeSet(key) {
 }
 
 /**
- * 原子拉取一个 queued job 置 running（防并发重复消费）
+ * 原子拉取一个 queued job 置 running（防并发重复消费）。
+ * ctrip 粘性聚合（2026-10-28 反爬加固）：单浏览器单 session，profileDir 变化 =
+ * 浏览器冷启动（3~6s）+ 频繁启停是风控可见行为。优先取当前活跃 profile 归属
+ * 用户的最早任务（免重启连续批处理）；该用户无任务时回落全局排序（多用户自然轮转错峰）。
  */
-async function _claimNextJob(providerId) {
-  const job = await ScrapeJob.findOneAndUpdate(
-    { status: 'queued', providerId },
-    {
-      $set: {
-        status: 'running',
-        startedAt: new Date(),
-        errorMessage: '',
-        errorCode: '',
-        errorLayer: '',
-        channelUsed: '',
-        channelChain: [],
-        cooldownHit: false,
+let _testModel = null; // 测试钩子：注入模型替身（粘性单测用）
+export function _setTestModel(m) {
+  _testModel = m;
+}
+
+export async function _claimNextJob(providerId) {
+  const model = _testModel || ScrapeJob;
+  const claim = (extraQuery = {}) => {
+    const q = model.findOneAndUpdate(
+      { status: 'queued', providerId, ...extraQuery },
+      {
+        $set: {
+          status: 'running',
+          startedAt: new Date(),
+          errorMessage: '',
+          errorCode: '',
+          errorLayer: '',
+          channelUsed: '',
+          channelChain: [],
+          cooldownHit: false,
+        },
       },
-    },
-    { sort: { priority: -1, queuedAt: 1 }, new: true },
-  ).exec();
-  return job;
+      { sort: { priority: -1, queuedAt: 1 }, new: true },
+    );
+    // 生产 mongoose 返回 Query（需 exec），测试桩直接返回 Promise
+    return typeof q?.exec === 'function' ? q.exec() : q;
+  };
+
+  if (providerId === 'ctrip') {
+    const activeUserId = getActiveProfileUserId();
+    if (activeUserId) {
+      const sticky = await claim({ userId: activeUserId });
+      if (sticky) return sticky;
+    }
+  }
+  return claim();
 }
 
 function _runJob(providerKey, job) {
@@ -321,6 +343,18 @@ async function _executeJob(job) {
           .catch((e) => console.error('[queue] 携程失效处理异常:', e?.message || e));
       }
       return;
+    }
+    // 可疑失败计数（2026-10-28 自动重绑补口）：登录态失效时携程常表现为 TIMEOUT
+    // 而非显式登录墙（authCode 空 → 上方分支不触发）。连续达到阈值后由
+    // handleCtripSuspiciousFailure 主动探测登录态，确认才重绑（防网络抖动误伤）。
+    if (String(job.hotelId || '').startsWith('ctrip:') && String(job.userId || '').trim()) {
+      import('./ctripSessionService.mjs')
+        .then((m) => m.handleCtripSuspiciousFailure({
+          userId: job.userId,
+          hotelId: job.hotelId,
+          code: String(err?.code || '').toUpperCase(),
+        }))
+        .catch((e) => console.error('[queue] 可疑失败计数异常:', e?.message || e));
     }
     if (Number(job.retryCount || 0) < MAX_RETRIES) {
       await ScrapeJob.findByIdAndUpdate(job._id, {

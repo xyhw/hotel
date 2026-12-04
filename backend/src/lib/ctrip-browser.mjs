@@ -15,7 +15,11 @@
 // 安全边界: 复用登录 profile（ctrip-session），不打印 cookie/票据；单浏览器串行采集；
 //           频率控制由通道配置（delay）+ 调度层（T4）承担。
 
-import { CTRIP_PROFILE_DIR, CLOAKBROWSER_FIX_ARGS } from './ctrip-session.mjs';
+import {
+  CTRIP_PROFILE_DIR,
+  CTRIP_PROFILES_BASE_DIR,
+  buildLaunchArgs,
+} from './ctrip-session.mjs';
 
 // ---- 常量 ----
 export const CTRIP_ROOM_LIST_URL_PATTERN =
@@ -58,15 +62,40 @@ export function deriveRatePlanName(sale = {}) {
 // 输出 rooms 与 lib/scraper.mjs _normalizeRooms 形状对齐：
 //   { roomType, area, bedType, window, floor, maxRoom, rates: [{ name, price, quota }] }
 // scrapeService.buildRoomsStats 据此计算 minPrice/avgPrice/maxPrice/soldOutRate（零模型改动）。
+
+/** 诊断片段长度上限：足够看出结构问题，又不会把日志灌爆 */
+const DIAGNOSE_SNIPPET_MAX = 300;
+
+/**
+ * 解析失败的诊断快照（2026-11-02）：
+ * 全库 EMPTY_ROOM_LIST 96 次全发生在「查当天」，接口其实返回了响应，
+ * 但没有 saleRoomMap —— 不留证据就只能靠猜是风控还是结构变更。
+ */
+function buildEmptyDiagnose(json, data, reason) {
+  let snippet = '';
+  try {
+    snippet = JSON.stringify(json ?? null).slice(0, DIAGNOSE_SNIPPET_MAX);
+  } catch {
+    snippet = '[unserializable]';
+  }
+  return {
+    reason,
+    dataKeys: Object.keys(data && typeof data === 'object' ? data : {}).slice(0, 20),
+    salesCount: 0,
+    isRoomListSoldOut: data?.isRoomListSoldOut === true,
+    snippet,
+  };
+}
+
 export function parseRoomListResponse(json) {
   const data = json?.data && typeof json.data === 'object' ? json.data : json;
   const saleRaw = data?.saleRoomMap;
   if (!saleRaw) {
-    return { ok: false, code: 'EMPTY_ROOM_LIST', rooms: [] };
+    return { ok: false, code: 'EMPTY_ROOM_LIST', rooms: [], diagnose: buildEmptyDiagnose(json, data, 'saleRoomMap_missing') };
   }
   const sales = Array.isArray(saleRaw) ? saleRaw : Object.values(saleRaw);
   if (!sales.length) {
-    return { ok: false, code: 'EMPTY_ROOM_LIST', rooms: [] };
+    return { ok: false, code: 'EMPTY_ROOM_LIST', rooms: [], diagnose: buildEmptyDiagnose(json, data, 'saleRoomMap_empty') };
   }
 
   const physRaw = data?.physicRoomMap;
@@ -268,16 +297,26 @@ export async function getBrowser({ profileDir, launchPersistentContext } = {}) {
   }
   if (!_browserPromise) {
     _browserPromise = (async () => {
+      // 双保险：即使进程启动时环境正常，PM2 --update-env 也可能中途把 TMPDIR 换掉。
+      // TMPDIR 失效时 Playwright mkdtemp 报 ENOENT，浏览器根本起不来。
+      const { ensureUsableTmpdir } = await import('../util/tmpdir.mjs');
+      ensureUsableTmpdir();
       const launchFn =
         launchPersistentContext || (await import('cloakbrowser')).launchPersistentContext;
       // NAS 无显示器 → headless；CloakBrowser 定制指纹 + 登录态已实测 headless 可用（2026-10-10）
+      // 反爬加固（2026-10-28）：指纹种子按 profile 归属者派生——
+      // per-user profile 目彿名即 userId；系统 profile → 空串（系统固定种子），
+      // 保证同一登录态每次启动的设备指纹跨会话恒定。
+      const userIdForSeed = dir.startsWith(CTRIP_PROFILES_BASE_DIR)
+        ? dir.slice(CTRIP_PROFILES_BASE_DIR.length).replace(/^\/+/, '').split('/')[0]
+        : '';
       const browser = await launchFn({
         userDataDir: dir,
         headless: true,
         locale: 'zh-CN',
         timezoneId: 'Asia/Shanghai',
         viewport: { width: 1440, height: 900 },
-        args: CLOAKBROWSER_FIX_ARGS,
+        args: buildLaunchArgs(userIdForSeed),
       });
       _browser = browser;
       _browserProfileDir = dir;
@@ -303,6 +342,20 @@ export async function closeCtripBrowser() {
 // 当前单例绑定的 profile 目录（观测/测试用）
 export function currentCtripBrowserProfileDir() {
   return _browserProfileDir;
+}
+
+// 当前活跃 profile 的归属 userId（ctrip 调度粘性用，2026-10-28）：
+// per-user profile 目录名即 userId；系统 profile / 未启动 → 空串。
+// scrapeQueue._claimNextJob 用它优先取同用户任务，免浏览器冷启动。
+export function getActiveProfileUserId() {
+  const dir = String(_browserProfileDir || '');
+  if (!dir.startsWith(CTRIP_PROFILES_BASE_DIR)) return '';
+  return dir.slice(CTRIP_PROFILES_BASE_DIR.length).replace(/^\/+/, '').split('/')[0] || '';
+}
+
+// 测试钩子：直接设置活跃 profileDir（不起浏览器；只影响派生函数，不影响单例判定）
+export function _setActiveProfileDirForTest(dir) {
+  _browserProfileDir = dir ? String(dir) : CTRIP_PROFILE_DIR;
 }
 
 // 进程退出兜底：关闭浏览器防 profile 锁残留（同步尽力而为）
@@ -364,6 +417,12 @@ async function _searchOnce(keyword, { city, limit, launchPersistentContext }) {
   }
 
   const page = await browser.newPage();
+  // 搜索联想同样是懒加载，后台标签页会被节流 → 候选不出
+  try {
+    await page.bringToFront?.();
+  } catch {
+    /* 忽略：测试桩可能无此 API */
+  }
   try {
     await page.goto(CTRIP_HOME_URL, {
       waitUntil: 'domcontentloaded',
@@ -453,7 +512,17 @@ async function _scrapeOnce(url, { profileDir, launchPersistentContext } = {}) {
   }
 
   const page = await browser.newPage();
+  // 【关键修复 2026-10-28】newPage 创建的页面默认在后台，Chromium 会节流懒加载，
+  // 导致携程房态接口 getHotelRoomListInland 永不发出（生产表现为「35s 未返回」）。
+  // 实测：不加这行命中 0 次；加上后命中 1 次、返回 426KB。
+  try {
+    await page.bringToFront?.();
+  } catch {
+    /* 忽略：测试桩可能无此 API */
+  }
   let captured = null;
+  // 记录「接口返回了但解析不出房型」的证据，避免把结构问题冒充成「接口未返回」
+  let lastParseIssue = null;
 
   const onRoomList = async (res) => {
     if (captured) return; // 首个成功解析的响应为准（页面可能重复请求同一接口）
@@ -465,6 +534,7 @@ async function _scrapeOnce(url, { profileDir, launchPersistentContext } = {}) {
       if (!text || text.length < 200) return;
       const parsed = parseRoomListResponse(JSON.parse(text));
       if (parsed.ok) captured = parsed;
+      else lastParseIssue = parsed; // 结构不对也留证，不再静默忽略
     } catch {
       /* 非 JSON/解析失败 → 忽略，等下一个响应 */
     }
@@ -487,6 +557,16 @@ async function _scrapeOnce(url, { profileDir, launchPersistentContext } = {}) {
       await new Promise((r) => setTimeout(r, RESULT_POLL_INTERVAL_MS));
     }
     if (!captured) {
+      // 接口其实返回过、只是解析不出房型 → 报 EMPTY_ROOM_LIST 并带诊断，
+      // 不能冒充「未返回」（会把排查方向误导到风控/网络）。
+      if (lastParseIssue) {
+        const d = lastParseIssue.diagnose || {};
+        return {
+          ok: false,
+          code: lastParseIssue.code || 'EMPTY_ROOM_LIST',
+          error: `ctrip房态接口已返回但解析不出房型: reason=${d.reason || '-'} keys=[${(d.dataKeys || []).join(',')}] soldOutFlag=${d.isRoomListSoldOut === true} snippet=${String(d.snippet || '').slice(0, 200)}`,
+        };
+      }
       return {
         ok: false,
         code: 'TIMEOUT',

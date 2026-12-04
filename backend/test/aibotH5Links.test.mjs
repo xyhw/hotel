@@ -126,14 +126,16 @@ describe('深链构造与追加', () => {
 });
 
 describe('单聊回执链接化（链接版默认）', () => {
-  it('「建议」回执尾含完整建议报告链接', async () => {
+  it('「建议」回执尾含完整建议报告免密链接', async () => {
     const out = await handleSingleChat(FRAME_SINGLE('建议'), mkDeps());
-    assert.match(out.content, /👉 \[查看完整建议报告\]\(https:\/\/hotelclaw\.zhuojing\.cc\/decision\/ai\/h1\)/);
+    assert.match(out.content, /👉 \[查看完整建议报告\]\(https:\/\/hotelclaw\.zhuojing\.cc\/auth\/callback\?token=/);
+    assert.match(out.content, /redirect=%2Fdecision%2Fai%2Fh1/);
   });
 
-  it('「告警」有数据回执含「去处理告警」链接；无告警则不加', async () => {
+  it('「告警」有数据回执含「去处理告警」免密链接；无告警则不加', async () => {
     const out = await handleSingleChat(FRAME_SINGLE('告警'), mkDeps());
-    assert.match(out.content, /👉 \[去处理告警\]\(https:\/\/hotelclaw\.zhuojing\.cc\/decision\)/);
+    assert.match(out.content, /👉 \[去处理告警\]\(https:\/\/hotelclaw\.zhuojing\.cc\/auth\/callback\?token=/);
+    assert.match(out.content, /redirect=%2Fdecision(?![%\w])/);
 
     __resetSingleSessionForTest();
     const out2 = await handleSingleChat(FRAME_SINGLE('告警'), mkDeps({
@@ -142,16 +144,18 @@ describe('单聊回执链接化（链接版默认）', () => {
     assert.doesNotMatch(out2.content, /去处理告警/, '「最近无告警」不该带处理链接');
   });
 
-  it('「竞对」回执含竞争圈地图链接', async () => {
+  it('「竞对」回执含竞争圈地图免密链接', async () => {
     const deps = mkDeps({ getCompetitorCompare: async () => ({ rows: [{ mine: 310, hotelName: '对面全季', minPrice: 299 }] }) });
     const out = await handleSingleChat(FRAME_SINGLE('竞对'), deps);
-    assert.match(out.content, /👉 \[查看竞争圈地图\]\(https:\/\/hotelclaw\.zhuojing\.cc\/circle\)/);
+    assert.match(out.content, /👉 \[查看竞争圈地图\]\(https:\/\/hotelclaw\.zhuojing\.cc\/auth\/callback\?token=/);
+    assert.match(out.content, /redirect=%2Fcircle/);
   });
 
-  it('「概览」回执含门店工作台链接（/hotel?h=hotelId）', async () => {
+  it('「概览」回执含门店工作台免密链接（/hotel?h=hotelId）', async () => {
     const deps = mkDeps({ getOverview: async () => ({ minPrice: 310, roomCount: 12 }) });
     const out = await handleSingleChat(FRAME_SINGLE('概览'), deps);
-    assert.match(out.content, /👉 \[查看门店工作台\]\(https:\/\/hotelclaw\.zhuojing\.cc\/hotel\?h=h1\)/);
+    assert.match(out.content, /👉 \[查看门店工作台\]\(https:\/\/hotelclaw\.zhuojing\.cc\/auth\/callback\?token=/);
+    assert.match(out.content, /redirect=%2Fhotel%3Fh%3Dh1/);
   });
 
   it('携程死态提示含绑定页链接，且同回执链接数 ≤1', async () => {
@@ -183,5 +187,82 @@ describe('接入完整性（源码契约）', () => {
     const calls = (routerSource.match(/appendIntentDetailLink\(/g) || []).length;
     assert.ok(calls >= 6, `群聊(overview/advice/advice_review/competitor/alerts)+单聊出口 共应 ≥6 处调用，实际 ${calls}`);
     assert.match(routerSource, /from '\.\/h5Links\.mjs'/, 'commandRouter 须引用 h5Links 模块');
+  });
+});
+
+describe('业务深链免密化（2026-10-27：修复「建议」底部链接点开要登录）', () => {
+  it('buildMagicDeepLink 产出 /auth/callback?token=...&redirect=<目标路径>', async () => {
+    const { buildMagicDeepLink } = await import('../src/aibot/h5Links.mjs');
+    const url = await buildMagicDeepLink({ userId: 'u1', openId: 'ou_x', path: '/decision/ai/h1' });
+    const u = new URL(url);
+    assert.equal(u.origin + u.pathname, 'https://hotelclaw.zhuojing.cc/auth/callback', '须走免密回调页');
+    assert.ok(u.searchParams.get('token'), '须带 magic token');
+    assert.equal(u.searchParams.get('redirect'), '/decision/ai/h1', 'redirect 须指向目标业务页');
+  });
+
+  it('buildMagicDeepLink 的 token 可被 verifyFeishuMagicToken 验通且身份一致', async () => {
+    const { buildMagicDeepLink } = await import('../src/aibot/h5Links.mjs');
+    const { verifyFeishuMagicToken } = await import('../src/services/magicAuthService.mjs');
+    const url = await buildMagicDeepLink({ userId: '6ad893dfb803acfc2dcb2e7a', openId: 'ou_x', path: '/circle' });
+    const token = new URL(url).searchParams.get('token');
+    const v = verifyFeishuMagicToken(token);
+    assert.equal(v.ok, true, '链接里的 token 必须验签通过');
+    assert.equal(v.userId, '6ad893dfb803acfc2dcb2e7a', '身份须与签发者一致');
+  });
+
+  it('buildMagicDeepLink 带 query（如 /hotel?h=xxx）时 redirect 保留 query', async () => {
+    const { buildMagicDeepLink } = await import('../src/aibot/h5Links.mjs');
+    const url = await buildMagicDeepLink({ userId: 'u1', openId: '', path: '/hotel', query: { h: 'h1' } });
+    assert.equal(new URL(url).searchParams.get('redirect'), '/hotel?h=h1');
+  });
+
+  it('appendIntentDetailLink 传 userId → 免密链接；不传 → 退回裸深链（向后兼容）', async () => {
+    const withUser = await appendIntentDetailLink('正文', 'advice', { hotelId: 'h1', userId: 'u1', openId: 'ou_x' });
+    assert.match(withUser, /\/auth\/callback\?token=/, '有 userId 时必须走免密链接');
+    assert.match(withUser, /redirect=%2Fdecision%2Fai%2Fh1|redirect=\/decision\/ai\/h1/, 'redirect 须指向建议详情');
+
+    const noUser = await appendIntentDetailLink('正文', 'advice', { hotelId: 'h1' });
+    assert.match(noUser, /\/decision\/ai\/h1\)$/, '无 userId 时退回裸深链');
+    assert.doesNotMatch(noUser, /auth\/callback/, '无 userId 不应强造 token');
+  });
+
+  it('群聊场景无 openId 也能签发（openId 可为空）', async () => {
+    const out = await appendIntentDetailLink('正文', 'overview', { hotelId: 'h1', userId: 'u1' });
+    assert.match(out, /\/auth\/callback\?token=/, '群聊也能生成免密链接');
+    assert.match(out, /redirect=%2Fhotel%3Fh%3Dh1/);
+  });
+
+  it('单聊「建议」回执的链接已是免密链接（核心修复点）', async () => {
+    const out = await handleSingleChat(FRAME_SINGLE('建议'), mkDeps());
+    assert.match(out.content, /👉 \[查看完整建议报告\]\(https:\/\/hotelclaw\.zhuojing\.cc\/auth\/callback\?token=/, '建议底部链接必须带免密 token');
+    assert.match(out.content, /redirect=%2Fdecision%2Fai%2Fh1/);
+  });
+
+  it('单聊「告警/竞对/概览」链接同样免密化', async () => {
+    const cases = [
+      ['告警', mkDeps(), /redirect=%2Fdecision(?![%\w])/],
+      ['竞对', mkDeps({ getCompetitorCompare: async () => ({ rows: [{ mine: 310, hotelName: 'x', minPrice: 299 }] }) }), /redirect=%2Fcircle/],
+      ['概览', mkDeps({ getOverview: async () => ({ minPrice: 310, roomCount: 12 }) }), /redirect=%2Fhotel%3Fh%3Dh1/],
+    ];
+    for (const [text, deps, redirectRe] of cases) {
+      __resetSingleSessionForTest();
+      const out = await handleSingleChat(FRAME_SINGLE(text), deps);
+      assert.match(out.content, /auth\/callback\?token=/, `「${text}」链接须免密`);
+      assert.match(out.content, redirectRe, `「${text}」redirect 目标须正确`);
+    }
+  });
+
+  it('开关关闭时免密链接同样不追加（回滚不受影响）', async () => {
+    process.env.AIBOT_H5_LINKS = '0';
+    __resetH5LinksCacheForTest();
+    const out = await handleSingleChat(FRAME_SINGLE('建议'), mkDeps());
+    assert.equal(linkCount(out.content), 0);
+  });
+
+  it('源码契约：两处出口均把 userId 传入 appendIntentDetailLink', () => {
+    assert.match(routerSource, /const linkCtx = \{\s*hotelId: binding\.hotelId,\s*userId: binding\.userId/s, '群聊须构建含 userId 的深链上下文');
+    assert.match(routerSource, /'advice',\s*linkCtx\)/s, '群聊 advice 调用须用深链上下文');
+    assert.match(routerSource, /appendIntentDetailLink\(block \+ hint, intent, linkCtx\)/s, '单聊出口须用深链上下文');
+    assert.match(routerSource, /userId: identity\.userId,\s*\n?\s*openId:/s, '单聊上下文须传 userId+openId');
   });
 });

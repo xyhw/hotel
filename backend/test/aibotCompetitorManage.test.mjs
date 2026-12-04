@@ -405,7 +405,7 @@ describe('群聊:competitor_remove 多轮(列表→序号→二次确认→写�
     });
     const out = await handleAibotCommand(FRAME_GROUP('@HotelRadar 移除竞对'), deps);
     assert.match(out.content, /竞争圈还没有对手/);
-    assert.match(out.content, /「添加竞对 关键词」先圈一家/);
+    assert.match(out.content, /「添加竞对」从周边候选圈选/, '2026-11-04 文案升级：主推周边候选圈选流');
   });
 
   it('确认时非发起人 → 拒绝执行', async () => {
@@ -727,3 +727,81 @@ describe('添加竞对：分集团候选列表挑选（单聊/群聊同步）', 
     assert.equal(updates[0].rows.length, 4);
   });
 });
+
+describe('优化 1: 添加竞对 渠道前置引导与一句话品牌穿透', () => {
+  it('一句话直达亚朵等携程系竞对 → 自动识别携程渠道并传递 explicitProviderId=ctrip', async () => {
+    let capturedProvider = null;
+    let capturedKw = null;
+    const deps = makeDeps({
+      findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+      listUserHotels: async () => [{ hotelId: 'WYN123', hotelName: '汉庭·郑州测试店' }],
+      getMonitorCompetitors: async () => mkCur(),
+      searchHotelRows: async (_userId, kw, cityHintHotelId, explicitProviderId) => {
+        capturedKw = kw;
+        capturedProvider = explicitProviderId;
+        return { ok: true, city: '郑州', rows: SEARCH_ROWS };
+      },
+    });
+    const out = await handleSingleChat(FRAME_SINGLE('添加竞对 亚朵八大街店'), deps);
+    assert.equal(capturedProvider, 'ctrip');
+    assert.equal(capturedKw, '亚朵八大街店');
+    assert.match(out.content, /【携程】搜索“亚朵八大街店”结果/);
+  });
+
+  it('显式指定集团序号或名称前缀（如「3 亚朵」或「携程 亚朵」）→ 剥离前缀并传递对应渠道', async () => {
+    let capturedProvider = null;
+    let capturedKw = null;
+    const deps = makeDeps({
+      findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+      listUserHotels: async () => [{ hotelId: 'WYN123', hotelName: '汉庭·郑州测试店' }],
+      getMonitorCompetitors: async () => mkCur(),
+      searchHotelRows: async (_userId, kw, cityHintHotelId, explicitProviderId) => {
+        capturedKw = kw;
+        capturedProvider = explicitProviderId;
+        return { ok: true, city: '郑州', rows: SEARCH_ROWS };
+      },
+    });
+    const out = await handleSingleChat(FRAME_SINGLE('添加竞对 3 亚朵'), deps);
+    assert.equal(capturedProvider, 'ctrip');
+    assert.equal(capturedKw, '亚朵');
+    assert.match(out.content, /【携程】搜索“亚朵”结果/);
+  });
+
+  it('仅输入集团前缀（如「添加竞对 3」或「添加竞对 携程」）→ 提示输入分店地标并进入多轮', async () => {
+    let capturedProvider = null;
+    let capturedKw = null;
+    const deps = makeDeps({
+      findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+      listUserHotels: async () => [{ hotelId: 'WYN123', hotelName: '汉庭·郑州测试店' }],
+      getMonitorCompetitors: async () => mkCur(),
+      searchHotelRows: async (_userId, kw, cityHintHotelId, explicitProviderId) => {
+        capturedKw = kw;
+        capturedProvider = explicitProviderId;
+        return { ok: true, city: '郑州', rows: SEARCH_ROWS };
+      },
+    });
+    const out1 = await handleSingleChat(FRAME_SINGLE('添加竞对 携程'), deps);
+    assert.match(out1.content, /已锁定渠道：携程/);
+    assert.match(out1.content, /请输入分店名称或地标关键词/);
+    assert.equal(capturedProvider, null, '第 1 步不触发搜索');
+
+    // 第 2 步输入分店名称
+    const out2 = await handleSingleChat(FRAME_SINGLE('八大街'), deps);
+    assert.equal(capturedProvider, 'ctrip');
+    assert.equal(capturedKw, '八大街');
+    assert.match(out2.content, /【携程】搜索“八大街”结果/);
+  });
+
+  it('未指定品牌且未命中时 → 提示未搜到并引导使用携程搜索', async () => {
+    const deps = makeDeps({
+      findIdentity: async () => ({ status: 'active', userId: 'u1' }),
+      listUserHotels: async () => [{ hotelId: 'WYN123', hotelName: '汉庭·郑州测试店' }],
+      getMonitorCompetitors: async () => mkCur(),
+      searchHotelRows: async () => ({ ok: false, error: 'no_result', city: '郑州', keyword: '未知名宿' }),
+    });
+    const out = await handleSingleChat(FRAME_SINGLE('添加竞对 未知名宿'), deps);
+    assert.match(out.content, /未搜到/);
+    assert.match(out.content, /携程/);
+  });
+});
+

@@ -44,6 +44,11 @@ const ctripSessionSchema = new mongoose.Schema({
     enum: ['', 'ok', 'login_wall', 'no_session'],
     default: '',
   },
+  // 连续可疑失败计数（2026-10-28 自动重绑触发依据）：
+  // 登录态失效时携程常表现为「房态接口 35s 不返回」（TIMEOUT）而非显式登录墙，
+  // authCode 为空 → 原钩子永不触发。此计数达到阈值后主动探测登录态，确认才重绑。
+  // 采集成功（recordCtripVerification 'ok'）或探测正常 → 清零。
+  suspiciousFailCount: { type: Number, default: 0, min: 0 },
 }, { timestamps: true });
 
 // 查询高频路径：按状态扫全量活跃/待重绑会话（运维面板用）

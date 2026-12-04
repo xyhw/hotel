@@ -144,7 +144,7 @@ describe('B2.3 源码断言（防回归）', () => {
     const monitorSrc = readSrc('../src/routes/monitor.mjs');
     // buildDetailForHotel 内（经日报链路共用，签名已有 user）
     assert.match(aiAdviceSrc, /compareSignals,\s*\n\s*},\s*\n\s*user,/);
-    assert.match(monitorSrc, /user: req\.user,\s*\n\s*\}\);/);
+    assert.match(monitorSrc, /user: req\.user,\s*[\s\S]{0,220}?\}\);/);
   });
 
   it('日报入口 aiDailyReportEnabled 短路（getUserEntitlements 统一入口）', () => {

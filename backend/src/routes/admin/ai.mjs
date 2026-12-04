@@ -9,6 +9,7 @@ import AiAdviceFeedback from '../../models/AiAdviceFeedback.mjs';
 import { opLog } from '../../middleware/logger.mjs';
 import { validatePointAdviceParams, validateRangeAdviceParams } from '../../middleware/paramValidator.mjs';
 import { getAiEngineConfig, saveAiEngineConfig, toAiEngineAdminDto } from '../../services/aiEngineConfig.mjs';
+import { normalizeFallbackEngines } from '../../services/engineRouter.mjs';
 import { getAiRuleConfig, saveAiRuleConfig, toAiRuleAdminDto } from '../../services/aiRuleConfig.mjs';
 import { getMailConfig, saveMailConfig, toMailConfigAdminDto } from '../../services/mailConfig.mjs';
 import { getCandidateSignalsForScope, getFeedbackSignalWeights, buildThresholdSnapshot } from '../../services/aiAdviceFeedback.mjs';
@@ -226,6 +227,24 @@ export function createAdminAiRouter() {
     async (req, res, next) => {
       try {
         const body = req.body || {};
+        const existingFallbacks = (await getAiEngineConfig())?.fallbacks || [];
+        // 2026-10-31：兜底引擎可配置（含各自 timeoutMs/maxTokens）。
+        // 主模型若为「慢但强」的重推理模型，兜底引擎需要更快失败切换，
+        // 因此必须允许每个兜底项携带自己的超时。结构经 normalizeFallbackEngines 归一化，
+        // 非法项（缺 baseUrl/apiKey/model）直接剔除，不写库。
+        // 未提交 fallbacks 时保持原值不动（避免误清空运营已有配置）。
+        const fallbacksInput = Array.isArray(body.fallbacks)
+          ? normalizeFallbackEngines(
+              body.fallbacks.map((f) => ({
+                ...f,
+                // apiKey 传空串表示「保持原值」：按序号回填现有 key，避免前端不回显明文导致丢 key
+                apiKey: (typeof f?.apiKey === 'string' && f.apiKey !== '')
+                  ? f.apiKey
+                  : (existingFallbacks[Number(f?.index)]?.apiKey || ''),
+              }))
+            )
+          : undefined;
+
         const saved = await saveAiEngineConfig(
           {
             enabled: body.enabled,
@@ -240,6 +259,7 @@ export function createAdminAiRouter() {
             outputMode: body.outputMode,
             pointAdvice: body.pointAdvice || {},
             rangeAdvice: body.rangeAdvice || {},
+            ...(fallbacksInput ? { fallbacks: fallbacksInput } : {}),
           },
           {
             preserveApiKey: typeof body.apiKey !== 'string' || body.apiKey === '',

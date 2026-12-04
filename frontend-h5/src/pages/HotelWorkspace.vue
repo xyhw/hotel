@@ -35,6 +35,52 @@
         <!-- Tab1 概览：本店紧凑房型列表 + 竞争圈速览 -->
         <van-tab title="概览">
           <div class="tab-body">
+            <!-- AI 建议卡：首屏秒开（读缓存/规则版），可主动触发实时分析 -->
+            <div class="card advice-card" v-if="adviceCard">
+              <div class="section-head-row">
+                <div class="section-title">
+                  {{ adviceCard.isAi ? '🤖 AI 收益分析' : '📊 今日经营看板' }}
+                </div>
+                <van-button
+                  size="mini"
+                  plain
+                  type="primary"
+                  :loading="liveAdviceLoading"
+                  @click="runLiveAdvice"
+                >{{ liveAdviceLoading ? '分析中…' : '⚡ 实时分析' }}</van-button>
+              </div>
+
+              <div v-if="liveAdviceLoading" class="advice-progress">
+                正在结合最新竞对数据深度分析，AI 排队可能需要 1~3 分钟，请稍候…
+              </div>
+
+              <div class="advice-basis">
+                <span class="basis-pill" :class="{ live: adviceCard.isAi }">
+                  {{ adviceCard.isAi ? 'AI 生成' : '规则建议' }}
+                </span>
+                <span class="basis-text">{{ adviceCard.basisText }}</span>
+              </div>
+
+              <div class="advice-summary">{{ adviceCard.summary }}</div>
+
+              <div v-if="adviceCard.steps.length" class="advice-steps">
+                <div v-for="(st, i) in adviceCard.steps" :key="i" class="advice-step">
+                  <span class="step-idx">{{ ['①','②','③','④','⑤'][i] || (i + 1) }}</span>
+                  <span class="step-text">
+                    <b>{{ st.room }}</b>
+                    <template v-if="st.targetPrice"> → ¥{{ st.targetPrice }}</template>
+                    <template v-if="st.condition"><i class="step-cond">（{{ st.condition }}）</i></template>
+                  </span>
+                </div>
+              </div>
+
+              <div v-if="adviceCard.action && !adviceCard.steps.length" class="advice-action">
+                {{ adviceCard.action }}
+              </div>
+
+              <div v-if="adviceCard.watch" class="advice-watch">👀 观察哨：{{ adviceCard.watch }}</div>
+            </div>
+
             <div class="card">
               <div class="section-head-row">
                 <div class="section-title">本店房型与价格</div>
@@ -201,7 +247,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showConfirmDialog, showToast } from 'vant'
 import { getMonitorList, removeMonitor } from '../services/hotels'
 import { providerLabel } from '../utils/providers'
-import { getMonitorDetail, getMonitorStatus, getHistory, triggerRefresh, getLatestJob } from '../services/monitor'
+import { getMonitorDetail, getMonitorStatus, getHistory, triggerRefresh, getLatestJob, requestLiveAdvice } from '../services/monitor'
 import { currentHotelId as globalHotelId, setCurrentHotelId } from '../store/hotelContext'
 import HotelHeaderCard from '../components/HotelHeaderCard.vue'
 import HistoryTrend from '../components/HistoryTrend.vue'
@@ -442,11 +488,72 @@ function switchHotel(id: string) {
   if (currentHotelId.value === id) return
   currentHotelId.value = id
   setCurrentHotelId(id)
+  liveAdvice.value = null // 切店清空实时结果，避免张冠李戴
   loadCurrentDetail(id)
   // 历史数据随酒店切换失效，重置懒加载标记
   historyLoadedHotelId = ''
   historyRecords.value = []
   if (activeTab.value === 1) loadHistory(id)
+}
+
+// —— AI 建议卡（2026-10-31）——
+// 首屏直接展示 detail 里已算好的 rangeAdvice（毫秒级，绝不阻塞）；
+// 「⚡ 实时分析」才现场跑完整引擎链，结果覆盖展示（liveAdvice）。
+const liveAdvice = ref<any>(null)
+const liveAdviceLoading = ref(false)
+
+function formatBasisTime(iso?: string | null) {
+  if (!iso) return '基于近期综合数据'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '基于近期综合数据'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `基于 ${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())} 采集数据`
+}
+
+const adviceCard = computed(() => {
+  const live = liveAdvice.value
+  const base = live?.rangeAdvice || currentDetail.value?.rangeAdvice
+  if (!base) return null
+  const meta = live?.meta || {}
+  // AI 版判定：llmMeta.used 为真才算 AI 生成；否则是规则版兜底（绝不冒充）
+  const isAi = base?.llmMeta?.used === true
+  const steps = Array.isArray(base?.actionData?.steps) ? base.actionData.steps : []
+  return {
+    isAi,
+    summary: base?.summary || '',
+    action: base?.action || '',
+    steps,
+    watch: base?.actionData?.watch || '',
+    basisText: (() => {
+      if (meta.dataSourceText) return meta.dataSourceText
+      const fb = currentDetail.value?.dataFallbackFrom
+      if (fb) {
+        const [y, m, d] = String(fb).split('-')
+        return `今日尚未采集，展示 ${Number(m)}月${Number(d)}日 数据`
+      }
+      return formatBasisTime(currentDetail.value?.selectedSlot)
+    })(),
+  }
+})
+
+async function runLiveAdvice() {
+  const hotelId = currentHotelId.value || currentHotelId.value
+  if (!hotelId || liveAdviceLoading.value) return
+  liveAdviceLoading.value = true
+  try {
+    const res = await requestLiveAdvice(String(hotelId), 'today')
+    if (res?.ok) {
+      liveAdvice.value = res
+      const used = res?.rangeAdvice?.llmMeta?.used === true
+      showToast(used ? '实时分析完成' : 'AI 暂不可用，已展示规则建议')
+    } else {
+      showToast('实时分析失败，请稍后再试')
+    }
+  } catch (e: any) {
+    showToast(e?.message || '实时分析失败')
+  } finally {
+    liveAdviceLoading.value = false
+  }
 }
 
 // 拉当前酒店的今日详情（房型 + 竞争圈），detailRequestSeq + requestedHotelId 双重竞态防护 —— 照搬 Home.vue 模式
@@ -778,4 +885,18 @@ onMounted(() => {
 .picker-name { color: var(--text-strong); font-size: 14px; font-weight: 700; }
 .picker-meta { color: var(--text-muted); font-size: 12px; }
 .picker-check { color: var(--accent-primary); font-size: 18px; }
+
+.advice-card { border-left: 3px solid #2f54eb; }
+.advice-progress { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #f0f5ff; color: #2f54eb; font-size: 12px; line-height: 1.6; }
+.advice-basis { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; }
+.basis-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #f2f3f5; color: #666; }
+.basis-pill.live { background: #e8f5e9; color: #1b7a3d; }
+.basis-text { font-size: 11px; color: #98a2b3; }
+.advice-summary { font-size: 14px; font-weight: 600; line-height: 1.6; color: #1f2d3d; margin-bottom: 10px; }
+.advice-steps { display: flex; flex-direction: column; gap: 6px; }
+.advice-step { display: flex; gap: 6px; font-size: 13px; line-height: 1.6; }
+.step-idx { color: #2f54eb; font-weight: 700; }
+.step-cond { color: #98a2b3; font-style: normal; }
+.advice-action { font-size: 13px; line-height: 1.7; color: #444; }
+.advice-watch { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e4e7ec; font-size: 12px; color: #7a5c00; background: #fffbe6; padding: 8px; border-radius: 6px; }
 </style>

@@ -60,8 +60,10 @@ export function formatForFeishuCard(content) {
     .join('\n');
 }
 
-// 构造 interactive 卡片 payload（schema 2.0，markdown 元素）
-export function buildFeishuCardContent({ content, title } = {}) {
+// 构造 interactive 卡片 payload（schema 2.0，markdown 元素）。
+// buttons（2026-11-04 优化 3）：[{ text: '💰 今日房价', command: '价格' }]，非空时追加 body.actions
+//（tag=action 的 button 列表，value={command}，点击触发 card.action.trigger 事件）。
+export function buildFeishuCardContent({ content, title, buttons } = {}) {
   const text = formatForFeishuCard(String(content || ''));
   const lines = text.split('\n');
   let cardTitle = String(title || '').trim();
@@ -74,17 +76,32 @@ export function buildFeishuCardContent({ content, title } = {}) {
   const bodyLines = cardTitle === lines[0].replace(/\*\*([^*]*)\*\*/g, '$1').trim() ? lines.slice(1) : lines;
   const bodyText = bodyLines.join('\n').trim();
 
+  const safeButtons = (Array.isArray(buttons) ? buttons : [])
+    .filter((b) => b && String(b.text || '').trim() && String(b.command || '').trim())
+    .slice(0, 8) // 飞书单卡片按钮上限守护，超出截断
+    .map((b) => ({
+      tag: 'button',
+      text: { tag: 'plain_text', content: String(b.text).slice(0, 20) },
+      type: 'default',
+      value: { command: String(b.command) },
+    }));
+
+  const body = {
+    elements: bodyText
+      ? [{ tag: 'markdown', content: bodyText }]
+      : [{ tag: 'markdown', content: cardTitle.slice(0, 100) }],
+  };
+  if (safeButtons.length) {
+    body.actions = [{ tag: 'action', actions: safeButtons }];
+  }
+
   return {
     schema: '2.0',
     header: {
       title: { tag: 'plain_text', content: cardTitle.slice(0, 100) },
       template: 'blue',
     },
-    body: {
-      elements: bodyText
-        ? [{ tag: 'markdown', content: bodyText }]
-        : [{ tag: 'markdown', content: cardTitle.slice(0, 100) }],
-    },
+    body,
   };
 }
 
@@ -197,8 +214,8 @@ export async function sendFeishuUserText(target, { content } = {}, opts = {}) {
  * @param {object} payload { content: string, title?: string }
  * @param {object} [opts]
  */
-export async function sendFeishuUserMarkdown(target, { content, title } = {}, opts = {}) {
-  const card = buildFeishuCardContent({ content, title });
+export async function sendFeishuUserMarkdown(target, { content, title, buttons } = {}, opts = {}) {
+  const card = buildFeishuCardContent({ content, title, buttons });
   const contentStr = JSON.stringify(card);
   return postMessage(target, 'interactive', contentStr, opts);
 }

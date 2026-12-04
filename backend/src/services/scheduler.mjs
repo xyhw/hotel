@@ -53,6 +53,33 @@ export function ctripScheduleGateOk(hotelId, ctripSessionActive) {
   if (!isCtripHotelId(hotelId)) return true;
   return ctripSessionActive === true;
 }
+
+// 携程失效超期提醒（2026-11-05 方案 A：堵死「调度门静默黑洞」）
+// 背景：P1-e 调度门挡住入队后，失效通知的触发源（采集探出登录墙）也一并消失，
+//   expired 状态成永久黑洞——用户只在首次失效时收到过一次通知。
+// 修复：距上次失效通知超过 CTRIP_REMIND_INTERVAL_MS → 重新提醒（handleCtripLoginExpired
+//   内部 30min 防轰炸窗口仍有效，不会重复打扰；rebinding/active 不提醒）。
+export const CTRIP_REMIND_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * 判定该用户的携程失效会话是否应重新提醒。
+ * @param {object|null} sessionRow CtripSession lean 记录
+ * @param {number} now 当前时间戳 ms
+ * @returns {boolean}
+ */
+export function shouldRemindCtripExpired(sessionRow, now = Date.now()) {
+  const row = sessionRow;
+  if (!row) return false;
+  const status = String(row.status || '').trim();
+  if (status !== 'expired') return false; // rebinding 进行中/active 正常：不提醒
+  // 上次通知时间缺失时回退 updatedAt（会话创建/更新时间）
+  const lastTs = row.lastNotifyAt
+    ? new Date(row.lastNotifyAt).getTime()
+    : (row.updatedAt ? new Date(row.updatedAt).getTime() : 0);
+  if (!Number.isFinite(lastTs) || lastTs <= 0) return true; // 永远没通知过 → 提醒
+  return now - lastTs >= CTRIP_REMIND_INTERVAL_MS;
+}
+
 let cachedSchedulerConfig = null;
 let cachedSchedulerConfigAt = 0;
 const SCHEDULER_CONFIG_CACHE_MS = 30_000;
@@ -274,22 +301,47 @@ export async function runScheduledScrapeOnce() {
       ctripSessionActive = isCtripSessionActive(sessionRow);
       if (!ctripSessionActive) {
         console.log(`[scheduler] 用户 ${user._id} 携程会话非 active，本轮跳过携程酒店入队`);
+        // 超期提醒（2026-11-05 方案 A）：距上次失效通知超过 7 天 → 重新触发登录检查，
+        // 避免调度门把「探出失效→通知」链路挡死后用户永远不知道要重新扫码。
+        const firstCtripHotel = prodHotels.find((h) => isCtripHotelId(h.hotelId));
+        if (firstCtripHotel && shouldRemindCtripExpired(sessionRow, now)) {
+          console.log(`[scheduler] 用户 ${user._id} 携程失效超期，重新触发登录提醒`);
+          import('./ctripSessionService.mjs')
+            .then((m) => m.handleCtripLoginExpired({
+              userId: String(user._id),
+              hotelId: firstCtripHotel.hotelId,
+              code: 'CTRIP_LOGIN_WALL',
+            }))
+            .then((r) => {
+              if (r?.ok) console.log(`[scheduler] 携程失效提醒已发送 用户=${user._id} action=${r.rebind || r.skipped || 'ok'}`);
+              else console.warn(`[scheduler] 携程失效提醒未发出 用户=${user._id}: ${r?.error || r?.skipped || 'unknown'}`);
+            })
+            .catch((e) => console.error('[scheduler] 携程失效提醒异常:', e?.message || e));
+        }
       }
     }
 
     const hotelIds = prodHotels.map(h => h.hotelId);
+    // 间隔推进基准用 servedAt（本次数据交付给该用户的时间），不是 scrapedAt（供应商真实抓取时间）。
+    // 否则复用他人快照时「真实采集时间」仍是旧的，用户会被判定为一直未被服务而反复入队
+    //（2026-11-07：用户要求展示真实采集时间，同时按用户间隔推进，误差≤10 分钟）。
+    // 兼容历史记录：servedAt 缺失时回退 scrapedAt。
     const latestRecords = await ScrapeRecord.aggregate([
       { $match: { userId: user._id, hotelId: { $in: hotelIds } } },
-      { $sort: { scrapedAt: -1 } },
+      { $sort: { servedAt: -1, scrapedAt: -1 } },
       {
         $group: {
           _id: '$hotelId',
+          servedAt: { $first: '$servedAt' },
           scrapedAt: { $first: '$scrapedAt' },
         }
       }
     ]);
     const persistedLastMap = new Map(
-      latestRecords.map(r => [String(r._id), new Date(r.scrapedAt).getTime()])
+      latestRecords.map(r => [
+        String(r._id),
+        new Date(r.servedAt || r.scrapedAt).getTime(),
+      ])
     );
 
     let backedOffCount = 0;

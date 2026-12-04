@@ -24,6 +24,7 @@ export const INTENTS = [
     desc: '今日整体情况',
     implemented: true,
     primary: true,
+    linkHint: true, // 回执带免密深链（h5Links），菜单标 🔗
   },
   {
     key: 'price',
@@ -62,6 +63,7 @@ export const INTENTS = [
     desc: '周边竞对比价',
     implemented: true,
     primary: true,
+    linkHint: true,
   },
   {
     key: 'alerts',
@@ -72,16 +74,18 @@ export const INTENTS = [
     desc: '最近 5 条预警',
     implemented: true,
     primary: true,
+    linkHint: true,
   },
   {
     key: 'advice',
     group: 'query',
     label: 'AI建议',
     usage: '建议',
-    aliases: ['建议', 'AI建议', '怎么调价', '要不要涨'],
+    aliases: ['建议', 'AI建议', '怎么调价', '要不要涨', '实时建议', '实时分析', '最新建议', '重算'],
     desc: 'AI 调价建议',
     implemented: true,
     primary: true,
+    linkHint: true,
   },
   {
     key: 'advice_review',
@@ -92,6 +96,7 @@ export const INTENTS = [
     desc: '过去 30 天建议的方向命中率统计',
     implemented: true,
     primary: true,
+    linkHint: true,
   },
   {
     key: 'myhotels',
@@ -122,6 +127,7 @@ export const INTENTS = [
     desc: '接入本群',
     implemented: true,
     primary: true,
+    groupOnly: true, // 群专用指令：不出现在单聊菜单
   },
   {
     key: 'unbind',
@@ -132,6 +138,7 @@ export const INTENTS = [
     desc: '解除本群绑定',
     implemented: true,
     primary: true,
+    groupOnly: true,
   },
   {
     key: 'chat_hotels',
@@ -142,6 +149,7 @@ export const INTENTS = [
     desc: '本群门店列表',
     implemented: true,
     primary: true,
+    groupOnly: true,
   },
   {
     key: 'switch',
@@ -149,9 +157,11 @@ export const INTENTS = [
     label: '切换门店',
     usage: '切换 <序号>',
     aliases: ['切换', '切换门店', '换成', '选门店', '看门店'],
-    desc: '切换查询门店',
+    desc: '切换当前查询门店（单聊多店也可用）',
     implemented: true,
     primary: true,
+    // 2026-11-04：单聊多店账号也支持切换（原仅群聊 groupOnly）
+    groupOnly: false,
   },
   {
     key: 'notify_every',
@@ -209,6 +219,15 @@ export const INTENTS = [
     implemented: true,
   },
   {
+    key: 'nearby',
+    group: 'query',
+    label: '附近门店',
+    usage: '（直接发送「位置」）',
+    aliases: ['附近', '附近门店', '附近酒店', '附近的酒店'],
+    desc: '发送位置，看附近华住/锦江门店（各最多 10 家，按距离排序）',
+    implemented: true,
+  },
+  {
     key: 'hotel_add',
     group: 'setting',
     label: '添加酒店',
@@ -233,6 +252,7 @@ export const INTENTS = [
     usage: '添加竞对',
     aliases: ['添加竞对', '加竞对', '圈竞对'],
     desc: '列出周边候选分集团，回复序号即可加入（可多选；也可带关键词搜索）',
+    tip: '候选来自本店位置周边 10km；位置不准时可发位置消息或报最近一家华住系酒店名反查',
     implemented: true,
   },
   {
@@ -332,6 +352,57 @@ export function renderHelpText() {
 // 听不懂 / 只 @ 了一下:同一份指令清单,前面加一句原因。
 // Markdown 版式不再重复标题,原因句后接菜单。
 // 企微没有「被拉进群」事件,群里第一次被 @ 是能可靠发出菜单的时机。
+// 单聊帮助文案（2026-10-28 用户确认设计）：catalog 单一事实源，替换 commandRouter 硬编码。
+// 与群菜单的差异：
+//   ① 群专用指令（groupOnly）不出现，仅底部一行引导；
+//   ② 可跳转意图带 🔗 标记（回执带免密深链，点开即看）；
+//   ③ 「登录」独立成 🔑 网页版区（登录是正则指令不在 intent 体系，固定文案）；
+//   ④ 序号选店是单聊专属交互（全部门店列表带序号），置于查询区首位。
+// 显式 key 列表而非动态过滤：菜单行数可控、不受未来新增意图干扰。
+const SINGLE_QUERY_KEYS = [
+  'all_hotels', 'overview', 'price', 'future', 'stock',
+  'competitor', 'alerts', 'advice', 'advice_review', 'myhotels',
+];
+const SINGLE_SETTING_KEYS = [
+  'alert_setting', 'my_plan', 'scrape_now', 'hotel_add', 'hotel_remove',
+  'competitor_add', 'competitor_remove', 'profile_rename',
+];
+
+export function renderSingleHelpText() {
+  const byKey = new Map(INTENTS.map((it) => [it.key, it]));
+  const line = (key) => {
+    const it = byKey.get(key);
+    if (!it || !it.implemented || it.groupOnly) return '';
+    return `- ${it.usage} — ${it.desc}${it.linkHint ? ' 🔗' : ''}`;
+  };
+
+  const lines = ['**🤖 酒店助手 · 个人版**', ''];
+
+  lines.push('📊 **查询**');
+  lines.push('- 全部门店 — 一次看所有门店（带序号，回复序号或「序号+功能」查指定门店）');
+  for (const k of SINGLE_QUERY_KEYS) {
+    if (k === 'all_hotels') continue; // 已作为首行特殊展开
+    const l = line(k);
+    if (l) lines.push(l);
+  }
+
+  lines.push('', '⚙️ **设置**');
+  for (const k of SINGLE_SETTING_KEYS) {
+    const l = line(k);
+    if (l) lines.push(l);
+  }
+
+  lines.push('', '🔑 **网页版**');
+  lines.push('- 登录 — 免密进入网页版（24 小时内可重复点开）');
+
+  lines.push(
+    '',
+    '🔗 带 🔗 的指令，回执会带网页版直达链接，点开即看完整图表，无需登录',
+    '💡 绑定门店、切换门店等群指令，请在门店群内 @机器人 使用',
+  );
+  return lines.join('\n');
+}
+
 export function renderUnknownText(reason) {
   const menu = renderHelpText();
   if (!reason) return menu;

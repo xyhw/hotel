@@ -14,9 +14,23 @@ import {
 } from '../src/lib/ctrip-session.mjs';
 
 describe('ctrip-session 纯函数判定', () => {
-  it('inferLoginStateFromCookies 识别携程票据类 cookie', () => {
-    assert.equal(inferLoginStateFromCookies(['ticket', 'foo']), true);
-    assert.equal(inferLoginStateFromCookies(['MKT_Popup_Showed']), true);
+  it('inferLoginStateFromCookies 用真实登录票据判定（cticket/login_uid）', () => {
+    // 2026-10-28 实测真实 profile（data/ctrip-profile Cookies SQLite）：
+    // 已登录=ltticket(HttpOnly+持久)/login_uid 存在；未登录=只有访客类 cookie。
+    assert.equal(inferLoginStateFromCookies(['cticket', 'GUID']), true, 'cticket 是携程真正登录票据');
+    assert.equal(inferLoginStateFromCookies(['login_uid']), true, 'login_uid 存在即已登录');
+    assert.equal(inferLoginStateFromCookies(['login_type', 'login_uid']), true);
+
+    // 旧关键字（sifr/usersite2009/MKT_Popup_Showed）实测在真实 profile 中不存在，
+    // 保留会误判——严禁再用它们作为登录信号。
+    assert.equal(inferLoginStateFromCookies(['MKT_Popup_Showed']), false, '营销弹窗 cookie 不等于登录');
+    assert.equal(inferLoginStateFromCookies(['usersite2009']), false);
+    assert.equal(inferLoginStateFromCookies(['sifr']), false);
+
+    // 真实未登录 profile 的 cookie 集合（实测 LP 的 profile）
+    const visitorCookies = ['GUID', 'UBT_VID', '_RDG', '_RF1', '_RGUID', '_RSG', '_bfa', '_pd', 'w_lid'];
+    assert.equal(inferLoginStateFromCookies(visitorCookies), false, '访客 cookie 集合不得判为已登录');
+
     assert.equal(inferLoginStateFromCookies(['x', 'y']), false);
     assert.equal(inferLoginStateFromCookies([]), false);
   });
@@ -244,7 +258,7 @@ describe('ctrip-session 登录流程（注入 fake 浏览器）', () => {
     const res = await runCtripLoginFlow({
       headless: true,
       deps: {
-        launchPersistentContext: async () => makeFakeContext({ cookieNames: ['ticket'] }),
+        launchPersistentContext: async () => makeFakeContext({ cookieNames: ['cticket'] }),
         sendImage: async (buf, opts) => {
           sentImage = { buf, opts };
           return { success: true };
@@ -274,7 +288,7 @@ describe('ctrip-session 登录流程（注入 fake 浏览器）', () => {
       screenshot: async () => Buffer.from('qr-v2'),
       // 第二张码推出后（用户已拿到活码）才出现票据 cookie → 模拟扫码
       context: () => ({
-        cookies: async () => (sent.length >= 2 ? [{ name: 'ticket' }] : []),
+        cookies: async () => (sent.length >= 2 ? [{ name: 'cticket' }] : []),
       }),
     };
     const res = await runCtripLoginFlow({

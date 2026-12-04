@@ -25,8 +25,8 @@ describe('v2.0 scrape architecture contracts', () => {
     assert.equal(byName['高级大床房'].status, '充足');
     assert.equal(byName['商务双床房'].status, '售罄');
     assert.equal(byName['高级双床房'].status, '紧张');
-    // 空输入
-    assert.deepEqual(mod.buildRoomsStats([]), { rooms: [], minPrice: 0, avgPrice: 0, maxPrice: 0, soldOutRate: 0 });
+    // 空输入：无房型样本时售罄率为 null（无数据 ≠ 0% 售罄）
+    assert.deepEqual(mod.buildRoomsStats([]), { rooms: [], minPrice: 0, avgPrice: 0, maxPrice: 0, soldOutRate: null });
   });
 
   test('spawnCompetitorJob no longer short-circuits on snapshot nearby price', () => {

@@ -46,6 +46,9 @@ export const defaultAiAdvice = {
   temperature: 0.2,
   maxTokens: 800,
   timeoutMs: 8000,
+  // 2026-11-01：与 H5 管理后台对齐 —— 流式开关 + 备选引擎列表
+  stream: false,
+  fallbacks: [],
   fallbackToRules: true,
   outputMode: 'json',
   pointAdvice: { enabled: true, promptVersion: 'v1', cacheTtlSec: 0 },

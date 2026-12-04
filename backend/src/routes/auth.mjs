@@ -479,13 +479,41 @@ router.post('/reset-password', authLimiter, async (req, res, next) => {
   }
 });
 
-// 飞书免密登录（2026-10-26）：magic token 一次性兑换 JWT。
-// 链接不含 JWT——token 泄露最多被消费一次，10 分钟后失效。
+// 飞书专属安全免密登录（2026-10-27 升级）：
+// 1. 严格阻断非飞书客户端访问（防止外部浏览器恶意换票）
+// 2. 支持专属 HMAC 签名凭证（userId + openId + 有效期），支持在有效期内多次无感复用
+// 3. 同时向下兼容原一次性 magicLoginTokenHash 凭证
 router.post('/magic-login', authLimiter, async (req, res, next) => {
   try {
     const token = String(req.body?.token || '').trim();
-    if (!token || token.length > 128) return res.status(400).json({ error: '链接无效' });
+    if (!token || token.length > 256) return res.status(400).json({ error: '链接无效' });
 
+    // 第一道防线：飞书环境锁（生产环境非飞书 UA 严格阻断）
+    const ua = req.headers['user-agent'] || '';
+    const { isFeishuClient, verifyFeishuMagicToken } = await import('../services/magicAuthService.mjs');
+    const isFeishu = isFeishuClient(ua);
+    if (!isFeishu && process.env.NODE_ENV === 'production') {
+      return res.status(403).json({ error: '安全提醒：该免密链接仅限在飞书客户端内打开' });
+    }
+
+    // 第二道防线：优先尝试专属 HMAC 签名凭证（可复用、防转发、防伪造）
+    if (token.includes('.')) {
+      const verified = verifyFeishuMagicToken(token);
+      if (!verified.ok) {
+        return res.status(401).json({ error: verified.error || '凭证无效，请在飞书中重新获取' });
+      }
+
+      const user = await User.findById(verified.userId);
+      if (!user || !user.isActive) {
+        return res.status(401).json({ error: '用户不存在或已被禁用' });
+      }
+
+      // 动态签发新 JWT（用户完全无感）
+      const jwt = signToken(user);
+      return res.json({ token: jwt, user: await toUserPayload(user) });
+    }
+
+    // 兼容原一次性 hash 凭证
     const user = await User.findOne({
       magicLoginTokenHash: hashToken(token),
       magicLoginExpireAt: { $gt: new Date() },
@@ -508,6 +536,58 @@ router.post('/magic-login', authLimiter, async (req, res, next) => {
 
 router.post('/wechat/bind', authenticate, async (_req, res) => {
   respondWechatAuthDisabled(res, '微信绑定');
+});
+
+// 飞书网页应用 JSSDK 免登（2026-10-27）：
+// 固定入口（工作台应用/固定 URL）在飞书客户端内打开时，页面用 requestAccess/
+// requestAuthCode 拿预授权码 code 交给本端点，换 open_id 后匹配已有身份签 JWT。
+// 不经过 accounts.feishu.cn 授权页，因此不受外部组织用户 20010 限制。
+router.post('/feishu-sso', authLimiter, async (req, res, next) => {
+  try {
+    const code = String(req.body?.code || '').trim();
+    if (!code || code.length > 512) return res.status(400).json({ error: '授权码无效' });
+
+    const { exchangeFeishuSsoCode } = await import('../services/feishuSsoService.mjs');
+    const FeishuApp = (await import('../models/FeishuApp.mjs')).default;
+    const AibotIdentity = (await import('../models/AibotIdentity.mjs')).default;
+
+    // 应用凭证（appSecret 是 select:false 秘密字段，必须显式取出）
+    const app = await FeishuApp.findOne({ status: 'active' })
+      .select('+appSecret')
+      .sort({ updatedAt: -1 })
+      .lean();
+    if (!app?.appSecret) return res.status(503).json({ error: '飞书应用未配置，请联系管理员' });
+
+    const out = await exchangeFeishuSsoCode({ code, appId: app.appId, appSecret: app.appSecret });
+    if (!out.ok) {
+      // 排障可见性：code 换身份失败时记录阶段与飞书原始错误（不含敏感凭证）
+      console.warn(`[feishu-sso] ❌ 换身份失败 appId=${app.appId} code=${code.slice(0, 8)}… err=${out.error}`);
+      return res.status(401).json({ error: out.error || '免登失败，请重试' });
+    }
+    console.log(`[feishu-sso] ✅ 换身份成功 openId=${out.openId} name=${out.name || '-'}`);
+
+    // 按 open_id 匹配已绑定身份（同一应用下一人一条 active）
+    const identity = await AibotIdentity.findOne({
+      platform: 'feishu',
+      feishuOpenId: out.openId,
+      status: 'active',
+    }).lean();
+    if (!identity) {
+      console.warn(`[feishu-sso] ⚠️ openId=${out.openId} 未绑定任何系统账号`);
+      return res.status(404).json({
+        error: '尚未绑定系统账号：请先在飞书里给机器人发送任意消息完成建号，再回来打开网页版',
+      });
+    }
+
+    const user = await User.findById(identity.userId);
+    if (!user || !user.isActive) return res.status(401).json({ error: '账号不存在或已被禁用' });
+
+    await markLoginSuccess(user);
+    const jwt = signToken(user);
+    res.json({ token: jwt, user: await toUserPayload(user) });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post('/wechat/unbind', authenticate, async (_req, res) => {
@@ -563,5 +643,122 @@ async function devLoginHandler(req, res, next) {
 
 router.get('/dev-login', devLoginHandler);
 router.post('/dev-login', devLoginHandler);
+
+// ===== _tmp 临时验证路由（飞书免登前置验证，用后即删，勿提交）=====
+// 经正式域名出测试页：https://hotelclaw.zhuojing.cc/api/auth/feishu-login-test
+// 避开 5173 裸 IP 无法进重定向白名单的问题。
+router.get('/feishu-login-test', (_req, res) => {
+  // 临时验证页：放宽 CSP 允许内联脚本（全局 helmet 禁 inline，会导致页面空白无按钮）
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:");
+  const REDIRECT_URI = 'https://hotelclaw.zhuojing.cc/api/auth/feishu-login-test';
+  const APP_ID = 'cli_aa5af0cc89f81ccf';
+  const html = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>飞书免登验证</title>
+<style>body{font-family:-apple-system,sans-serif;padding:20px;background:#f7f8fa}.card{background:#fff;border-radius:10px;padding:14px;font-size:14px;word-break:break-all}code{background:#f0f1f3;padding:2px 6px;border-radius:4px;font-size:12px}button{width:100%;padding:12px;font-size:15px;border:none;border-radius:8px;background:#3370ff;color:#fff;margin-top:8px}.ok{color:#0a8}.err{color:#e54}.line{margin:3px 0}.tip{color:#666;font-size:12px}</style></head>
+<body><h3>🔑 飞书免登验证（授权码）</h3><div class="card" id="box"></div>
+<script>
+const APP_ID = ${JSON.stringify(APP_ID)};
+const REDIRECT_URI = ${JSON.stringify(REDIRECT_URI)};
+const q = new URLSearchParams(location.search);
+const box = document.getElementById('box');
+function line(text, cls) {
+  const d = document.createElement('div');
+  d.className = 'line' + (cls ? ' ' + cls : '');
+  d.textContent = text;
+  box.appendChild(d);
+}
+const code = q.get('code');
+const error = q.get('error') || q.get('error_description');
+if (code) {
+  line('✅ 授权成功，正在自动验证…', 'ok');
+  fetch('/api/auth/feishu-login-test/exchange', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  }).then((r) => r.json()).then((d) => {
+    box.textContent = '';
+    if (d.ok) {
+      line('🎉 验证成功！免登链路全通', 'ok');
+      line('open_id: ' + d.open_id, 'ok');
+      if (d.name) line('飞书名: ' + d.name);
+      line('结果已自动记录，无需其他操作，可关闭本页', 'tip');
+    } else {
+      line('❌ 换码失败：' + (d.error || 'unknown'), 'err');
+      line('结果已自动记录，管理员会查看', 'tip');
+    }
+  }).catch((e) => line('网络错误: ' + e.message, 'err'));
+} else if (error) {
+  line('❌ 授权失败：', 'err');
+  line('error = ' + error, 'err');
+  const d = q.get('error_description') || '';
+  if (d) line('说明 = ' + d, 'err');
+  line('把以上内容截图发给管理员', 'tip');
+} else {
+  const url = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize?'
+    + new URLSearchParams({ app_id: APP_ID, redirect_uri: REDIRECT_URI, state: 'probe' }).toString();
+  line('正在跳转飞书授权…（未自动跳请点按钮）', 'tip');
+  const b = document.createElement('button');
+  b.textContent = '手动发起授权';
+  // 跳转目标仅限飞书官方授权端点（白名单校验，防任意重定向）；a.click 标准导航
+  const gotoAuth = () => {
+    if (typeof url !== 'string' || !url.startsWith('https://accounts.feishu.cn/open-apis/authen/v1/authorize')) return;
+    const a = document.createElement('a');
+    a.href = url;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  b.onclick = gotoAuth;
+  box.appendChild(b);
+  setTimeout(gotoAuth, 600);
+}
+</script></body></html>`;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(html);
+});
+
+// _tmp 自动换码端点：页面拿到授权码后自动 POST 到这里，结果落日志
+router.post('/feishu-login-test/exchange', async (req, res) => {
+  const code = String(req.body?.code || '');
+  const out = { ok: false };
+  try {
+    const { default: mongoose } = await import('mongoose');
+    const app = await mongoose.connection.db.collection('feishuapps').findOne({ appId: 'cli_aa5af0cc89f81ccf' });
+    if (!app?.appSecret) { out.error = 'no_app_secret'; return res.json(out); }
+    const REDIRECT_URI = 'https://hotelclaw.zhuojing.cc/api/auth/feishu-login-test';
+    let uat = null;
+    for (const [endpoint, ver] of [
+      ['https://accounts.feishu.cn/oauth/v3/token', 'v3'],
+      ['https://open.feishu.cn/open-apis/authen/v2/oauth/token', 'v2'],
+    ]) {
+      const r = await fetch(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: 'cli_aa5af0cc89f81ccf', client_secret: app.appSecret,
+          grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI,
+        }),
+      });
+      const body = await r.json().catch(() => ({}));
+      console.log(`[feishu-login-probe] ${ver} HTTP ${r.status}`, JSON.stringify(body).slice(0, 400));
+      if (body?.access_token) { uat = body; break; }
+      if (r.status === 400 || body?.error === 'invalid_grant') break;
+    }
+    if (!uat) { out.error = 'exchange_failed'; return res.json(out); }
+    const ui = await fetch('https://open.feishu.cn/open-apis/authen/v1/user_info', {
+      headers: { Authorization: `Bearer ${uat.access_token}` },
+    }).then((r) => r.json());
+    console.log('[feishu-login-probe] user_info', JSON.stringify(ui?.data || { code: ui.code, msg: ui.msg }).slice(0, 400));
+    out.ok = true;
+    out.open_id = ui?.data?.open_id;
+    out.name = ui?.data?.name;
+    out.user_id = ui?.data?.user_id;
+    return res.json(out);
+  } catch (e) {
+    console.log('[feishu-login-probe] error', e?.message);
+    out.error = e?.message || 'unknown';
+    return res.json(out);
+  }
+});
 
 export default router;

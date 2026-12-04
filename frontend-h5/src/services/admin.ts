@@ -204,6 +204,38 @@ export async function getAiAdviceConfig() {
   return res.data
 }
 
+export interface AiFallbackEngine {
+  provider?: string
+  baseUrl: string
+  model: string
+  apiKey?: string // 留空 = 保持后台已存的原值
+  timeoutMs?: number | null // 留空 = 继承主配置
+  maxTokens?: number | null
+}
+
+export interface AiAdviceEnginePayload {
+  enabled: boolean
+  provider: string
+  model: string
+  baseUrl: string
+  apiKey?: string // 留空 = 保持已存原值
+  temperature: number
+  maxTokens: number
+  timeoutMs: number
+  stream: boolean
+  fallbackToRules: boolean
+  outputMode: string
+  fallbacks: AiFallbackEngine[]
+  // 建议类型子配置（promptVersion 不在此处传，保留后台值）
+  pointAdvice: { enabled: boolean; cacheTtlSec: number }
+  rangeAdvice: { enabled: boolean; cacheTtlSec: number }
+}
+
+export async function saveAiAdviceConfig(payload: AiAdviceEnginePayload) {
+  const res = await http.post('/api/admin/ai-advice-config', payload)
+  return res.data
+}
+
 export async function getAiRuleConfig() {
   const res = await http.get('/api/admin/ai-rule-config')
   return res.data

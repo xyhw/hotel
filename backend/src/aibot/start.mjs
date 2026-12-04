@@ -4,6 +4,8 @@
 // 与 backend 同库不同进程;长连接只在本进程建立(backend 绝不自建,否则会被新连接踢掉)。
 
 import 'dotenv/config';
+// 临时目录防护：本进程会启动浏览器采集，必须在任何浏览器模块之前执行
+import '../util/tmpdirGuard.mjs';
 import { connectDB } from '../config/db.mjs';
 import { getAibotPool } from './connectionPool.mjs';
 import { createDaemon } from './daemon.mjs';

@@ -31,3 +31,9 @@ backend/data/ctrip-scrape/
 yaduo/
 # 临时 e2e 脚本(tc_*.mjs 约定不入库)
 tc_*.mjs
+
+# 临时诊断脚本（_ 前缀约定，可能含 openId 等标识符，不入库）
+backend/scripts/_*.mjs
+# 部署快照产物（含 tar.gz 打包与某日构建快照目录，属发布物非源码）
+deploy/*.tar.gz
+deploy/hotelclaw-h5-snapshot-*/

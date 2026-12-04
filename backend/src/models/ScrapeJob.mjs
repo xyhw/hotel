@@ -8,10 +8,10 @@ const ScrapeJobSchema = new mongoose.Schema({
   hotelId:   { type: String, required: true, index: true },
   hotelName: { type: String, default: '' },
 
-  // 触发来源：monitor_add=加入监控时立即采集 | manual=用户手动 | scheduler=定时调度 | future7d=未来7天定时任务 | competitor=主采成功后派生的竞争圈采集
+  // 触发来源：monitor_add=加入监控时立即采集 | manual=用户手动 | scheduler=定时调度 | future7d=未来7天定时任务 | competitor=主采成功后派生的竞争圈采集 | report-pre-scrape=日报前保障采集
   source: {
     type: String,
-    enum: ['monitor_add', 'manual', 'scheduler', 'future7d', 'competitor'],
+    enum: ['monitor_add', 'manual', 'scheduler', 'future7d', 'competitor', 'report-pre-scrape'],
     required: true,
     index: true,
   },
@@ -34,8 +34,21 @@ const ScrapeJobSchema = new mongoose.Schema({
   // 父 job：竞争圈/future7d job 关联的主采 job
   parentJobId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeJob', default: null },
 
-  // 竞争圈 job 采的竞争酒店 hotelId 列表（一个 job 采 3 家）
+  // 竞争圈 job 采的竞争酒店 hotelId 列表（一个 job 采多家）
   competitorHotelIds: { type: [String], default: [] },
+  // 竞对逐家结果：整体 job status 不能代替每家采集状态
+  competitorResults: [{
+    hotelId: { type: String, required: true },
+    hotelName: { type: String, default: '' },
+    status: {
+      type: String,
+      enum: ['pending', 'success', 'no_price', 'failed', 'stale'],
+      required: true,
+    },
+    observedAt: { type: Date, default: null },
+    minPrice: { type: Number, default: null },
+    errorCode: { type: String, default: '' },
+  }],
 
   // 共享主采时，子任务写回对应订阅用户自己的 ScrapeRecord
   targetScrapeRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScrapeRecord', default: null },

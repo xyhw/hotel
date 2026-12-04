@@ -52,7 +52,12 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  if (to.path === '/login' || to.path === '/reset-password' || to.path === '/verify-email') return true
+  if (
+    to.path === '/login' ||
+    to.path === '/reset-password' ||
+    to.path === '/verify-email' ||
+    to.path === '/auth/callback'
+  ) return true
   const token = localStorage.getItem('token')
   if (!token) {
     return { path: '/login', query: { redirect: to.fullPath } }

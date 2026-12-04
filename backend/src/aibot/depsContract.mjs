@@ -21,6 +21,9 @@ export const REQUIRED_BUSINESS_DEPS = [
   'getMonitorCompetitors',
   'getCompetitorCandidates',
   'updateCompetitors',
+  // 附近门店（飞书位置消息 + 店名锚点）
+  'searchNearbyHotels',
+  'resolveNearbyAnchor',
   // 单店数据
   'getTodayPrice',
   'getOverview',

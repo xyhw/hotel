@@ -993,6 +993,28 @@ export class HotelScraper {
   }
 
   async fetchWithRetry(hotel, checkInDate, checkOutDate, maxRetries = 2) {
+    // H1 华住冷却短路（2026-11-05）：主备通道全在冷却 → 直接快速失败，
+    // 不进 fetchHotelData/retryWithBackoff（省通道延迟 2-4.5s + stageErrors 组装 + 空转）。
+    // 上层 job 记 failed 后由下轮调度再试；单通道冷却时不短路（让链路自然降级到 legacy）。
+    if (String(normalizeProviderContext(hotel).providerId) === 'huazhu') {
+      const hzGates = [
+        this._checkChannelAvailability('hz_v2'),
+        this._checkChannelAvailability('hz_legacy'),
+      ];
+      if (!hzGates.some((g) => g.ok)) {
+        logger.warn(`[${hotel?.name || 'huazhu'}] 双通道冷却中，短路快速失败（不进通道尝试）`);
+        const err = ensureError(`huazhu_all_channels_cooldown: ${hzGates.map((g) => g.reason).join(' | ')}`, {
+          code: 'CHANNEL_COOLDOWN',
+          channelUsed: 'hz_v2+hz_legacy',
+          channelChain: ['HUAZHU_V2', 'HUAZHU_LEGACY'],
+          cooldownHit: true,
+          failureCode: 'CHANNEL_COOLDOWN',
+          retryableBeforeSend: false,
+          channelAttempted: false,
+        });
+        throw err;
+      }
+    }
     try {
       const data = await retryWithBackoff(
         async () => {

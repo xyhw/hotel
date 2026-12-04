@@ -229,10 +229,13 @@ export async function recordCtripVerification(userId, result, deps = {}) {
   const normalized = ['ok', 'login_wall', 'no_session'].includes(result) ? result : '';
   if (!uid || !normalized) return null;
   const now = deps.now ? new Date(deps.now()) : new Date();
+  const $set = { lastVerifiedAt: now, lastVerifiedResult: normalized };
+  // 采集成功 → 可疑失败计数清零（网络抖动误报自愈）
+  if (normalized === 'ok') $set.suspiciousFailCount = 0;
   try {
     return await sessionModel.findOneAndUpdate(
       { userId: uid },
-      { $set: { lastVerifiedAt: now, lastVerifiedResult: normalized } },
+      { $set },
       { new: true },
     );
   } catch (err) {
@@ -275,6 +278,79 @@ export async function claimLegacySystemProfile(userId, deps = {}) {
     );
     return { ok: true, session: { userId: uid, profileDir: row.profileDir, status: row.status } };
   } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+// ---- 可疑失败计数 → 主动探测 → 确认才自动重绑（2026-10-28）----
+// 背景：登录态失效时携程常表现为「房态接口 35s 不返回」（TIMEOUT）而非显式登录墙，
+// authCode 为空 → 下方 handleCtripLoginExpired 永不触发（历史日志零触发实锤）。
+// 策略：连续可疑失败达到阈值（默认 3）→ checkCtripLoginState 主动探测一次：
+//   login_wall → 走 handleCtripLoginExpired（复用防轰炸/单飞/全局锁）；
+//   logged_in → 计数清零（网络抖动不误伤）；采集成功（recordCtripVerification 'ok'）也清零。
+// 阈值前的失败只计数，零额外成本；探测异常则保留计数下次重试。
+export async function handleCtripSuspiciousFailure({ userId, hotelId, code: _code } = {}, deps = {}) {
+  const uid = String(userId ?? '').trim();
+  if (!uid) return { ok: false, skipped: 'no_user' };
+  const sessionModel = deps.sessionModel || CtripSession;
+  const threshold = Number(deps.suspiciousThreshold ?? 3);
+  const probeLoginState = deps.probeLoginState; // 生产默认懒加载 checkCtripLoginState
+  const handleLoginExpired = deps.handleLoginExpired; // 生产默认懒加载本模块 handleCtripLoginExpired
+
+  try {
+    // 会话状态为 rebinding/expired 时不再计数（重绑中/已标失效，解析器 fail-fast）。
+    // 兼容写法：生产 mongoose 返回 query（有 .lean），测试桩可能直接返回对象/null。
+    let record = null;
+    try {
+      const q = sessionModel.findOne({ userId: uid });
+      record = await (typeof q?.lean === 'function' ? q.lean() : q);
+    } catch {
+      record = null;
+    }
+    if (record && record.status !== 'active') {
+      return { ok: true, action: 'skipped_not_active' };
+    }
+
+    const updated = await sessionModel.findOneAndUpdate(
+      { userId: uid },
+      { $inc: { suspiciousFailCount: 1 } },
+      { new: true, upsert: true },
+    );
+    const count = Number(updated?.suspiciousFailCount || 1);
+
+    if (count < threshold) {
+      return { ok: true, action: 'counted', count };
+    }
+
+    // 达阈值：主动探测登录态（真实起浏览器看门禁，不是猜）
+    const probe = probeLoginState
+      ? await probeLoginState({ userId: uid }).catch(() => null)
+      : await (async () => {
+          const { checkCtripLoginState } = await import('../lib/ctrip-session.mjs');
+          return checkCtripLoginState({ userId: uid }).catch(() => null);
+        })();
+
+    if (!probe || probe.state !== 'login_wall') {
+      if (probe && probe.state === 'logged_in') {
+        // 登录态正常：网络抖动误报，清零
+        await sessionModel
+          .findOneAndUpdate({ userId: uid }, { $set: { suspiciousFailCount: 0 } }, { new: true })
+          .catch(() => {});
+        return { ok: true, action: 'probe_ok_reset' };
+      }
+      // 探测失败/状态不明：保留计数，下轮可疑失败再试
+      console.warn(`[ctrip-session] 用户 ${uid} 连续 ${count} 次可疑失败，探测未确认登录墙（${probe?.state || 'probe_failed'}），计数保留`);
+      return { ok: true, action: 'probe_error', count };
+    }
+
+    // 探测确认登录墙 → 记录权威结果并触发自动重绑（复用完整防护链）
+    await recordCtripVerification(uid, 'login_wall', { sessionModel }).catch(() => {});
+    const expired = handleLoginExpired
+      ? await handleLoginExpired({ userId: uid, hotelId, code: 'CTRIP_LOGIN_WALL' })
+      : await handleCtripLoginExpired({ userId: uid, hotelId, code: 'CTRIP_LOGIN_WALL' });
+    return { ok: true, action: 'rebind_started', expired };
+  } catch (err) {
+    console.error(`[ctrip-session] 可疑失败处理异常(userId=${uid}):`, err?.message || err);
     return { ok: false, error: err?.message || String(err) };
   }
 }

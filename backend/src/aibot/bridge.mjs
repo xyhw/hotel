@@ -3,6 +3,7 @@
 // 通过 127.0.0.1 HTTP 把「群/单聊主动推送」委托给持有连接的 daemon 进程。
 // 安全：仅绑定回环地址；配置 AIBOT_BRIDGE_TOKEN 后强制校验（生产推荐）。
 import http from 'node:http';
+import { isWecomAibotPaused } from './channelGate.mjs';
 
 export const BRIDGE_DEFAULT_PORT = 3011;
 
@@ -50,6 +51,11 @@ export function startBridge({
     }
 
     const { botId, target, content, kind, imageBase64, filename } = body || {};
+    // 企微通道出站总闸（2026-11-08 用户发现暂停后仍在发）：通道暂停时拒绝一切出站
+    // （告警卡片/播报/日报全走此桥）；调用方按 ok:false 回落 webhook（webhook 同关 → 静默）。
+    if (await isWecomAibotPaused()) {
+      return json(res, 200, { ok: false, code: 'channel_disabled', error: '企微通道已暂停' });
+    }
     if (!botId || !target) {
       return json(res, 200, { ok: false, error: 'botId/target 必填' });
     }

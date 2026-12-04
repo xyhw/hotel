@@ -197,6 +197,41 @@ function mapSearchRow(row = {}, cityMeta = {}) {
   };
 }
 
+// 华住多环探测半径（度）：0.5km / 2km / 5km 三档（纬度 1 度 ≈ 111km）。
+// 最外环必须到 5km 量级——华住 Poi 搜索是「吸附最近商圈」而非半径检索，
+// 大环能激活远处不同商圈的索引，是召回完整性的关键（实测单点 10 家 → 25 点 35 家）。
+export const HZ_PROBE_RING_DEGREES = [0.0045, 0.018, 0.045];
+
+// 华住 Poi 搜索多环探测网格：中心 + 三环（0.5/2/5km）各八方向，共 25 点。
+// 单点查询会被 API 截到最近 10 家，且 pageNo/pageSize/areaCode/keyword 全部被忽略，
+// 唯一能改变结果集的入参就是探测坐标本身 → 多环分片是突破 10 家上限的唯一手段。
+export function buildMultiRingProbePoints(lat, lng) {
+  // 注意 Number(null)===0 陷阱：必须先判 null/undefined 再走 Number 转换
+  const latIsBlank = lat == null || (typeof lat === 'string' && !lat.trim());
+  const lngIsBlank = lng == null || (typeof lng === 'string' && !lng.trim());
+  const latParsed = latIsBlank ? null : toNumberOrNull(lat);
+  const lngParsed = lngIsBlank ? null : toNumberOrNull(lng);
+  // 非法坐标退化为全零网格（不叠加环偏移，避免探到无意义的坐标）
+  if (latParsed == null || lngParsed == null) {
+    return Array.from({ length: 1 + HZ_PROBE_RING_DEGREES.length * 8 }, () => [0, 0]);
+  }
+  const latNum = latParsed;
+  const lngNum = lngParsed;
+  const points = [[latNum, lngNum]];
+  for (const d of HZ_PROBE_RING_DEGREES) {
+    points.push(
+      [latNum + d, lngNum], [latNum - d, lngNum],
+      [latNum, lngNum + d], [latNum, lngNum - d],
+      [latNum + d, lngNum + d], [latNum + d, lngNum - d],
+      [latNum - d, lngNum + d], [latNum - d, lngNum - d],
+    );
+  }
+  return points;
+}
+
+// 向后兼容别名（旧调用点/测试引用 buildPoiProbePoints）
+export const buildPoiProbePoints = buildMultiRingProbePoints;
+
 export const huazhuProvider = {
   id: 'huazhu',
   capabilities: ['search', 'nearby'],
@@ -376,50 +411,58 @@ export const huazhuProvider = {
     const limit = Math.max(1, Number(options.limit) || 10);
     const rows = [];
     const seenHotelIds = new Set();
-    let pageNo = 1;
-    const maxPages = Math.ceil(200 / pageSize);
+    // 华住 Poi 搜索单点只返回最近 10 家，且 pageNo/pageSize/areaCode/keyword 实测全部被
+    // 服务端忽略——唯一能改变结果集的入参是探测坐标本身。故用多环网格（中心 + 0.5/2/5km
+    // 三环八方向，共 25 点）分片探测后合并去重。
+    // 实测（郑州高新区）：单点 6 家（10km 内）→ 25 点 14 家，找回 0.8km 的近店与桔子/全季。
+    const probePoints = options.singlePoint
+      ? [[latNum, lngNum]]
+      : buildMultiRingProbePoints(latNum, lngNum);
+    const probeName = trimString(options.poiName || '用户位置');
+    // 分批并发（每批 8 个）——全并发 25 请求实测会触发偶发失败，分批后 0 失败且仍在 2s 内。
+    const BATCH_SIZE = Math.max(1, Number(options.probeBatchSize) || 8);
 
-    while (rows.length < limit && pageNo <= maxPages) {
-      const page = await huazhuApi.searchHotelsPage({
-        keyword: '',
-        cityName: safeCityName,
-        cityId: safeCityId,
-        checkIn: today,
-        checkOut: tomorrow,
-        pageSize,
-        pageNo,
-        searchDicts: [{
-          key: 'Poi',
-          value: `${latNum},${lngNum}`,
-          name: trimString(options.poiName || '用户位置'),
-        }],
+    const mapProbeRows = (currentPageRows) => currentPageRows
+      .map((row) => {
+        const mapped = mapSearchRow(row, cityMeta);
+        const rowLat = toNumberOrNull(mapped.lat);
+        const rowLng = toNumberOrNull(mapped.lng);
+        const calculatedDistance = rowLat != null && rowLng != null
+          ? calculateDistance(latNum, lngNum, rowLat, rowLng)
+          : huazhuApi.parseHuazhuDistanceMeters(row.distanceText || row.distance || '');
+
+        return {
+          ...mapped,
+          distance: calculatedDistance,
+          geoSearchMode: 'poi',
+        };
+      })
+      .filter((row) => row.hotelId && row.name)
+      .filter((row) => row.distance == null || row.distance <= maxDistanceMeters)
+      .filter((row) => {
+        if (seenHotelIds.has(row.hotelId)) return false;
+        seenHotelIds.add(row.hotelId);
+        return true;
       });
-      const currentPageRows = Array.isArray(page.rows) ? page.rows : [];
-      const mappedRows = currentPageRows
-        .map((row) => {
-          const mapped = mapSearchRow(row, cityMeta);
-          const rowLat = toNumberOrNull(mapped.lat);
-          const rowLng = toNumberOrNull(mapped.lng);
-          const calculatedDistance = rowLat != null && rowLng != null
-            ? calculateDistance(latNum, lngNum, rowLat, rowLng)
-            : huazhuApi.parseHuazhuDistanceMeters(row.distanceText || row.distance || '');
 
-          return {
-            ...mapped,
-            distance: calculatedDistance,
-            geoSearchMode: 'poi',
-          };
-        })
-        .filter((row) => row.hotelId && row.name)
-        .filter((row) => row.distance == null || row.distance <= maxDistanceMeters)
-        .filter((row) => {
-          if (seenHotelIds.has(row.hotelId)) return false;
-          seenHotelIds.add(row.hotelId);
-          return true;
-        });
-      rows.push(...mappedRows);
-      if (currentPageRows.length === 0) break;
-      pageNo += 1;
+    for (let i = 0; i < probePoints.length; i += BATCH_SIZE) {
+      const batch = probePoints.slice(i, i + BATCH_SIZE);
+      const pages = await Promise.all(batch.map(([probeLat, probeLng]) => (
+        huazhuApi.searchHotelsPage({
+          keyword: '',
+          cityName: safeCityName,
+          cityId: safeCityId,
+          checkIn: today,
+          checkOut: tomorrow,
+          pageSize,
+          pageNo: 1,
+          searchDicts: [{ key: 'Poi', value: `${probeLat},${probeLng}`, name: probeName }],
+        }).catch(() => ({ rows: [] }))
+      )));
+      for (const page of pages) {
+        rows.push(...mapProbeRows(Array.isArray(page?.rows) ? page.rows : []));
+      }
+      if (rows.length >= limit) break;
     }
 
     return rows

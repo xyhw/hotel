@@ -2,6 +2,7 @@ import { getActiveProviders } from './scrapeProviders/registry.mjs';
 import { getProviderLabel, normalizeProviderId } from './providerCatalog.mjs';
 import { calculateDistance, formatDistance } from '../utils/geo.mjs';
 import { searchNearby } from './hotelSearch.mjs';
+import { resolveCityFromCoords } from '../utils/geoCityResolver.mjs';
 
 // 竞争圈跨品牌支持的品牌集合（显式声明，不依赖 SCRAPE_SEARCH_PROVIDERS 环境变量）
 const CROSS_BRAND_PROVIDER_IDS = ['jinjiang', 'huazhu'];
@@ -104,10 +105,16 @@ export async function searchGeoHotels(lat, lng, city = '', options = {}) {
   const latNum = toFiniteNumberOrNull(lat);
   const lngNum = toFiniteNumberOrNull(lng);
   const safeRadius = Number(options.radiusKm) > 0 ? Number(options.radiusKm) : 3;
-  const safeCity = String(city || '').trim();
+  let safeCity = String(city || '').trim();
   const safeCityCode = String(options.cityCode || '').trim();
+  // 纯坐标反查：调用方只有经纬度没有城市名时，由坐标定位最近地级市。
+  // 华住 geo 搜索强依赖城市名（resolveCityByName），缺城市时历史行为是静默返回空——反查兜住这个空态。
+  if (!safeCity && !safeCityCode && latNum != null && lngNum != null) {
+    const resolved = resolveCityFromCoords(latNum, lngNum);
+    if (resolved) safeCity = resolved.cityName;
+  }
   const providerIds = options.providerId ? [String(options.providerId).trim()] : options.providerIds;
-  const providers = getActiveProviders(providerIds);
+  const providers = options.providers || getActiveProviders(providerIds);
   const errors = [];
   const rows = [];
 

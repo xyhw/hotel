@@ -6,6 +6,7 @@ import AibotBinding from '../models/AibotBinding.mjs';
 import AibotBot from '../models/AibotBot.mjs';
 import OperationLog from '../models/OperationLog.mjs';
 import ScrapeRecord from '../models/ScrapeRecord.mjs';
+import * as notifyChannels from './notifyChannels.mjs';
 import MonitorList from '../models/MonitorList.mjs';
 import { sendWecomBotMarkdown, frontendUrl } from './wecomBotService.mjs';
 import { renderForChannel, formatForAibot } from './wecomFormat.mjs';
@@ -17,6 +18,8 @@ export const SCRAPE_NOTIFY_MODES = ['every', 'daily', 'alerts_only'];
 function defaultDeps() {
   return {
     findUser: async (userId) => User.findById(userId).lean(),
+    // 企微通道暂停开关（2026-11-05 拍板）：生产默认实现读后台配置；停用→群播报通道全部停发
+    isChannelEnabled: (code) => notifyChannels.isChannelEnabled(code),
     findActiveBindingByHotel: async (userId, hotelId) => {
       const b = await AibotBinding.findOne({
         userId,
@@ -104,6 +107,13 @@ export function shanghaiDayStart(date = new Date()) {
 //   TypeError 刷屏；合并后部分注入安全。）
 export async function resolveReportChannel(user, hotelId, deps = {}) {
   const d = { ...defaultDeps(), ...deps };
+  // 企微通道暂停开关（2026-11-05 拍板）：后台关闭 wecom_webhook → 群播报通道全部停发；
+  // deps 未注入时视为启用（降级兼容，与 alertService 同口径）。
+  let channelGateOk = true;
+  if (typeof d.isChannelEnabled === 'function') {
+    try { channelGateOk = (await d.isChannelEnabled('wecom_webhook')) === true; } catch { channelGateOk = true; }
+  }
+  if (!channelGateOk) return null;
   // 通道1（优先）：群绑定且绑定了长连接机器人（有 chatid 可主动推+可被回复）
   const binding = await d.findActiveBindingByHotel(user._id, hotelId);
   if (binding && binding.chatid) {
@@ -257,7 +267,6 @@ export async function fireScrapeReport(userId, hotelId, deps = defaultDeps(), re
       ? ((await deps.findActiveIdentities(userId)) || [])
       : [(typeof deps.findActiveIdentity === 'function' ? await deps.findActiveIdentity(userId) : null)].filter(Boolean);
     const identities = identitiesRaw.filter((id) => (id?.botId && id?.wecomUserid) || (id?.appId && id?.openId));
-    const identity = identities[0] || null;
     // 单聊腿推送条件：仅 every（每采推）；daily 由区级日报 digest 承担；alerts_only 不推。
     // 群腿（channel）不再受个人频率开关限制 —— 群是团队共享面板，有绑定即每次推。
     const wantSingle = Boolean(identities.length && mode === 'every');

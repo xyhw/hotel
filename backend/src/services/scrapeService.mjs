@@ -13,7 +13,9 @@ import { normalizeProviderDistanceMeters } from './providerDistance.mjs';
 import dayjs from 'dayjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
 import { getUserEntitlements } from './entitlements.mjs';
+import User from '../models/User.mjs';
 import { extractSignalsFromFuturePrices, extractPriceSignals, extractHistoricalPatterns, reviewPastAdvice, extractCompetitorProfiles, extractRoomTierSignals, extractHolidaySignal } from './adviceCore.mjs';
+import { buildAdviceForecast } from './adviceForecast.mjs';
 
 const SCRAPE_TASK_TIMEOUT_MS = Math.max(10_000, Number(process.env.SCRAPE_TASK_TIMEOUT_MS || 90_000));
 const SCHEDULER_RETRY_MAX = Math.max(0, Number(process.env.SCHEDULER_RETRY_MAX || 0));
@@ -609,12 +611,48 @@ export function buildAiAdvice(records, snapshot = {}) {
   ];
   const summary = `近 7 天均价 ¥${avg}。${summaryParts.filter(Boolean).join('，')}。`;
 
+  // 预测层（2026-10-30）：决策参谋不只说「今天怎样」，还要说「接下来会怎样」。
+  // 只做有数据支撑的价格预测与竞对反应预测；需求/收益预测缺订单数据，恒为 null。
+  const forecastSelfHistory = (() => {
+    const dayLast = new Map();
+    for (const r of history) {
+      const p = Number(r?.minPrice);
+      if (p > 0 && r?.date) dayLast.set(r.date, p);
+    }
+    return [...dayLast.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, minPrice]) => ({ date, minPrice }));
+  })();
+  // 预测区间用「日级」波动率：上面 volatility 是日内多次采集的波动，
+  // 用来定「某一天的价格预测区间」会把日内早晚降价也当成日间不确定，区间失真变宽。
+  const dailyVolatility = (() => {
+    const vals = forecastSelfHistory.map((x) => x.minPrice).filter((v) => v > 0);
+    if (vals.length < 5) return null;
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    if (!(mean > 0)) return null;
+    const variance = vals.reduce((s, v) => s + (v - mean) ** 2, 0) / vals.length;
+    return (Math.sqrt(variance) / mean) * 100;
+  })();
+  const forecast = buildAdviceForecast({
+    todayPrice: last || avg,
+    today: records[records.length - 1]?.date || null,
+    horizonDays: 7,
+    futurePrices: snapshot.futurePrices || [],
+    selfHistory: forecastSelfHistory,
+    dowProfile: hist.dowProfile,
+    marketTrendPct: ps.marketTrendPct,
+    volatility: dailyVolatility ?? volatility,
+    direction: actionData.direction,
+    competitorProfiles: competitorProfiles.profiles,
+  });
+
   const advice = {
     summary,
     trend,
     inventory,
     action,
     actionData,
+    forecast,
     generatedAt: new Date(),
     sampleCount: records.length,
     basis: {
@@ -863,11 +901,46 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
     }
 
     const scraper = await getScraper();
+    const competitorResults = [];
     for (const n of nearby) {
-      if (n.minPrice != null && Number(n.minPrice) > 0) continue;
-      if (!n.hotelId) continue;
-      try {
-        const nr = await scraper.fetchWithRetry(
+      const competitorId = String(n.hotelId || '');
+      if (!competitorId) continue;
+      const knownPrice = Number(n.minPrice);
+      const hasKnownPrice = Number.isFinite(knownPrice) && knownPrice > 0;
+      const outcome = {
+        hotelId: competitorId,
+        hotelName: n.name || '',
+        status: hasKnownPrice ? 'success' : 'pending',
+        observedAt: hasKnownPrice ? new Date() : null,
+        minPrice: hasKnownPrice ? knownPrice : null,
+        errorCode: '',
+      };
+      if (!hasKnownPrice) {
+        try {
+          // 统一采集快照门（2026-11-07）：竞对店在窗口内已被任何主店/用户采过 → 直接复用。
+          // 竞采是重复浪费最大的一层（实测单竞对店 294 次/天、整体 55x 重复）。
+          let reusedRooms = null;
+          try {
+            const gate = await import('./scrapeFreshnessGate.mjs');
+            const windowMin = await gate.getFreshnessWindowMin();
+            const fresh = await gate.findFreshSnapshot(n.hotelId, { windowMin });
+            if (fresh && Array.isArray(fresh.rooms) && fresh.rooms.length) {
+              reusedRooms = fresh.rooms;
+            }
+          } catch { /* 门故障退化正常抓取 */ }
+
+          if (reusedRooms) {
+            const rates = reusedRooms.flatMap((r) => (r.rates || []).map((rt) => Number(rt.price || 0))).filter((v) => v > 0);
+            const roomPrices = reusedRooms.map((r) => Number(r.minPrice || 0)).filter((v) => v > 0);
+            const best = rates.length ? Math.min(...rates) : (roomPrices.length ? Math.min(...roomPrices) : null);
+            n.minPrice = best;
+            n.rooms = reusedRooms;
+            outcome.status = best != null ? 'success' : 'no_price';
+            outcome.observedAt = new Date();
+            outcome.minPrice = best;
+            outcome.reused = true;
+          } else {
+          const nr = await scraper.fetchWithRetry(
           {
             id: n.hotelId,
             hotelId: n.hotelId,
@@ -883,13 +956,25 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
           checkOut,
           1
         );
-        if (nr?.ok && nr?.data?.rooms) {
-          const rates = (nr.data.rooms || []).flatMap((r) => (r.rates || []).map(rt => Number(rt.price || 0))).filter(v => v > 0);
-          n.minPrice = rates.length ? Math.min(...rates) : null;
-          // v2.0：房型明细不再丢弃——与主采同口径归一化，缓存携带完整结果供跨用户复用
-          n.rooms = (nr.data.rooms || []);
+          if (nr?.ok && nr?.data?.rooms) {
+            const rates = (nr.data.rooms || []).flatMap((r) => (r.rates || []).map(rt => Number(rt.price || 0))).filter(v => v > 0);
+            n.minPrice = rates.length ? Math.min(...rates) : null;
+            // v2.0：房型明细不再丢弃——与主采同口径归一化，缓存携带完整结果供跨用户复用
+            n.rooms = (nr.data.rooms || []);
+            outcome.status = rates.length ? 'success' : 'no_price';
+            outcome.observedAt = new Date();
+            outcome.minPrice = rates.length ? n.minPrice : null;
+          } else {
+            outcome.status = 'no_price';
+            outcome.observedAt = new Date();
+          }
+          }
+        } catch (err) {
+          outcome.status = 'failed';
+          outcome.errorCode = String(err?.code || err?.message || 'competitor_scrape_failed').slice(0, 120);
         }
-      } catch {}
+      }
+      competitorResults.push(outcome);
     }
 
     // v2.0：竞对落库（同日 upsert）——有 rooms 才落库，跨日自然形成走势序列
@@ -915,16 +1000,30 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
               soldOutRate: stats.soldOutRate,
               rooms: stats.rooms,
               scrapedAt: new Date(),
+              // 与主采口径统一（2026-11-08）：竞对快照同样记服务时间，
+              // 保证 scrapedAt/servedAt 语义在全表一致
+              servedAt: new Date(),
             },
-            $setOnInsert: { futurePrices: [] },
+            // W1（2026-11-07 空建议修复）：竞对快照新插入时标记来源，
+            // 读层遇此标记/空 summary 回退上一时点有内容的建议
+            $setOnInsert: { futurePrices: [], snapshotSource: 'competitor-snapshot' },
           },
           { upsert: true }
         );
         console.log(`[scrape] 🏪 ${n.name} 竞对落库 rooms:${stats.rooms.length}`);
       } catch (err) {
+        const outcome = competitorResults.find((row) => row.hotelId === compHotelId);
+        if (outcome) {
+          outcome.status = 'failed';
+          outcome.errorCode = `persist:${String(err?.code || err?.message || 'write_failed').slice(0, 110)}`;
+        }
         // 失败隔离：单家竞对落库失败不阻断其他家与 nearby 写回
         console.error(`[scrape] 竞对落库失败 ${compHotelId}:`, err?.message || err);
       }
+    }
+
+    if (options.jobId) {
+      await ScrapeJob.findByIdAndUpdate(options.jobId, { competitorResults });
     }
 
     // 写入本轮缓存，供同一酒店的其他订阅用户复用
@@ -969,10 +1068,87 @@ async function collectCompetitorPrices(user, hotel, savedRecord, snapshot, optio
       history: adviceHistory,
     });
 
-    await ScrapeRecord.findByIdAndUpdate(savedRecord._id, { nearby, pointAdvice });
+    // 竞对覆盖情况：让规则文案与 AI 都能区分成功/无报价/失败，
+    // 缺失的竞对不得当作持平处理（未配置与采失败是两件事）。
+    const competitorCoverage = {
+      configured: competitorResults.length,
+      success: competitorResults.filter((row) => row.status === 'success').length,
+      noPrice: competitorResults.filter((row) => row.status === 'no_price').length,
+      failed: competitorResults.filter((row) => row.status === 'failed').length,
+      missing: competitorResults
+        .filter((row) => row.status !== 'success')
+        .map((row) => ({ hotelId: row.hotelId, hotelName: row.hotelName, status: row.status })),
+      items: competitorResults,
+    };
+    const pointAdviceWithCoverage = {
+      ...pointAdvice,
+      basis: { ...(pointAdvice.basis || {}), competitorCoverage },
+    };
+
+    // 2026-11-02 修复覆盖竞争：主采路径的 LLM 增强（AI 版）可能在竞对补采之前完成写回，
+    // 这里若无条件覆盖，会用规则版把已写回的 AI 版抹掉
+    // （实测 11-02 05:30:47 luna success(18s) 被 05:31 竞对补采覆盖，且竞对自身 LLM 恰逢 quota_exhausted）。
+    // 策略：已有 AI 版（llmMeta.used）→ 保留四段文案与 llmMeta，
+    //       仅更新 nearby 并把竞对覆盖信息合入 basis（signalFlip/复盘仍可消费）；
+    //       无 AI 版 → 维持原状写规则版，随后照常异步触发 LLM。
+    const existingAdvice = await ScrapeRecord.findById(
+      savedRecord._id,
+      { 'pointAdvice.llmMeta.used': 1, 'pointAdvice.summary': 1 },
+    ).lean();
+    const hasAiAdvice = existingAdvice?.pointAdvice?.llmMeta?.used === true;
+
+    if (hasAiAdvice) {
+      await ScrapeRecord.updateOne(
+        { _id: savedRecord._id },
+        {
+          $set: {
+            nearby,
+            'pointAdvice.basis.competitorCoverage': competitorCoverage,
+          },
+        },
+      );
+    } else {
+      await ScrapeRecord.findByIdAndUpdate(savedRecord._id, { nearby, pointAdvice: pointAdviceWithCoverage });
+    }
+
+    // 竞对补采完成 → 生成最终 AI 建议（含本轮逐家竞对快照）。
+    // 主采时已生成过一版（当时竞对未到齐），此处用完整数据覆盖，
+    // 失败/超时自动保留上面的规则版，不影响采集主流程。
+    import('./aiAdviceLlm.mjs')
+      .then(m => m.applyLlmAdviceIfEnabled({
+        scope: 'point',
+        hotel: {
+          hotelId: hotel.hotelId,
+          hotelName: hotel.name,
+          roomCount: hotel.roomCount ?? null,
+          renovationTime: hotel.renovationTime || '',
+        },
+        baseAdvice: pointAdviceWithCoverage,
+        extra: {
+          competitorCoverage,
+          competitorPrices: nearby.map((n) => ({
+            name: n.name || n.hotelId,
+            minPrice: Number(n.minPrice) > 0 ? Number(n.minPrice) : null,
+            rooms: Array.isArray(n.rooms) ? n.rooms.slice(0, 12) : [],
+          })),
+          rooms: savedRecord?.rooms || [],
+          dataSlot: savedRecord?.scrapedAt || null,
+        },
+        user,
+      }))
+      .then((enhanced) => {
+        if (enhanced?.llmMeta?.used) {
+          ScrapeRecord.updateOne(
+            { _id: savedRecord._id },
+            { $set: { pointAdvice: enhanced } },
+          ).catch(() => {});
+        }
+      })
+      .catch(() => {});
+
     const pricedCount = nearby.filter(n => Number(n.minPrice) > 0).length;
     if (!pricedCount) throw new Error('competitor_prices_empty');
-    console.log(`[scrape] 🔄 ${hotel.name} 竞争圈补采完成 nearby:${nearby.length} 有价:${pricedCount}`);
+    console.log(`[scrape] 🔄 ${hotel.name} 竞争圈补采完成 nearby:${nearby.length} 有价:${pricedCount} 成功:${competitorCoverage.success}/${competitorCoverage.configured}`);
     return nearby;
   } catch (err) {
     console.error(`[scrape] ⚠️ ${hotel?.name || hotel?.hotelId || 'hotel'} 竞争圈补采失败:`, err?.message || err);
@@ -1065,9 +1241,11 @@ export function buildRoomsStats(rawRooms) {
     const minPrice = hasRates
       ? (() => { const ps = (r.rates || []).map((rt) => rt.price).filter((p) => p > 0); return ps.length ? Math.min(...ps) : 0; })()
       : Math.max(0, Number(r.minPrice) || 0);
-    const stock = hasRates
-      ? (r.maxRoom ?? r.stock ?? (r.rates[0]?.quota ?? 0))
-      : Math.max(0, Number(r.stock ?? 0) || 0);
+    const stockCandidate = hasRates
+      ? (r.maxRoom ?? r.stock ?? r.rates.find((rate) => rate.quota != null || rate.stock != null)?.quota ?? r.rates.find((rate) => rate.stock != null)?.stock)
+      : r.stock;
+    const stockNumber = stockCandidate == null || stockCandidate === '' ? null : Number(stockCandidate);
+    const stock = Number.isFinite(stockNumber) && stockNumber >= 0 ? stockNumber : null;
     return { name, area, minPrice, stock, status: calcStatus(stock) };
   });
 
@@ -1075,8 +1253,11 @@ export function buildRoomsStats(rawRooms) {
   const minPrice = prices.length ? Math.min(...prices) : 0;
   const avgPrice = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : 0;
   const maxPrice = prices.length ? Math.max(...prices) : 0;
-  const soldOut = rooms.filter((r) => r.status === '售罄').length;
-  const soldOutRate = rooms.length ? Math.round((soldOut / rooms.length) * 100) : 0;
+  const knownStockRooms = rooms.filter((room) => room.stock != null);
+  const soldOut = knownStockRooms.filter((room) => room.status === '售罄').length;
+  const soldOutRate = knownStockRooms.length
+    ? Math.round((soldOut / knownStockRooms.length) * 100)
+    : null;
   return { rooms, minPrice, avgPrice, maxPrice, soldOutRate };
 }
 
@@ -1181,7 +1362,13 @@ async function persistSuccessfulScrape({ user, hotel, job, data, fetchRetryUsed,
     futurePrices: [],
     nearby,
     raw: data,
-    scrapedAt: new Date(),
+    // 时间语义拆分（2026-11-07）：
+    //  scrapedAt = 供应商真实抓取时间。复用快照时保留源快照时间，页面展示「实际采集时间」；
+    //  servedAt  = 这次数据交付给该用户的时间。调度器用它推进用户间隔，
+    //             避免同一份快照让用户被反复入队（复用不算一次新抓取，但算一次服务）。
+    scrapedAt: data?.reusedScrapedAt ? new Date(data.reusedScrapedAt) : new Date(),
+    servedAt: data?.reusedServedAt ? new Date(data.reusedServedAt) : new Date(),
+    snapshotSource: data?.source === 'freshness-gate' ? 'freshness-reuse' : null,
   });
 
   // AI 建议主路径生成（2026-10-17 修复：不再只依赖竞争圈补采路径）。
@@ -1385,10 +1572,17 @@ export async function triggerSharedScrape(subscribers, sharedHotel, options = {}
   };
 }
 
-function calcStatus(stock) {
-  if (stock === 0) return '售罄';
-  if (stock <= 2) return '紧张';
-  if (stock <= 5) return '偏少';
+// 平台占位值：OTA 不提供真实余量时常回 9999 / 99999 / 99990 这类哨兵值。
+// 当成「充足」会直接误导决策（2026-10-31 实测：全店房型 stock=9999 → AI 判「库存充足」→ 一律 hold）。
+const STOCK_PLACEHOLDER_MIN = 999;
+
+export function calcStatus(stock) {
+  if (stock == null || !Number.isFinite(Number(stock))) return '未知';
+  // 占位值 = 平台未提供真实余量，必须诚实标为未知，不得冒充库存信号
+  if (Number(stock) >= STOCK_PLACEHOLDER_MIN) return '未知';
+  if (Number(stock) === 0) return '售罄';
+  if (Number(stock) <= 2) return '紧张';
+  if (Number(stock) <= 5) return '偏少';
   return '充足';
 }
 
@@ -1417,14 +1611,33 @@ export async function executeMainJob(job) {
   const checkOut = job.checkOut || dayjs(today).add(1, 'day').format('YYYY-MM-DD');
   const manual = job.source === 'manual' || job.source === 'monitor_add';
 
-  const { data, fetchRetryUsed } = await fetchHotelSnapshot(
-    { ...seedHotel, hotelId: seedHotel.hotelId },
-    { manual, checkIn: today, checkOut, jobIds: [job._id] },
-  );
+  // 统一采集快照门（2026-11-07 用户拍板）：库里已有相近时间点的该店数据 → 直接复用，不再抓。
+  // 键是 hotelId（不看用户）；manual/monitor_add 手动触发必须真采，永久绕过此门。
+  let data = null;
+  let fetchRetryUsed = 0;
+  if (!manual) {
+    try {
+      const gate = await import('./scrapeFreshnessGate.mjs');
+      const windowMin = await gate.getFreshnessWindowMin();
+      const fresh = await gate.findFreshSnapshot(job.hotelId, { windowMin });
+      if (fresh) {
+        data = gate.recordToScrapeData(fresh);
+        console.log(`[scrape] ♻️ ${seedHotel.name || job.hotelId} 命中快照门（${windowMin}min 内已有数据），复用不抓取`);
+      }
+    } catch { /* 门故障退化为正常抓取，不阻断 */ }
+  }
+  if (!data) {
+    ({ data, fetchRetryUsed } = await fetchHotelSnapshot(
+      { ...seedHotel, hotelId: seedHotel.hotelId },
+      { manual, checkIn: today, checkOut, jobIds: [job._id] },
+    ));
+  }
 
   const persisted = [];
   for (const hotel of monitorRows) {
-    const user = { _id: hotel.userId };
+    // 2026-11-02 修复：此前只塞 _id，getUserEntitlements 会回退 free 档（配额 5/月），
+    // 导致企业档用户被误判、AI 增强被配额拒绝。必须从 DB 加载完整用户。
+    const user = await User.findById(hotel.userId).lean() || { _id: hotel.userId };
     const result = await persistSuccessfulScrape({
       user,
       hotel: { ...hotel, hotelId: hotel.hotelId },
@@ -1473,7 +1686,9 @@ export async function executeMainJob(job) {
  * 执行竞争圈 job：按 parentJobId 找到主采 ScrapeRecord，采集 3 家竞争酒店价格写回 nearby
  */
 export async function executeCompetitorJob(job) {
-  const user = { _id: job.userId };
+  // 2026-11-02 修复（同上）：残缺 user → 判 free 档 → 竞对补采的 AI 增强必然 quota_exhausted，
+  // 主店建议因此永远拿不到「竞品博弈」维度的分析。
+  const user = await User.findById(job.userId).lean() || { _id: job.userId };
   const hotel = await MonitorList.findOne({ userId: job.userId, hotelId: job.hotelId }).lean();
   if (!hotel) throw new Error(`monitor_not_found: ${job.hotelId}`);
 
@@ -1497,7 +1712,7 @@ export async function executeCompetitorJob(job) {
     { ...hotel, hotelId: hotel.hotelId },
     savedRecord,
     {},
-    { competitorHotelIds: job.competitorHotelIds || [] },
+    { competitorHotelIds: job.competitorHotelIds || [], jobId: job._id },
   );
 
   // 竞对补采完成 → 统一触发采集播报（此时 nearby 已回填实时价，播报含竞对比较）
@@ -1578,10 +1793,27 @@ async function spawnCompetitorJob(job, user, hotel, savedRecord) {
 /**
  * 主采成功后派生 future7d job（只创建一个，绑定所有订阅用户记录）
  */
-async function spawnFuture7dJob(job, user, hotel, savedRecords) {
+export async function spawnFuture7dJob(job, user, hotel, savedRecords) {
   const { enqueueFuture7dJob } = await import('./scrapeQueue.mjs');
 
-  // 任一记录缺 futurePrices 即需采集
+  // 2026-11-06：future7d 收敛为「每店每天 1 次」（用户拍板，时刻 14:30）。
+  // 原守卫（检查本次新记录是否已带 futurePrices）恒真——每轮主采都新建无 futurePrices 的记录，
+  // 导致每店 26~47 job/天全是无效重复（华住远期价=当日基准价，99% 实证）。
+  // 新守卫：同店当天已有 queued/running/success 的 future7d → 跳过；failed 允许重派（兜底）。
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const alreadyToday = await ScrapeJob.exists({
+    hotelId: job.hotelId,
+    jobType: 'future7d',
+    status: { $in: ['queued', 'running', 'success'] },
+    createdAt: { $gte: startOfToday },
+  });
+  if (alreadyToday) {
+    console.log(`[scrape] future7d 当日已采集，跳过派生: ${hotel?.name || job.hotelId}`);
+    return;
+  }
+
+  // 保留原守卫：记录已带 futurePrices 时无需重采（定时槽兜底语义依赖）
   const needCollect = await Promise.all(
     savedRecords.map(r =>
       ScrapeRecord.exists({
@@ -1593,5 +1825,5 @@ async function spawnFuture7dJob(job, user, hotel, savedRecords) {
   const allHaveFuture = needCollect.every(Boolean);
   if (allHaveFuture) return;
 
-  await enqueueFuture7dJob(job, user, hotel, savedRecords);
+  return enqueueFuture7dJob(job, user, hotel, savedRecords);
 }

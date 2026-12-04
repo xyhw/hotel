@@ -16,6 +16,7 @@ import { searchGeoHotels, searchNearbyCrossBrand } from '../services/geoHotelSea
 import { validateCompetitorChange } from '../services/competitorGuard.mjs';
 import { buildHotelDetailUrl } from '../utils/hotel-url.mjs';
 import { resolveCityCodeSafe } from '../utils/city-codes.mjs';
+import { resolveCityFromCoords } from '../utils/geoCityResolver.mjs';
 
 const router = Router();
 
@@ -94,15 +95,20 @@ router.get('/geo-search', authenticate, async (req, res, next) => {
     const latNum = Number(lat);
     const lngNum = Number(lng);
     const radiusNum = Number(radius);
-    const safeCity = String(city || '').trim();
     const safeCityCode = String(cityCode || '').trim();
 
     if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
       return res.status(400).json({ error: '坐标格式无效' });
     }
 
+    let safeCity = String(city || '').trim();
+    // 纯坐标反查：city/cityCode 均缺省时由坐标定位最近地级市（华住 geo 搜索强依赖城市名）。
     if (!safeCity && !safeCityCode) {
-      return res.status(400).json({ error: '请提供城市信息（city 或 cityCode）' });
+      const resolved = resolveCityFromCoords(latNum, lngNum);
+      if (!resolved) {
+        return res.status(400).json({ error: '无法识别该坐标所在城市，请附带 city 参数' });
+      }
+      safeCity = resolved.cityName;
     }
 
     const results = await searchGeoHotels(latNum, lngNum, safeCity, {

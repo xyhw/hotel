@@ -58,7 +58,7 @@ describe('pushAlertNotification 全局及逐店策略', () => {
     assert.deepEqual(sent.map((item) => item.channel), ['private']);
   });
 
-  it('双通道发送本店 webhook 与私聊，群文案提示配置的机器人名称', async () => {
+  it('双通道发送本店 webhook 与私聊，群文案为纯通知语义（无互动引导）', async () => {
     const sent = [];
     const res = await pushAlertNotification(
       { _id: USER_ID, alertPushMode: 'both' }, PRICE_RULE, 12, LATEST, null,
@@ -67,7 +67,9 @@ describe('pushAlertNotification 全局及逐店策略', () => {
     assert.equal(res.success, true);
     assert.deepEqual(sent.map((item) => item.channel), ['group', 'private']);
     assert.equal(sent[0].key, webhookKey);
-    assert.match(sent[0].payload.content, /@「郑州门店助手」/);
+    // 2026-11-05 告警纯通知化：群文案不再引导 @机器人 互动
+    assert.doesNotMatch(sent[0].payload.content, /需要与系统互动/);
+    assert.match(sent[0].payload.content, /H5 网页版/, '统一改为 H5 查看引导');
   });
 
   it('逐店 private 覆盖全局 both', async () => {

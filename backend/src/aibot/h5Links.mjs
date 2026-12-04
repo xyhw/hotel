@@ -49,15 +49,40 @@ export async function buildH5DeepLink(path, query = {}) {
   return `${base}${path}?${new URLSearchParams(entries).toString()}`;
 }
 
+// 业务深链免密化（2026-10-27）：
+// 早前业务回执尾部只拼裸深链（/decision/ai/xxx），用户在飞书里点开时本地无登录态，
+// 被路由守卫踢回 /login——「点进去还要登录一次」体验断层。
+// 现在改为拼 `/auth/callback?token=<magic>&redirect=<目标路径>`：点开即免密落地目标页。
+// token 复用 magicAuthService 的 HMAC 专属签名（24h 内可反复点、防篡改、仅飞书内可用）。
+export async function buildMagicDeepLink({ userId, openId, path, query } = {}) {
+  const base = await getH5Base();
+  const entries = Object.entries(query || {}).filter(([, v]) => v != null && v !== '');
+  const target = entries.length ? `${path}?${new URLSearchParams(entries).toString()}` : path;
+  const { createFeishuMagicToken } = await import('../services/magicAuthService.mjs');
+  const token = createFeishuMagicToken({ userId: String(userId), openId: String(openId || '') });
+  // base 来自 env/DB 配置，可能是畸形值——集中抛错并带上目标路径便于定位
+  let url;
+  try {
+    url = new URL(`${base}/auth/callback`);
+  } catch (err) {
+    throw new Error(`H5 域名配置无效（免密深链 ${path}）: ${err?.message || err}`);
+  }
+  url.searchParams.set('token', token);
+  url.searchParams.set('redirect', target);
+  return url.toString();
+}
+
 // ≤1 链接约束：回执已含任何 markdown 超链则不再追加
 const HAS_LINK = /\]\(https?:\/\//;
 
-export async function appendH5Link(content, { label, path, query } = {}) {
+export async function appendH5Link(content, { label, path, query, userId, openId } = {}) {
   const text = String(content || '');
   if (!isH5LinksEnabled()) return text;
   if (!label || !path) return text;
   if (HAS_LINK.test(text)) return text;
-  const url = await buildH5DeepLink(path, query);
+  const url = userId
+    ? await buildMagicDeepLink({ userId, openId, path, query })
+    : await buildH5DeepLink(path, query);
   return `${text}\n\n👉 [${label}](${url})`;
 }
 
@@ -83,13 +108,14 @@ export function intentDetailLink(intent, { hotelId } = {}) {
 // 告警空态是「最近无告警」，竞对空态是「还没采到对手价格」。
 const EMPTY_CONTENT = /暂无|最近无告警|没采到|还没生成/;
 
-export async function appendIntentDetailLink(content, intent, { hotelId } = {}) {
+export async function appendIntentDetailLink(content, intent, { hotelId, userId, openId } = {}) {
   const text = String(content || '');
   if (!isH5LinksEnabled()) return text;
   if (EMPTY_CONTENT.test(text)) return text;
   const link = intentDetailLink(intent, { hotelId });
   if (!link) return text;
-  return appendH5Link(text, link);
+  // 有 userId 即走免密深链（点开直接落地目标页，不再要求登录）
+  return appendH5Link(text, { ...link, userId, openId });
 }
 
 // 测试钩子：单测直接断言意图映射

@@ -1140,3 +1140,228 @@ export function buildAdviceScorecard(records = [], { windowDays = 30, minAgeDays
   out.recentMisses = misses.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
   return out;
 }
+
+// ========== 统一信号打包（2026-10-31）==========
+//
+// 为什么需要：六步决策法要求 AI 参考 priceSignals / historicalPatterns / roomTier /
+// competitorProfiles / holidaySignal，但这些信号此前只在采集路径的 buildAiAdvice 内部计算，
+// 且因 schema 未声明被 Mongoose 静默剥离。结果任何「读库重算」的路径（H5 实时分析、
+// live-advice）传给 LLM 的都是 null，六步决策法沦为空转、输出泛泛。
+//
+// 这里把信号计算收敛成一个可复用函数：采集路径与实时路径用同一口径，避免再次分叉。
+// 2026-10-31 追加 L1 指标体系（竞对价格带分位数 / 竞对斜率 / 未来曲线斜率）。
+
+/** 线性插值分位数（prices 需已升序） */
+function quantileSorted(sorted, q) {
+  const n = sorted.length;
+  if (!n) return null;
+  if (n === 1) return sorted[0];
+  const pos = (n - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (pos - lo) * (sorted[hi] - sorted[lo]);
+}
+
+/** 最小二乘斜率（按索引为 x），返回「每天变动多少」 */
+function linearSlope(values) {
+  const n = values.length;
+  if (n < 2) return null;
+  const xMean = (n - 1) / 2;
+  const yMean = values.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    num += (i - xMean) * (values[i] - yMean);
+    den += (i - xMean) ** 2;
+  }
+  if (!den) return null;
+  return Math.round((num / den) * 100) / 100;
+}
+
+export function buildAdviceSignalsBundle({
+  records = [],        // 时间序列采集记录（顺序不限，内部按 date 升序规整）
+  rooms = [],          // 当前房型快照
+  nearby = [],         // 今日竞对快照
+  futurePrices = [],   // 未来 7 天挂价
+  history = null,      // 45 天历史（缺省回退 records）
+  todayStr = '',       // 用于节假日信号，缺省今天
+  competitorSeriesDays = 7,
+} = {}) {
+  const list = Array.isArray(records) ? records : [];
+  const hist = Array.isArray(history) && history.length ? history : list;
+
+  // 统一按日期升序（各 extract* 内部对顺序假设不一致，先规整）
+  const byDateAsc = (arr) => [...arr]
+    .filter(r => r && r.date)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+  const ordered = byDateAsc(list);
+  const orderedHist = byDateAsc(hist);
+
+  // —— 自身逐日价格 & 竞对逐日均价序列（后续多处复用）——
+  const dayLast = new Map();
+  for (const r of orderedHist) {
+    const p = Number(r?.minPrice);
+    if (p > 0 && r?.date) dayLast.set(r.date, p);
+  }
+  const selfHistory = [...dayLast.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([date, minPrice]) => ({ date, minPrice }));
+
+  const compByDay = new Map();
+  for (const r of orderedHist) {
+    if (!Array.isArray(r?.nearby)) continue;
+    const prices = r.nearby.map(n => Number(n?.minPrice)).filter(v => v > 0);
+    if (!prices.length) continue;
+    compByDay.set(r.date, prices.reduce((a, b) => a + b, 0) / prices.length);
+  }
+  const competitorSeries = [...compByDay.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-Math.max(1, competitorSeriesDays))
+    .map(([date, avgPrice]) => ({ date, avgPrice: Math.round(avgPrice) }));
+
+  // —— 纯价格信号（库存可能假，价格真实）——
+  let priceSignals = null;
+  try {
+    const latest = ordered[ordered.length - 1] || {};
+    priceSignals = extractPriceSignals({
+      todayPrice: Number(latest.minPrice) > 0 ? Number(latest.minPrice) : null,
+      selfHistory,
+      competitors: (Array.isArray(nearby) ? nearby : []).map(n => ({ name: n.name, minPrice: n.minPrice })),
+      competitorSeries,
+      futurePrices: (Array.isArray(futurePrices) ? futurePrices : []).map(f => ({ date: f.date, minPrice: f.minPrice })),
+    });
+  } catch {
+    priceSignals = null;
+  }
+
+  // —— L1：竞对价格带分位数（样本 <3 家不编造，返回 null）——
+  let competitorPriceBands = null;
+  let myBandPosition = null;
+  try {
+    const prices = (Array.isArray(nearby) ? nearby : [])
+      .map(n => Number(n?.minPrice))
+      .filter(v => v > 0)
+      .sort((a, b) => a - b);
+    const myPrice = Number(ordered[ordered.length - 1]?.minPrice) || null;
+    if (prices.length >= 3 && myPrice > 0) {
+      const p25 = quantileSorted(prices, 0.25);
+      const p50 = quantileSorted(prices, 0.5);
+      const p75 = quantileSorted(prices, 0.75);
+      competitorPriceBands = {
+        min: Math.round(prices[0]),
+        max: Math.round(prices[prices.length - 1]),
+        p25: Math.round(p25),
+        p50: Math.round(p50),
+        p75: Math.round(p75),
+        count: prices.length,
+      };
+      myBandPosition = myPrice > p75 ? 'above_p75'
+        : myPrice > p50 ? 'p50_p75'
+          : myPrice > p25 ? 'p25_p50'
+            : 'below_p25';
+    }
+  } catch {
+    competitorPriceBands = null;
+    myBandPosition = null;
+  }
+
+  // —— L1：竞对价格 7 天斜率（元/天）——
+  let competitorTrendSlope = null;
+  let competitorTrendDirection = null;
+  try {
+    const slope = linearSlope(competitorSeries.map(p => Number(p.avgPrice)));
+    if (slope != null) {
+      competitorTrendSlope = slope;
+      competitorTrendDirection = slope > 0.5 ? 'rising' : slope < -0.5 ? 'falling' : 'flat';
+    }
+  } catch { /* 保持 null */ }
+
+  // —— L1：未来挂价曲线斜率（远期是上翘还是下探）——
+  let futurePriceSlope = null;
+  let futurePriceDirection = null;
+  try {
+    const vals = (Array.isArray(futurePrices) ? futurePrices : [])
+      .map(f => Number(f?.minPrice))
+      .filter(v => v > 0);
+    const slope = linearSlope(vals);
+    if (slope != null) {
+      futurePriceSlope = slope;
+      futurePriceDirection = slope > 0.5 ? 'upward' : slope < -0.5 ? 'downward' : 'flat';
+    }
+  } catch { /* 保持 null */ }
+
+  // —— 历史规律 / 建议回看 / 竞对画像 / 房型分层 / 节假日 / 未来走势 ——
+  let historicalPatterns = null;
+  try { historicalPatterns = extractHistoricalPatterns(orderedHist); } catch { historicalPatterns = null; }
+
+  let adviceReview = null;
+  try { adviceReview = reviewPastAdvice(orderedHist); } catch { adviceReview = null; }
+
+  let competitorProfiles = null;
+  try { competitorProfiles = extractCompetitorProfiles(orderedHist); } catch { competitorProfiles = null; }
+
+  let roomTier = null;
+  try { roomTier = extractRoomTierSignals(orderedHist, Array.isArray(rooms) ? rooms : []); } catch { roomTier = null; }
+
+  let holidaySignal = null;
+  try {
+    const today = todayStr || ordered[ordered.length - 1]?.date || new Date().toISOString().slice(0, 10);
+    holidaySignal = extractHolidaySignal(today);
+  } catch { holidaySignal = null; }
+
+  let futureSignals = null;
+  try { futureSignals = extractSignalsFromFuturePrices(Array.isArray(futurePrices) ? futurePrices : [], ordered); } catch { futureSignals = null; }
+
+  return {
+    priceSignals,
+    competitorPriceBands,
+    myBandPosition,
+    competitorTrendSlope,
+    competitorTrendDirection,
+    futurePriceSlope,
+    futurePriceDirection,
+    historicalPatterns,
+    adviceReview,
+    competitorProfiles,
+    roomTier,
+    holidaySignal,
+    futureSignals,
+  };
+}
+
+// ========== R1 空建议读层回退（2026-11-07）==========
+
+const EMPTY_POINT_ADVICE = { summary: '', trend: '', inventory: '', action: '', generatedAt: null };
+
+function pointAdviceHasText(advice) {
+  return !!(advice && typeof advice === 'object' && String(advice.summary || '').trim().length > 0);
+}
+
+/**
+ * 从同批记录里选建议：selected 的建议为空（竞对快照落库的空壳）时，
+ * 回退到最近一条有内容的建议。价格/房型等数据仍由调用方用 selected 最新值，
+ * 只有建议文案回退（advice.fallbackFrom 标注回退来源，供前端提示「建议基于上一时点」）。
+ * @param {Array} records 同店同日记录（任意顺序，内部按 scrapedAt 降序找最近有内容的）
+ * @param {object|null} selected 当前选中的记录
+ * @returns {{ advice: object, fallbackFrom: Date|null }}
+ */
+export function pickPointAdviceWithFallback(records, selected) {
+  const selectedAdvice = selected?.pointAdvice;
+  if (pointAdviceHasText(selectedAdvice)) {
+    return { advice: selectedAdvice, fallbackFrom: null };
+  }
+  // selected 无内容 → 从 records 里找最近一条有内容的建议
+  const withText = (Array.isArray(records) ? records : [])
+    .filter((r) => r?.pointAdvice && pointAdviceHasText(r.pointAdvice) && r.pointAdvice !== selectedAdvice)
+    .sort((a, b) => new Date(b.scrapedAt || 0) - new Date(a.scrapedAt || 0));
+  if (withText.length) {
+    const src = withText[0].pointAdvice;
+    return {
+      advice: { ...src, fallbackFrom: withText[0].scrapedAt || null },
+      fallbackFrom: withText[0].scrapedAt || null,
+    };
+  }
+  return { advice: { ...EMPTY_POINT_ADVICE }, fallbackFrom: null };
+}

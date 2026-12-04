@@ -12,6 +12,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { buildRoomsStats } from '../src/services/scrapeService.mjs';
 
 const hotelsRoute = readFileSync(new URL('../src/routes/hotels.mjs', import.meta.url), 'utf8');
 const scrapeSrc = readFileSync(new URL('../src/services/scrapeService.mjs', import.meta.url), 'utf8');
@@ -42,6 +43,22 @@ function extractCalls(src, name) {
   }
   return calls;
 }
+
+describe('采集房态缺失口径', () => {
+  it('缺失的库存不得默认判为售罄', () => {
+    const result = buildRoomsStats([{ roomType: '标准大床房', rates: [{ name: '默认价', price: 280 }] }]);
+    assert.equal(result.rooms[0].stock, null);
+    assert.equal(result.rooms[0].status, '未知');
+    assert.equal(result.soldOutRate, null);
+  });
+
+  it('明确的零库存仍判为售罄', () => {
+    const result = buildRoomsStats([{ roomType: '标准大床房', maxRoom: 0, rates: [{ name: '默认价', price: 280, quota: 0 }] }]);
+    assert.equal(result.rooms[0].stock, 0);
+    assert.equal(result.rooms[0].status, '售罄');
+    assert.equal(result.soldOutRate, 100);
+  });
+});
 
 describe('竞争圈跨品牌回归守护', () => {
   it('A: 品牌拆分纯函数——本店品牌走参考店、另一品牌走 geo', async () => {
@@ -255,7 +272,8 @@ describe('竞争圈跨品牌回归守护', () => {
       assert.match(searchRequest.url, /hotels\/hotel\/getHotelList$/);
       assert.equal(searchRequest.config.cityId, 'hz-city-1001');
       assert.deepEqual(searchRequest.config.searchDicts, [{ key: 'Poi', value: '34.75,113.62', name: '用户位置' }]);
-      assert.equal(requests.filter((request) => request.method === 'POST').length, 2);
+      // 2026-11-03 晚定案：微扰动升级为多环网格（中心 + 0.5/2/5km 三环八方向，25 点）；每点返回同一行，去重后仍 1 家，25 点跑满
+      assert.equal(requests.filter((request) => request.method === 'POST').length, 25);
     } finally {
       axios.get = originalGet;
       axios.post = originalPost;
@@ -300,37 +318,40 @@ describe('竞争圈跨品牌回归守护', () => {
       const searchRequest = requests.find((request) => request.method === 'POST');
       assert.equal(searchRequest.payload.cityId, 'hz-city-1001');
       assert.deepEqual(searchRequest.payload.searchDicts, [{ key: 'Poi', value: '34.75,113.62', name: '用户位置' }]);
-      assert.deepEqual(requests.filter((request) => request.method === 'POST').map((request) => request.payload.pageNo), [1, 2]);
+      // 2026-11-03 晚定案：多环网格（25 点，API 忽略 pageNo 且单点钳 10 行）——首点必为中心坐标，全部 pageNo=1
+      const poiRequests = requests.filter((request) => request.method === 'POST');
+      assert.equal(poiRequests.length, 25, '多环网格应发 25 次探测（除非提前凑满 limit）');
+      assert.deepEqual(poiRequests.map((request) => request.payload.pageNo), Array.from({ length: 25 }, () => 1), '不再依赖翻页，全部 pageNo=1');
+      assert.equal(poiRequests[0].payload.searchDicts[0].value, '34.75,113.62', '首点=原始坐标');
     } finally {
       axios.get = originalGet;
       axios.post = originalPost;
     }
   });
 
-  it('华住 geo provider 在接口分页时继续请求，最多汇总 10 家候选', async () => {
+  it('华住 geo provider 扰动网格：去重汇总候选，凑满 limit 提前停', async () => {
     const axiosModule = await import('axios');
     const axios = axiosModule.default;
     const originalGet = axios.get;
     const originalPost = axios.post;
     const requests = [];
     axios.get = async () => ({ data: { content: { cityId: 'hz-city-1001', cityName: '郑州' } } });
+    // 每个探测点返回同一家（去重后只余 1 家）→ 网格跑满 25 点
     axios.post = async (url, payload) => {
       requests.push({ url, payload });
-      const start = (payload.pageNo - 1) * 3;
-      const hotels = start >= 12 ? [] : Array.from({ length: Math.min(3, 12 - start) }, (_, offset) => ({
-        hotelId: `hz-page-${start + offset + 1}`,
-        hotelName: `华住分页候选${start + offset + 1}`,
+      return { data: { content: { hotels: [{
+        hotelId: 'hz-grid-1',
+        hotelName: '华住网格候选酒店',
         cityName: '郑州',
-        latitude: 34.75 + (start + offset) * 0.0001,
+        latitude: 34.75,
         longitude: 113.62,
-      }));
-      return { data: { content: { hotels, totalCount: 12 } } };
+      }], totalCount: 1 } } };
     };
     try {
       const { huazhuProvider } = await import('../src/services/scrapeProviders/huazhuProvider.mjs');
-      const rows = await huazhuProvider.searchGeoHotels(34.75, 113.62, 10, '郑州', { limit: 10, pageSize: 3 });
-      assert.equal(rows.length, 10);
-      assert.deepEqual(requests.map((request) => request.payload.pageNo), [1, 2, 3, 4]);
+      const rows = await huazhuProvider.searchGeoHotels(34.75, 113.62, 10, '郑州', { limit: 10 });
+      assert.equal(rows.length, 1, '重复行去重后只余 1 家');
+      assert.equal(requests.length, 25, '未凑满 limit，多环网格跑满 25 点');
     } finally {
       axios.get = originalGet;
       axios.post = originalPost;

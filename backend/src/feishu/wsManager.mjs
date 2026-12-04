@@ -9,6 +9,8 @@
 
 import * as Lark from '@larksuiteoapi/node-sdk';
 import { handleFeishuMessageEvent, handleFeishuChatAccessEvent } from './eventRouter.mjs';
+import { handleFeishuBotMenuEvent } from './menuHandler.mjs';
+import { handleFeishuCardActionEvent } from './cardActionHandler.mjs';
 import FeishuApp from '../models/FeishuApp.mjs';
 import { buildDbDeps } from '../aibot/daemon.mjs';
 import { assertDepsContract } from '../aibot/depsContract.mjs';
@@ -22,7 +24,12 @@ import { shouldProcessMessage } from '../util/messageDedup.mjs';
 let cachedFeishuBusinessDeps = null;
 export async function getFeishuBusinessDeps() {
   if (!cachedFeishuBusinessDeps) {
-    const { findIdentity, findPendingIdentityByCode, activateIdentity, ...business } = await buildDbDeps();
+    // 显式剔除而非 rest 解构：rest 会产生“已声明未使用”的占位变量，静态检查误报。
+    const allDeps = await buildDbDeps();
+    const business = { ...allDeps };
+    delete business.findIdentity;
+    delete business.findPendingIdentityByCode;
+    delete business.activateIdentity;
     // 护栏：契约不完整立即报错并点名——杜绝「能连但不会干活」的静默降级
     cachedFeishuBusinessDeps = assertDepsContract(business, { label: 'feishu-channel' });
   }
@@ -186,6 +193,37 @@ export async function startFeishuAppConnection(appId, appSecret, options = {}) {
           });
         } catch (err) {
           console.error(`[feishuWs] 处理会话访问事件异常(appId=${aid}):`, err);
+        }
+      },
+      // 机器人自定义菜单点击（2026-10-28）：菜单项类型选「推送事件」时触发。
+      // event_key 直接填指令文本（如「登录」「概览」），服务端复用单聊链路处理后推回私聊——
+      // 这样点菜单「🔑 网页版」即可拿到动态免密链接（固定入口）。订阅无需额外权限。
+      'application.bot.menu_v6': async (data) => {
+        try {
+          const _ev = data?.event || data || {};
+          console.log(`[feishuWs] 📥 收到菜单事件 appId=${aid} event_key=${_ev?.event_key || ''} open_id=${_ev?.operator?.operator_id?.open_id || ''}`);
+          const { deps: routerDeps, ...restRouterOptions } = options.routerOptions || {};
+          await handleFeishuBotMenuEvent(aid, data, {
+            ...restRouterOptions,
+            deps: { ...(await getFeishuBusinessDeps()), ...routerDeps },
+          });
+        } catch (err) {
+          console.error(`[feishuWs] 处理菜单事件异常(appId=${aid}):`, err);
+        }
+      },
+      // 卡片按钮点击（2026-11-04 优化 3）：帮助等回执的快捷按钮触发 card.action.trigger。
+      // value.command 即指令文本，合成单聊消息复用既有链路（与菜单事件同构）。
+      'card.action.trigger': async (data) => {
+        try {
+          const _ev = data?.event || data || {};
+          console.log(`[feishuWs] 📥 收到卡片按钮事件 appId=${aid} command=${_ev?.action?.value?.command || ''} open_id=${_ev?.operator?.operator_id?.open_id || ''}`);
+          const { deps: routerDeps, ...restRouterOptions } = options.routerOptions || {};
+          await handleFeishuCardActionEvent(aid, data, {
+            ...restRouterOptions,
+            deps: { ...(await getFeishuBusinessDeps()), ...routerDeps },
+          });
+        } catch (err) {
+          console.error(`[feishuWs] 处理卡片按钮事件异常(appId=${aid}):`, err);
         }
       },
     });

@@ -25,6 +25,10 @@
         </el-alert>
 
         <el-form-item label="启用 AI 引擎"><el-switch v-model="aiAdvice.enabled" /></el-form-item>
+        <el-form-item label="流式输出">
+          <el-switch v-model="aiAdvice.stream" />
+          <span style="margin-left:8px; color:#909399; font-size:12px;">慢中转站必需（非流式长请求会被代理硬超时掐断）</span>
+        </el-form-item>
         <el-form-item label="失败回退规则"><el-switch v-model="aiAdvice.fallbackToRules" /></el-form-item>
         <el-form-item label="Provider">
           <el-select v-model="aiAdvice.provider" style="width: 280px" @change="onProviderChange">
@@ -37,8 +41,8 @@
         <el-form-item label="Base URL"><el-input v-model="aiAdvice.baseUrl" placeholder="https://api.openai.com/v1" /></el-form-item>
         <el-form-item label="API Key"><el-input v-model="aiAdvice.apiKey" type="password" show-password placeholder="留空表示不更新" /></el-form-item>
         <el-form-item label="Temperature"><el-input-number v-model="aiAdvice.temperature" :min="0" :max="1.5" :step="0.1" /></el-form-item>
-        <el-form-item label="Max Tokens"><el-input-number v-model="aiAdvice.maxTokens" :min="200" :max="4096" :step="100" /></el-form-item>
-        <el-form-item label="超时(ms)"><el-input-number v-model="aiAdvice.timeoutMs" :min="1000" :max="60000" :step="1000" /></el-form-item>
+        <el-form-item label="Max Tokens"><el-input-number v-model="aiAdvice.maxTokens" :min="200" :max="32768" :step="100" /></el-form-item>
+        <el-form-item label="超时(ms)"><el-input-number v-model="aiAdvice.timeoutMs" :min="1000" :max="600000" :step="1000" /></el-form-item>
         <el-form-item label="Point 建议">
           <el-switch v-model="aiAdvice.pointAdvice.enabled" />
           <el-input v-model="aiAdvice.pointAdvice.promptVersion" style="width: 120px; margin-left: 12px" />
@@ -49,6 +53,34 @@
           <el-input v-model="aiAdvice.rangeAdvice.promptVersion" style="width: 120px; margin-left: 12px" />
           <el-input-number v-model="aiAdvice.rangeAdvice.cacheTtlSec" :min="0" :max="86400" :step="60" style="margin-left: 12px" />
         </el-form-item>
+
+        <el-divider content-position="left">备选模型（主引擎失败/超时后按序切换）</el-divider>
+        <el-form-item>
+          <el-button size="small" @click="addFallback">+ 添加备选模型</el-button>
+          <span v-if="!aiAdvice.fallbacks.length" style="margin-left:12px; color:#909399; font-size:12px;">
+            暂无备选模型（建议至少配置 1 个，避免主引擎故障时直接退规则版）
+          </span>
+        </el-form-item>
+        <div v-for="(fb, idx) in aiAdvice.fallbacks" :key="idx" class="fallback-card">
+          <div class="fallback-head">
+            <b>备选 {{ idx + 1 }}</b>
+            <el-button link type="danger" size="small" @click="removeFallback(idx)">删除</el-button>
+          </div>
+          <el-form-item label="Provider">
+            <el-input v-model="fb.provider" placeholder="openai-compatible" style="width: 280px" />
+          </el-form-item>
+          <el-form-item label="模型名"><el-input v-model="fb.model" placeholder="模型名" /></el-form-item>
+          <el-form-item label="Base URL"><el-input v-model="fb.baseUrl" placeholder="https://..." /></el-form-item>
+          <el-form-item label="API Key">
+            <el-input v-model="fb.apiKey" type="password" show-password placeholder="留空保持不变" />
+          </el-form-item>
+          <el-form-item label="超时(ms)">
+            <el-input-number v-model="fb.timeoutMs" :min="0" :max="600000" :step="1000" placeholder="留空继承主配置" />
+          </el-form-item>
+          <el-form-item label="Max Tokens">
+            <el-input-number v-model="fb.maxTokens" :min="0" :max="32768" :step="100" placeholder="留空继承主配置" />
+          </el-form-item>
+        </div>
 
         <el-alert v-if="aiTestResult" :type="aiTestResult.ok ? 'success' : 'error'" :closable="false" show-icon style="margin-top: 12px">
           <template #default>
@@ -176,6 +208,15 @@ const aiAdvice = ref(JSON.parse(JSON.stringify(defaultAiAdvice)))
 const aiRule = ref(JSON.parse(JSON.stringify(defaultAiRule)))
 const aiRuleObservability = ref({ future7d: [], point7d: [] })
 
+function addFallback() {
+  if (!Array.isArray(aiAdvice.value.fallbacks)) aiAdvice.value.fallbacks = []
+  aiAdvice.value.fallbacks.push({ provider: 'openai-compatible', baseUrl: '', model: '', apiKey: '', timeoutMs: null, maxTokens: null })
+}
+
+function removeFallback(idx) {
+  if (Array.isArray(aiAdvice.value.fallbacks)) aiAdvice.value.fallbacks.splice(idx, 1)
+}
+
 function onProviderChange() {
   availableModels.value = []
   aiTestResult.value = null
@@ -239,8 +280,20 @@ async function handleSaveAi() {
       temperature: aiAdvice.value.temperature,
       maxTokens: aiAdvice.value.maxTokens,
       timeoutMs: aiAdvice.value.timeoutMs,
+      stream: !!aiAdvice.value.stream,
       fallbackToRules: !!aiAdvice.value.fallbackToRules,
       outputMode: aiAdvice.value.outputMode,
+      // 备选引擎：空的剔除；apiKey 留空 = 后端按序回填原 key
+      fallbacks: (Array.isArray(aiAdvice.value.fallbacks) ? aiAdvice.value.fallbacks : [])
+        .filter((f) => f && f.model && f.baseUrl)
+        .map((f) => ({
+          provider: f.provider || 'openai-compatible',
+          baseUrl: f.baseUrl,
+          model: f.model,
+          apiKey: f.apiKey || '',
+          ...(f.timeoutMs ? { timeoutMs: Number(f.timeoutMs) } : {}),
+          ...(f.maxTokens ? { maxTokens: Number(f.maxTokens) } : {}),
+        })),
       pointAdvice: {
         enabled: !!aiAdvice.value.pointAdvice.enabled,
         promptVersion: aiAdvice.value.pointAdvice.promptVersion,
@@ -317,4 +370,6 @@ onMounted(loadAll)
 .obs-table { width:100%; border-collapse:collapse; font-size:12px; }
 .obs-table th, .obs-table td { padding:8px 10px; border-bottom:1px solid #ebeef5; text-align:left; white-space:nowrap; }
 .obs-table th { background:#fafafa; color:#909399; }
+.fallback-card { border: 1px solid #ebeef5; border-radius: 8px; padding: 12px 12px 0; margin-bottom: 12px; background: #fafbfc; }
+.fallback-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
 </style>

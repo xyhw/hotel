@@ -4,6 +4,40 @@ import assert from 'node:assert/strict';
 import ScrapeJob from '../src/models/ScrapeJob.mjs';
 
 describe('unified scrape queue model contract', () => {
+  it('records per-competitor outcomes separately from the aggregate job state', () => {
+    const job = new ScrapeJob({
+      userId: '507f1f77bcf86cd799439011',
+      hotelId: 'WYN4500008',
+      source: 'competitor',
+      jobType: 'competitor',
+      providerId: 'jinjiang',
+      competitorHotelIds: ['JJ61230', 'XRH000033'],
+      competitorResults: [
+        { hotelId: 'JJ61230', status: 'success', observedAt: new Date('2026-10-30T10:00:00Z'), minPrice: 280 },
+        { hotelId: 'XRH000033', status: 'failed', errorCode: 'UPSTREAM_TIMEOUT' },
+      ],
+    });
+
+    assert.equal(job.competitorResults.length, 2);
+    assert.equal(job.competitorResults[0].status, 'success');
+    assert.equal(job.competitorResults[0].minPrice, 280);
+    assert.equal(job.competitorResults[1].status, 'failed');
+    assert.equal(job.competitorResults[1].errorCode, 'UPSTREAM_TIMEOUT');
+  });
+
+  it('validates supported per-competitor outcome states', () => {
+    const job = new ScrapeJob({
+      userId: '507f1f77bcf86cd799439011',
+      hotelId: 'WYN4500008',
+      source: 'competitor',
+      jobType: 'competitor',
+      providerId: 'jinjiang',
+      competitorResults: [{ hotelId: 'JJ61230', status: 'stale' }],
+    });
+    const validation = job.validateSync();
+    assert.equal(validation, undefined);
+  });
+
   it('routes main and competitor jobs by providerId in one queue', () => {
     const main = new ScrapeJob({
       userId: '507f1f77bcf86cd799439011',

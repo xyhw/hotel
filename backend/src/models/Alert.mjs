@@ -35,6 +35,9 @@ const alertSchema = new mongoose.Schema({
   pushSkipped: { type: String, default: '' }, // 跳过原因：no_openid / template_not_configured / no_mapping
   pushError:   { type: String, default: '' }, // 推送异常信息
   pushedAt:    { type: Date, default: null },
+  // 实际送达通道（2026-11-07 观测性补全）：pushViaAibot 群腿为 ['group']，
+  // pushSingleNotification 私聊腿为送达平台 ['feishu','wecom']；partial=true 时仅含成功部分
+  pushChannels: { type: [String], default: [] },
 }, { timestamps: true });
 
 alertSchema.index({ userId: 1, sentAt: -1 });

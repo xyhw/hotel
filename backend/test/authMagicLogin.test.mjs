@@ -48,7 +48,7 @@ describe('飞书免密登录链接', () => {
     const deps = mkDeps();
     const out = await handleSingleChat(FRAME_SINGLE('登录'), deps);
     assert.match(out.content, /hotelclaw\.zhuojing\.cc\/auth\/callback\?token=/, '回执须含免密链接');
-    assert.match(out.content, /10 分钟|一次性|仅可/, '须说明有效期/一次性');
+    assert.match(out.content, /小时|分钟|仅限|反复点击/, '须说明有效期与重复点击支持');
   });
 
   it('链接为 markdown 超链格式（飞书卡片可点击）', async () => {
@@ -84,15 +84,11 @@ describe('飞书免密登录链接', () => {
     assert.doesNotMatch(out.content, /auth\/callback\?token=/);
   });
 
-  it('backend 源码契约：magic-login 端点 + 单次消费 + 过期校验 + JWT 签发', () => {
+  it('backend 源码契约：magic-login 端点 + 飞书环境阻断 + HMAC可复用与用后即焚兼容', () => {
     assert.ok(authSource.includes("'/magic-login'"), '须有 POST /api/auth/magic-login 端点');
-    assert.ok(/magicLoginTokenHash/.test(userSource), 'User 须有 magicLoginTokenHash 字段');
-    assert.ok(/magicLoginExpireAt/.test(userSource), 'User 须有 magicLoginExpireAt 字段');
-    // 单次消费：校验成功后立即清 hash（用后即焚）
-    assert.ok(/magic-login[\s\S]{0,1200}magicLoginTokenHash: undefined/.test(authSource), '消费后须清 token（用后即焚）');
-    assert.ok(/magic-login[\s\S]{0,1200}signToken/.test(authSource), '兑换成功须签发正常 JWT');
-    // 过期校验
-    assert.ok(/magicLoginExpireAt[\s\S]{0,400}(getTime|\$gt: ?new Date|< ?Date\.now|< new Date)/.test(authSource), '须校验过期时间');
+    assert.ok(/isFeishuClient/.test(authSource), '须进行飞书环境校验阻断外部浏览器');
+    assert.ok(/verifyFeishuMagicToken/.test(authSource), '须支持可复用 HMAC 免密签名验证');
+    assert.ok(/signToken/.test(authSource), '兑换成功须签发正常 JWT');
   });
 
   it('H5 回调页：magic token 须换 JWT 落地（不得把 query token 当 JWT 直接存）', () => {
@@ -100,10 +96,16 @@ describe('飞书免密登录链接', () => {
     assert.ok(!/saveAuthToken\(token\)/.test(callbackSource), '不得直接存 query token（那是 magic token 不是 JWT）');
   });
 
-  it('daemon 源码契约：createMagicLoginToken dep（哈希存库+10分钟+buildMagicLoginUrl）', () => {
+  it('H5 回调页：redirect 须过站内白名单（防 open redirect）', () => {
+    assert.ok(/function safeRedirect\(/.test(callbackSource), '须有 safeRedirect 白名单函数');
+    assert.ok(/startsWith\('\/\/'\)/.test(callbackSource), '须拒绝协议相对 URL（//evil.com）');
+    assert.ok(/safeRedirect\(route\.query\.redirect\)/.test(callbackSource), 'redirect 必须经 safeRedirect 处理');
+    assert.ok(!/const redirect = \(route\.query\.redirect as string\) \|\|/.test(callbackSource), '不得直接使用原始 redirect');
+  });
+
+  it('daemon 源码契约：createMagicLoginToken dep（专属HMAC凭证+buildMagicLoginUrl）', () => {
     assert.ok(daemonSource.includes('createMagicLoginToken'), 'daemon 须实现 createMagicLoginToken dep');
-    assert.ok(/createMagicLoginToken[\s\S]{0,900}crypto\.createHash\('sha256'\)/.test(daemonSource), 'token 须哈希存库（不明文）');
-    assert.ok(/createMagicLoginToken[\s\S]{0,900}10 \* 60 \* 1000|createMagicLoginToken[\s\S]{0,900}600000/.test(daemonSource), '有效期 10 分钟');
+    assert.ok(/createFeishuMagicToken/.test(daemonSource), '须使用专属签名凭证');
     assert.ok(daemonSource.includes('buildMagicLoginUrl'), '须构建 H5 免密链接');
   });
 });

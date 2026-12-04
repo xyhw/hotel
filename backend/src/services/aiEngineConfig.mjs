@@ -58,6 +58,9 @@ export function normalizeAiEngineConfig(input = {}) {
     temperature: pickNumber(input?.temperature, DEFAULT_AI_ENGINE_CONFIG.temperature),
     maxTokens: Math.max(1, Math.floor(pickNumber(input?.maxTokens, DEFAULT_AI_ENGINE_CONFIG.maxTokens))),
     timeoutMs: Math.max(1000, Math.floor(pickNumber(input?.timeoutMs, DEFAULT_AI_ENGINE_CONFIG.timeoutMs))),
+    // 2026-10-31：流式开关。中转站对「非流式长请求」有硬性代理超时（实测 45~270s 被掐断），
+    // 流式只要持续有字节就不会被掐 —— 慢中转站下跑完长建议的唯一手段。
+    stream: input?.stream === true,
     fallbackToRules: input?.fallbackToRules !== false,
     outputMode: pickText(input?.outputMode) || DEFAULT_AI_ENGINE_CONFIG.outputMode,
     pointAdvice: normalizeSubConfig(input?.pointAdvice, DEFAULT_AI_ENGINE_CONFIG.pointAdvice),
@@ -77,6 +80,9 @@ function migrateLegacyAiConfig(value = {}) {
     temperature: value.temperature,
     maxTokens: value.maxTokens,
     timeoutMs: value.timeoutMs,
+    // 2026-10-31：必须透传 stream！这是白名单式重建对象，
+    // 漏掉一个字段 = 该字段被永久丢弃（DB 存 true，读出来永远是默认 false）。
+    stream: value.stream,
     fallbackToRules: value.fallbackToRules,
     outputMode: value.outputMode,
     pointAdvice: value.pointAdvice,
@@ -119,9 +125,22 @@ export function toAiEngineAdminDto(config) {
     model: config.model,
     baseUrl: config.baseUrl,
     apiKeySet: Boolean(config.apiKey),
+    // 2026-10-31：回显兜底引擎（含各自 timeoutMs/maxTokens），apiKey 只回是否已设置。
+    // 之前不回显 → 后台无法展示/编辑兜底超时，运营只能改数据库。
+    fallbacks: (Array.isArray(config.fallbacks) ? config.fallbacks : []).map((f) => ({
+      provider: f?.provider || 'openai-compatible',
+      baseUrl: f?.baseUrl || '',
+      model: f?.model || '',
+      apiKeySet: Boolean(f?.apiKey),
+      ...(f?.timeoutMs != null ? { timeoutMs: f.timeoutMs } : {}),
+      ...(f?.maxTokens != null ? { maxTokens: f.maxTokens } : {}),
+    })),
     temperature: config.temperature,
     maxTokens: config.maxTokens,
     timeoutMs: config.timeoutMs,
+    // 2026-10-31：必须回显 stream，否则后台界面加载时拿不到该开关，
+    // 保存时会把原本开启的流式写回 false（慢中转站会因此跑不通）。
+    stream: config.stream === true,
     fallbackToRules: config.fallbackToRules !== false,
     outputMode: config.outputMode || 'json',
     pointAdvice: {

@@ -12,9 +12,9 @@ import { shanghaiDayStart } from '../services/scrapeReportService.mjs';
 import { validateCompetitorChange } from '../services/competitorGuard.mjs';
 import { buildAdviceScorecard } from '../services/adviceCore.mjs';
 import { startBridge } from './bridge.mjs';
+import { isWecomAibotPaused } from './channelGate.mjs';
 import { assertDepsContract } from './depsContract.mjs';
 import { shouldProcessMessage } from '../util/messageDedup.mjs';
-import crypto from 'node:crypto';
 
 // 取数形态说明:同一 hotelId 的 ScrapeRecord 有两种落库形态 —
 //   主采形态(nearby/futurePrices/raw 存在)与竞对补采形态(仅 rooms 价格)。
@@ -691,20 +691,18 @@ export function buildDbDepsFromModels(
 
       return { ok: true, user: newUser, identity };
     },
-    // 飞书免密登录（2026-10-26）：生成一次性 magic token（sha256 哈希存库，10 分钟，
-    // 兑换后即焚）+ H5 落地链接。链接不含 JWT——泄露最多被消费一次。
-    createMagicLoginToken: async (userId) => {
+    // 飞书专属免密登录（2026-10-27 升级）：
+    // 签发带有 userId + feishuOpenId 的 HMAC 防篡改凭证，支持 24 小时内多次无感复用
+    createMagicLoginToken: async (userId, options = {}) => {
       try {
         if (!User) return { ok: false, error: 'deps_unavailable' };
-        const rawToken = crypto.randomBytes(24).toString('hex');
-        const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-        await User.findByIdAndUpdate(userId, {
-          magicLoginTokenHash: tokenHash,
-          magicLoginExpireAt: new Date(Date.now() + 10 * 60 * 1000),
-        });
+        const openId = options?.openId || '';
+        const { createFeishuMagicToken, DEFAULT_EXPIRES_IN_MS } = await import('../services/magicAuthService.mjs');
+        const token = createFeishuMagicToken({ userId: String(userId), openId, expiresInMs: DEFAULT_EXPIRES_IN_MS });
+
         const { buildMagicLoginUrl } = await import('../services/authMail.mjs');
-        const url = await buildMagicLoginUrl(rawToken);
-        return { ok: true, url, expiresInMin: 10 };
+        const url = await buildMagicLoginUrl(token);
+        return { ok: true, url, expiresInMin: Math.round(DEFAULT_EXPIRES_IN_MS / 60000) };
       } catch (err) {
         return { ok: false, error: err?.message || 'unknown' };
       }
@@ -943,6 +941,70 @@ export function buildDbDepsFromModels(
       const snapshotRows = normalizeNearbyCandidateRows(Array.isArray(item.nearbyCandidates) ? item.nearbyCandidates : [], item.hotelId);
       return { ok: true, rows: snapshotRows, hasGeo };
     },
+    // 附近门店（2026-11-03 方案 A）：飞书位置消息 → 华住/锦江各最多 10 家，合并后按距离排序。
+    // 城市由 geoCityResolver 坐标反查兜底（华住 geo 搜索强依赖城市名），
+    // 仅取近 N 家：给 provider 传 limit 减少无谓分页（锦江内部固定 slice 20）。
+    searchNearbyHotels: async (lat, lng, options = {}) => {
+      const { searchGeoHotels } = await import('../services/geoHotelSearch.mjs');
+      const { pickTopPerProvider, mergeOwnCoordinateRows, mergeGeoCacheRows } = await import('./nearbyHotels.mjs');
+      const radiusKm = Number(options.radiusKm) > 0 ? Number(options.radiusKm) : 10;
+      const res = await searchGeoHotels(lat, lng, '', {
+        radiusKm,
+        providerIds: ['huazhu', 'jinjiang'],
+        limit: 20,
+        pageSize: 20,
+      });
+      // 华住 Poi 搜索是「坐标→吸附最近商圈→商圈前 10 家」，无商圈覆盖区（如绿博大道方特）
+      // 自家 0 米的店也会缺席 → 用平台自有坐标库（MonitorList 带坐标的华住/锦江店）兑底合并。
+      const ownGeoRows = MonitorList
+        ? await MonitorList.find({
+            isActive: true,
+            providerId: { $in: ['huazhu', 'jinjiang'] },
+            lat: { $ne: null },
+            lng: { $ne: null },
+          }).select('hotelId providerId name brand city lat lng').lean().catch(() => [])
+        : [];
+      const apiRows = Array.isArray(res?.results) ? res.results : [];
+      // 「查询即积累」召回层：GeoHotelCache 本地命中行补充 API 缺席的店
+      //（库随每次查询持续变全，商圈吸附/截断的影响衰减；终局可接 B2B 全量灌入）
+      let cachedRows = [];
+      try {
+        const { findGeoRowsNear, upsertGeoHotelRows } = await import('../services/geoCacheStore.mjs');
+        cachedRows = await findGeoRowsNear(lat, lng, radiusKm, { providerIds: ['huazhu', 'jinjiang'] });
+        // 召回的同时积累：把本次 API 召回行（带官方坐标）写回缓存（异步不 await，不阻塞回执）
+        void upsertGeoHotelRows(apiRows.map((r) => ({ ...r, source: 'nearby-query' })));
+      } catch { /* 缓存层任何故障都不影响主流程 */ }
+      const merged = mergeGeoCacheRows(
+        mergeOwnCoordinateRows(
+          apiRows,
+          ownGeoRows,
+          { lat, lng },
+          { radiusKm },
+        ),
+        cachedRows,
+        { lat, lng },
+        { radiusKm },
+      );
+      const rows = pickTopPerProvider(merged);
+      return {
+        ok: true,
+        city: String(res?.location?.city || ''),
+        rows,
+        counts: { total: rows.length },
+        errors: res?.errors || [],
+      };
+    },
+    // 「附近 <店名>」锚点：华住店名搜索拿官方坐标做原点（2026-11-04 拍板）。
+    // 城市名取自用户监控店（有则用于缩小搜索词域），无监控店时退化用锚点全文搜索。
+    resolveNearbyAnchor: async (anchorWord) => {
+      const { resolveHuazhuAnchorKeyword } = await import('./nearbyHotels.mjs');
+      let cityName = '';
+      if (MonitorList) {
+        const own = await MonitorList.findOne({ isActive: true, providerId: 'huazhu' }).select('city').lean().catch(() => null);
+        cityName = String(own?.city || '').trim();
+      }
+      return resolveHuazhuAnchorKeyword(anchorWord, { cityName });
+    },
     getMonitorCompetitors: async (userId, hotelId) => {
       if (!MonitorList || !User) return null;
       const user = await User.findById(userId);
@@ -1092,6 +1154,13 @@ export function createDaemon({ pool, models } = {}) {
         );
       } catch { /* 统计失败不影响主流程 */ }
       try { await pool.remove(frameInfo.botId); } catch { /* 池移除失败不影响主流程 */ }
+      return;
+    }
+
+    // 企微通道出站总闸（2026-11-08）：暂停时聊天回复/欢迎语一并静默（通道级暂停语义，
+    // 配置恢复即恢复发送；闸带 60s 记忆，故障时放行不扩大）。
+    if (await isWecomAibotPaused()) {
+      console.log('[aibot] 企微通道暂停中，回复已跳过');
       return;
     }
 

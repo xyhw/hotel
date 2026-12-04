@@ -1,5 +1,7 @@
 // src/app.mjs - HotelRadar 后端主入口
 import 'dotenv/config';
+// 临时目录防护：必须早于任何浏览器/子进程相关模块（PLAYWRIGHT 依赖 TMPDIR 建 artifacts）
+import './util/tmpdirGuard.mjs';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';

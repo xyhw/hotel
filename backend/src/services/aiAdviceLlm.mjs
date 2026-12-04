@@ -149,7 +149,14 @@ async function requestProviderJson(cfg, { systemPrompt, userContent }) {
     if (!retriable) throw err;
     resp = await postChat();
   }
-  return { provider, resp, text: extractProviderText(provider, resp) };
+  return {
+    provider,
+    resp,
+    text: extractProviderText(provider, resp),
+    // 携出 finish_reason：识别「推理耗尽 token 预算、正文为空」的引擎不适配情况
+    finishReason: resp?.data?.choices?.[0]?.finish_reason || '',
+    usage: resp?.data?.usage || null,
+  };
 }
 
 export async function fetchAvailableModels(configInput = null) {
@@ -276,9 +283,12 @@ let _router = null;
 let _routerFingerprint = '';
 
 export function callViaRouter(cfg, { systemPrompt, userContent }) {
+  // 指纹必须覆盖「会影响请求行为」的全部字段：只改超时/输出上限也要重建路由器，
+  // 否则运营调完 timeoutMs 却因为指纹没变而继续用旧引擎实例（改了个寂寞）。
   const fingerprint = JSON.stringify({
     baseUrl: cfg.baseUrl, model: cfg.model, apiKey: cfg.apiKey,
-    fallbacks: (cfg.fallbacks || []).map(f => [f.baseUrl, f.model, f.apiKey]),
+    timeoutMs: cfg.timeoutMs, maxTokens: cfg.maxTokens,
+    fallbacks: (cfg.fallbacks || []).map(f => [f.baseUrl, f.model, f.apiKey, f.timeoutMs, f.maxTokens]),
   });
   if (!_router || _routerFingerprint !== fingerprint) {
     const { primary, fallbacks } = buildEngineAdapters(cfg, requestProviderJson);
@@ -297,7 +307,161 @@ export function getRouterStatus() {
   return _router ? _router.status() : null;
 }
 
-export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra = {}, user = null }) {
+/**
+ * 仅读缓存的建议获取（2026-10-29 性能治理）：
+ * 专供首屏 GET /detail/:hotelId 调用。
+ * 命中缓存直接返回；未命中时直接回落 baseAdvice，绝对不现场触发远程 LLM 调用，
+ * 将首屏 HTTP 延迟从 4000ms~70000ms 降至毫秒级。
+ */
+export async function getCachedRangeAdviceOnly({ scope, hotelId, baseAdvice }) {
+  try {
+    const cfg = await getAiAdviceConfig();
+    const scopeCfg = scope === 'point' ? (cfg?.pointAdvice || {}) : (cfg?.rangeAdvice || {});
+    const promptId = getAdvicePromptId();
+    const promptDef = getPrompt(promptId);
+    const promptVersion = scopeCfg.promptVersion || promptDef?.version || 'v1';
+    const cacheKey = makeCacheKey({ hotelId, scope, promptVersion, baseAdvice });
+
+    const cached = await RangeAdviceCache.findOne({
+      cacheKey,
+      expiresAt: { $gt: new Date() },
+    }).lean();
+
+    if (cached?.advice) {
+      return {
+        ...cached.advice,
+        llmMeta: {
+          ...(cached.advice?.llmMeta || {}),
+          cacheHit: true,
+          cacheKey,
+        },
+      };
+    }
+  } catch {}
+
+  // 未命中缓存：安全降级，返回纯本地规则计算的 baseAdvice
+  return {
+    ...baseAdvice,
+    llmMeta: { used: false, reason: 'cache_miss_fast_fallback', cacheHit: false },
+  };
+}
+
+
+/**
+ * SSE 流式累积器（2026-10-31）：
+ * 中转站对「非流式长请求」有硬性代理超时，流式可绕过。
+ * 这里把 OpenAI 兼容的 SSE 分块（data: {...}\n\n）累积成完整正文，
+ * 支持跨 chunk 的半行缓冲、[DONE]/注释行/坏 JSON 容错、finish_reason 捕获。
+ */
+export function createSseAdviceAccumulator() {
+  let content = '';
+  let finishReason = '';
+  let buf = '';
+  const acc = {
+    push(rawChunk) {
+      buf += String(rawChunk || '');
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const data = t.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          const j = JSON.parse(data);
+          const delta = j?.choices?.[0]?.delta || {};
+          // reasoning_content 是思考过程，不是正文 —— 只统计不输出，正文仍以 content 为准。
+          // 捕获它仅用于诊断「模型在想但还没说」的卡顿定位。
+          if (delta.reasoning_content != null || delta.reasoning != null) acc._reasoningChars++;
+          content += delta.content || '';
+          const fr = j?.choices?.[0]?.finish_reason;
+          if (fr) finishReason = fr;
+        } catch { /* 半行/坏块容错 */ }
+      }
+      return { content, finishReason };
+    },
+    result() {
+      return { text: content, finishReason, reasoningChars: acc._reasoningChars };
+    },
+  };
+  acc._reasoningChars = 0;
+  return acc;
+}
+
+/**
+ * 总时限护栏（2026-10-31）：给一次建议生成加整体截止时间。
+ * 逐引擎超时无法约束「总和」——主引擎 25s + fallback1 + fallback2 叠加可达 73s+。
+ * 到点即让上层走规则版兜底，不让用户无限等待。ms 非正数表示不限制（配置缺失不误杀）。
+ */
+export function withDeadline(promise, ms) {
+  const limit = Number(ms);
+  if (!Number.isFinite(limit) || limit <= 0) return promise;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('deadline_exceeded');
+      err.code = 'DEADLINE_EXCEEDED';
+      reject(err);
+    }, limit);
+    if (typeof timer?.unref === 'function') timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 引擎产出体检（2026-10-31）：
+ * 重推理模型（如 qwen3.8-27b）会把 max_tokens 全部消耗在推理上，
+ * 返回 finish_reason=length 且正文为空。这种结果必须判为「引擎不适配」，
+ * 快速切换下一个引擎，而不是当成有效结果走进 JSON 解析。
+ */
+export function assertEngineProducedContent({ text, finishReason } = {}) {
+  const body = String(text || '').trim();
+  if (body) return true;
+  const err = new Error(finishReason === 'length' ? 'reasoning_budget_exhausted' : 'empty_engine_output');
+  err.code = finishReason === 'length' ? 'REASONING_BUDGET_EXHAUSTED' : 'EMPTY_ENGINE_OUTPUT';
+  err.finishReason = finishReason || '';
+  throw err;
+}
+
+/**
+ * 执行清单规范化（2026-10-31）：
+ * 实测 v6 会输出重复房型、且条数超出提示词要求的 1~3 条（出现 6 条），
+ * 机器人渲染会出现重复行。这里按房型去重（保留首次出现的条目）并截断上限。
+ */
+export function normalizeSteps(steps, maxItems = 3) {
+  if (!Array.isArray(steps)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const s of steps) {
+    const room = String(s?.room || '').trim();
+    if (!room || seen.has(room)) continue;
+    seen.add(room);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+/**
+ * 计算引擎链级总时限（2026-10-31 按用户拍板重设计）：
+ * 「超时也要把后台配置的备选模型用完，绝不提前退规则版」——
+ * 因此总时限默认 = 主引擎超时 + 全部备选引擎超时之和（再留 10s 缓冲），
+ * 保证 withDeadline 永远不会在某个备选引擎还没轮到时就拦腰截断。
+ * @param {object} cfg 引擎配置（含 fallbacks[].timeoutMs）
+ */
+export function calcChainDeadlineMs(cfg) {
+  const per = Math.max(1000, Number(cfg?.timeoutMs) || 25000);
+  const fbCount = Array.isArray(cfg?.fallbacks) ? cfg.fallbacks.length : 0;
+  // 备选未单独配 timeoutMs 时继承主配置超时（normalizeAiEngineConfig 语义）
+  return per * (1 + fbCount) + 10000;
+}
+
+/**
+ * @param {object} [opts.deadlineMs] 本次调用的总时限（毫秒）。
+ *   缺省 = calcChainDeadlineMs(cfg)：覆盖「主引擎 + 全部备选」的最坏耗时之和，
+ *   引擎链内部逐引擎超时切换，规则版兜底只在整条链都失败后才触发。
+ */
+export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra = {}, user = null, deadlineMs = null }) {
   const cfg = await getAiAdviceConfig();
   const hotelId = hotel?.hotelId || '';
   const hotelName = hotel?.hotelName || '';
@@ -378,6 +542,14 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
     },
     basis: baseAdvice?.basis || {},
     sampleCount: baseAdvice?.sampleCount ?? null,
+    // 本店当前房型快照：供 AI 给出具体房型动作，也供护栏校验房型名不被编造
+    rooms: Array.isArray(extra?.rooms) && extra.rooms.length
+      ? extra.rooms.slice(0, 20).map((r) => ({
+          name: r?.name || '',
+          minPrice: Number(r?.minPrice) > 0 ? Number(r.minPrice) : null,
+          status: r?.status || '',
+        }))
+      : null,
     summary: baseAdvice?.summary || '',
     trend: baseAdvice?.trend || '',
     inventory: baseAdvice?.inventory || '',
@@ -385,6 +557,14 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
     actionData: baseAdvice?.actionData || null,
     // 全量信号透传（2026-10-18）：让 LLM 看到结构化判断而非只有 basis 数字
     priceSignals: baseAdvice?.priceSignals || null,
+    // L1 指标体系（2026-10-31 补齐）：竞对价格带分位数 / 竞对斜率 / 未来曲线斜率
+    // 没这一段，AI 只能说「比均价低 5%」这种粗话；有了才能说「你落在 P25~P50、对手在涨」。
+    competitorPriceBands: baseAdvice?.competitorPriceBands || null,
+    myBandPosition: baseAdvice?.myBandPosition || null,
+    competitorTrendSlope: baseAdvice?.competitorTrendSlope ?? null,
+    competitorTrendDirection: baseAdvice?.competitorTrendDirection || null,
+    futurePriceSlope: baseAdvice?.futurePriceSlope ?? null,
+    futurePriceDirection: baseAdvice?.futurePriceDirection || null,
     historicalPatterns: baseAdvice?.historicalPatterns || null,
     adviceReview: baseAdvice?.adviceReview?.summaryText
       ? { summary: baseAdvice.adviceReview.summaryText }
@@ -393,6 +573,9 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
     competitorProfiles: baseAdvice?.competitorProfiles || null,
     roomTier: baseAdvice?.roomTier || null,
     holidaySignal: baseAdvice?.holidaySignal || null,
+    // 预测层（2026-10-30）：未来 7 天价格区间预测 + 竞对反应概率。
+    // demand 恒为 null（缺订单/成交数据），数据缺口列在 dataGaps，不得自行脑补需求强弱。
+    forecast: baseAdvice?.forecast || null,
     extra,
   };
 
@@ -400,10 +583,16 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
 
   try {
     // 引擎路由：主引擎（cli 等）熔断时自动走兑底列表，全挂抛错由 fallbackToRules 兑底
-    const { provider, text, engineName, engineModel } = await callViaRouter(cfg, {
-      systemPrompt,
-      userContent: JSON.stringify(payload),
-    });
+    // 总时限：逐引擎超时管不住总和（主引擎 + 两级兑底的叠加），
+    // 用整体截止时间兜住最坏等待，到点即走规则版，不让用户干等。
+    const outcome = await withDeadline(
+      callViaRouter(cfg, { systemPrompt, userContent: JSON.stringify(payload) }),
+      deadlineMs ?? calcChainDeadlineMs(cfg),
+    );
+    const { provider, text, engineName, engineModel, finishReason } = outcome || {};
+    // 推理型引擎可能把 max_tokens 全烧在思考上（finish_reason=length 且正文为空），
+    // 判为引擎不适配并快速切换，而不是当成有效结果走进 JSON 解析。
+    assertEngineProducedContent({ text, finishReason });
     const parsed = safeJsonParse(text);
     const durationMs = Date.now() - t0;
 
@@ -425,6 +614,11 @@ export async function applyLlmAdviceIfEnabled({ scope, hotel, baseAdvice, extra 
         ...(parsed.actionData || {}),
       },
     };
+
+    // 执行清单规范化：去重房型 + 限制 3 条（在护栏校验前做，避免重复项干扰校验）
+    if (Array.isArray(merged.actionData?.steps)) {
+      merged.actionData = { ...merged.actionData, steps: normalizeSteps(merged.actionData.steps) };
+    }
 
     // 输出护栏（2026-10-19）：把「不编造数字」从提示词承诺变成事后硬校验。
     // 校验不通过 → 回退规则版（宁可建议平淡，不能发错数字给老板）。

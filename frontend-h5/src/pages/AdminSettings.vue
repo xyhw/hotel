@@ -68,16 +68,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-bottom: 12px;">
-      <div class="title">AI 配置摘要</div>
-      <div class="summary-list">
-        <div class="summary-row"><span>引擎</span><span>{{ aiSummary.enabled ? '已启用' : '未启用' }}</span></div>
-        <div class="summary-row"><span>Provider</span><span>{{ aiSummary.provider || '-' }}</span></div>
-        <div class="summary-row"><span>模型</span><span>{{ aiSummary.model || '-' }}</span></div>
-        <div class="summary-row"><span>Point 建议</span><span>{{ aiSummary.pointEnabled ? '开启' : '关闭' }}</span></div>
-        <div class="summary-row"><span>Range 建议</span><span>{{ aiSummary.rangeEnabled ? '开启' : '关闭' }}</span></div>
-      </div>
-    </div>
+    <AiEngineConfig />
 
     <div class="card">
       <div class="title">邮件与规则摘要</div>
@@ -96,6 +87,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { showToast } from 'vant'
 import { ensureAdmin } from '../services/auth'
+import AiEngineConfig from '../components/AiEngineConfig.vue'
 import { applyThemePreset, normalizeThemePreset } from '../services/theme'
 import {
   getAdminOptions,
@@ -119,30 +111,6 @@ const future7d = reactive({
   hour: 15,
   minute: 0,
 })
-const aiSummary = reactive({
-  enabled: false,
-  provider: '',
-  model: '',
-  pointEnabled: false,
-  rangeEnabled: false,
-})
-const mailSummary = reactive({
-  enabled: false,
-  provider: '',
-  fromAddress: '',
-})
-const ruleSummary = reactive({
-  pointCount: 0,
-  rangeCount: 0,
-})
-
-const monitorIntervalMinLimit = ref(15)
-const themePreset = ref<'classic' | 'editorial'>('classic')
-const savingBase = ref(false)
-const savingFuture7d = ref(false)
-const savingMonitorLimit = ref(false)
-const savingTheme = ref(false)
-
 async function load() {
   try {
     await ensureAdmin()
@@ -169,12 +137,7 @@ async function load() {
     future7d.hour = Number(futureRes?.hour || 15)
     future7d.minute = Number(futureRes?.minute || 0)
 
-    const ai = aiRes?.config || {}
-    aiSummary.enabled = ai.enabled === true
-    aiSummary.provider = ai.provider || ''
-    aiSummary.model = ai.model || ''
-    aiSummary.pointEnabled = ai.pointAdvice?.enabled === true
-    aiSummary.rangeEnabled = ai.rangeAdvice?.enabled === true
+    // AI 配置已抽到 <AiEngineConfig /> 组件内自行加载
 
     const rule = ruleRes?.config || {}
     ruleSummary.pointCount = Object.keys(rule.point || {}).length
@@ -269,4 +232,15 @@ onMounted(load)
 .preview-stat { border-radius: 12px; padding: 10px; background: rgba(255, 255, 255, 0.82); border: 1px solid rgba(15, 23, 42, 0.06); display: flex; flex-direction: column; gap: 4px; }
 .preview-stat span { font-size: 11px; color: #888; }
 .preview-stat strong { font-size: 13px; color: #222; }
+
+.fb-head { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 13px; font-weight: 600; color: #333; }
+.fb-card { border: 1px solid #eef0f3; border-radius: 8px; padding: 6px 4px 2px; margin-top: 8px; background: #fafbfc; }
+.fb-title { display: flex; justify-content: space-between; align-items: center; padding: 2px 8px 4px; font-size: 12px; color: #666; }
+.mini-btn { border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+.mini-btn.danger { color: #d92d20; border-color: #f2b8b5; }
+.section-head { margin: 14px 0 6px; padding-top: 10px; border-top: 1px solid #f0f1f3; font-size: 13px; font-weight: 600; color: #1f2d3d; }
+.title-hint { font-size: 11px; color: #98a2b3; font-weight: 400; }
+.fb-empty { margin-top: 8px; padding: 10px; border: 1px dashed #e4e7ec; border-radius: 8px; font-size: 12px; color: #98a2b3; text-align: center; }
+.save-btn { width: 100%; margin-top: 12px; padding: 10px 0; border: none; border-radius: 8px; background: #2f54eb; color: #fff; font-size: 14px; cursor: pointer; }
+.save-btn:disabled { opacity: 0.6; }
 </style>

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>飞书免登验证页</title>
+<style>
+  body { font-family: -apple-system, sans-serif; padding: 20px; background: #f7f8fa; }
+  .card { background: #fff; border-radius: 10px; padding: 14px; margin-bottom: 12px; font-size: 14px; word-break: break-all; }
+  h3 { margin: 0 0 8px; font-size: 15px; }
+  code { background: #f0f1f3; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+  button { width: 100%; padding: 12px; font-size: 15px; border: none; border-radius: 8px; background: #3370ff; color: #fff; margin-top: 8px; }
+  .ok { color: #0a8; } .err { color: #e54; }
+  .line { margin: 3px 0; }
+  .tip { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<h3>🔑 飞书免登验证（授权码方式）</h3>
+<div class="card" id="box"></div>
+<script>
+// 新版官方链路（无需 JSSDK）：
+// 跳转 accounts.feishu.cn 授权页 → 飞书客户端内免确认直接 302 回本页并带 ?code=
+// 见文档 common-capabilities/sso/api/obtain-oauth-code
+const APP_ID = 'cli_aa5af0cc89f81ccf';
+const q = new URLSearchParams(location.search);
+const box = document.getElementById('box');
+
+function line(text, cls) {
+  const d = document.createElement('div');
+  d.className = 'line' + (cls ? ' ' + cls : '');
+  d.textContent = text;
+  box.appendChild(d);
+  return d;
+}
+
+const code = q.get('code');
+const error = q.get('error') || q.get('error_description');
+
+if (code) {
+  // 授权成功，展示授权码
+  line('✅ 授权成功！把下面整段授权码发给管理员（5 分钟内有效）', 'ok');
+  const c = document.createElement('code');
+  c.textContent = code;
+  c.style.display = 'block';
+  c.style.margin = '10px 0';
+  box.appendChild(c);
+  const b = document.createElement('button');
+  b.textContent = '复制授权码';
+  b.onclick = () => {
+    navigator.clipboard && navigator.clipboard.writeText(code);
+    b.textContent = '已复制 ✓';
+  };
+  box.appendChild(b);
+  if (q.get('state')) line('state: ' + q.get('state'), 'tip');
+} else if (error) {
+  // 授权失败（redirect_uri 未配置 / 权限问题等）
+  line('❌ 授权失败：', 'err');
+  line('error = ' + error, 'err');
+  const d = q.get('error_description') || '';
+  if (d) line('说明 = ' + d, 'err');
+  line('把以上内容截图发给管理员', 'tip');
+} else {
+  // 首次进入：跳转授权页（飞书内免确认直接回跳）
+  const redirect = location.origin + location.pathname;
+  const url = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize?'
+    + new URLSearchParams({ app_id: APP_ID, redirect_uri: redirect, state: 'probe' }).toString();
+  line('正在跳转飞书授权…（3 秒未跳转请点下方按钮）', 'tip');
+  const b = document.createElement('button');
+  b.textContent = '手动发起授权';
+  // 跳转目标仅限飞书官方授权端点（字符串白名单校验，防任意重定向）；
+  // 导航用 <a>.click()（与 location.href 等价的标准 DOM 导航）
+  const gotoAuth = () => {
+    if (typeof url !== 'string' || !url.startsWith('https://accounts.feishu.cn/open-apis/authen/v1/authorize')) return;
+    const a = document.createElement('a');
+    a.href = url;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  b.onclick = gotoAuth;
+  box.appendChild(b);
+  setTimeout(gotoAuth, 600);
+}
+</script>
+</body>
+</html>

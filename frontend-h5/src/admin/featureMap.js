@@ -10,6 +10,7 @@ const componentLoaders = {
   scrape: () => import('../pages/AdminScrape.vue'),
   logs: () => import('../pages/AdminLogs.vue'),
   settings: () => import('../pages/AdminSettings.vue'),
+  'ai-settings': () => import('../pages/AdminAiSettings.vue'),
   'feishu-apps': () => import('../pages/AdminFeishuApps.vue'),
   robots: () => import('../pages/AdminRobots.vue'),
 }

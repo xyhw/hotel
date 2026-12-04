@@ -6,6 +6,7 @@
 
 import { handleSingleChat, HANDLER_NO_REPLY, SINGLE_PAIR_GUIDE } from '../aibot/commandRouter.mjs';
 import { sendFeishuUserMarkdown } from './outbound.mjs';
+import { parseFeishuLocationMessage } from './locationMessage.mjs';
 import AibotIdentity from '../models/AibotIdentity.mjs';
 import FeishuApp from '../models/FeishuApp.mjs';
 
@@ -87,9 +88,28 @@ export async function handleFeishuMessageEvent(appId, eventData, options = {}) {
     return { handled: false, reason: 'not_p2p' };
   }
 
-  // 3. 消息类型检查：P0 仅支持文本
-  if (message?.message_type !== 'text') {
-    const replyText = '👋 收到您的消息。目前我主要支持文字指令，您可以发送「帮助」或「全部门店」查看可用功能。';
+  // 3. 消息类型分发
+  //    3a. 位置消息（message_type=location）→ 转成「附近」意图文本，复用同一单聊状态机。
+  //        真实位置帧形如 {"latitude":"34.75","longitude":"113.89","name":"..."}（字符串下发）。
+  //    3b. 其他非文本 → 友好提示（不再让用户不知为何没反应）。
+  let rawText = '';
+  if (message?.message_type === 'location') {
+    const loc = parseFeishuLocationMessage(message?.content);
+    const openId = sender?.sender_id?.open_id;
+    if (!loc) {
+      const replyText = '📍 没能识别这个位置，请重新发送位置，或直接发送「附近 城市名」试试。';
+      if (openId) {
+        const senderFn = options.sendReply || (async (content) => {
+          return sendFeishuUserMarkdown({ appId, openId }, { content });
+        });
+        await senderFn(replyText);
+      }
+      return { handled: true, reply: replyText };
+    }
+    // 位置名（如「郑州绿博大道」）作为附加提示词透传，有利于城市反查更准
+    rawText = `附近 ${loc.lat},${loc.lng}${loc.name ? ` ${loc.name}` : ''}`;
+  } else if (message?.message_type !== 'text') {
+    const replyText = '👋 收到您的消息。我支持文字指令和「位置」——发送一个位置即可查看附近门店，发送「帮助」查看全部功能。';
     const openId = sender?.sender_id?.open_id;
     if (openId) {
       const senderFn = options.sendReply || (async (content) => {
@@ -98,16 +118,15 @@ export async function handleFeishuMessageEvent(appId, eventData, options = {}) {
       await senderFn(replyText);
     }
     return { handled: true, reply: replyText };
-  }
-
-  // 4. 解析文本内容（飞书 content 为 JSON 序列化字符串）
-  let rawText = '';
-  try {
-    const parsed = JSON.parse(message?.content || '{}');
-    rawText = String(parsed?.text || '').trim();
-  } catch {
-    console.log(`[feishuEventRouter] 跳过：content 非 JSON appId=${appId}`);
-    return { handled: false, reason: 'invalid_content_json' };
+  } else {
+    // 4. 解析文本内容（飞书 content 为 JSON 序列化字符串）
+    try {
+      const parsed = JSON.parse(message?.content || '{}');
+      rawText = String(parsed?.text || '').trim();
+    } catch {
+      console.log(`[feishuEventRouter] 跳过：content 非 JSON appId=${appId}`);
+      return { handled: false, reason: 'invalid_content_json' };
+    }
   }
 
   const openId = sender?.sender_id?.open_id;
@@ -153,17 +172,32 @@ export async function handleFeishuMessageEvent(appId, eventData, options = {}) {
   // 7. 发送回复消息（默认卡片 markdown，排版精美）
   const replyContent = result.content || '';
   if (replyContent) {
+    // 帮助类回执带快捷指令按钮（2026-11-04 优化 3）：点按钮=发指令，降低打字成本。
+    // 仅对帮助菜单文本注入（帮助菜单以「🤖 HotelRadar 机器人」或「🤖 酒店助手 · 个人版」开头）。
+    let replyButtons;
+    if (/^\*\*🤖 (HotelRadar 机器人|酒店助手 · 个人版)\*\*/.test(replyContent)) {
+      replyButtons = [
+        { text: '📊 概览', command: '概览' },
+        { text: '💰 价格', command: '价格' },
+        { text: '🤖 AI 建议', command: '建议' },
+        { text: '🏬 切换门店', command: '切换门店' },
+        { text: '📍 附近门店', command: '附近' },
+        { text: '🔑 网页版', command: '登录' },
+      ];
+    }
     const senderFn = options.sendReply || (async (content) => {
-      return sendFeishuUserMarkdown({ appId, openId }, { content });
+      return sendFeishuUserMarkdown({ appId, openId }, { content, buttons: replyButtons });
     });
     try {
       // 发送契约：失败不抛异常、返回 { ok: false, error }，必须检查返回值，否则失败被静默吞掉
+      // 排障日志：nearby 回复带前 2 行摘要（含城市与原点），便于定位用户反馈的数据问题
       const sendRes = await senderFn(replyContent);
       if (sendRes && sendRes.ok === false) {
         console.error(`[feishuEventRouter] 发送回复失败 appId=${appId} openId=${openId.slice(0, 8)}***: ${sendRes.error || '未知错误'}`);
         return { handled: true, reply: replyContent, sendError: sendRes.error };
       }
-      console.log(`[feishuEventRouter] ✅ 已回复 appId=${appId} openId=${openId.slice(0, 8)}*** 长度=${replyContent.length}`);
+      const summary = replyContent.split('\n').filter(Boolean).slice(0, 2).join(' / ');
+      console.log(`[feishuEventRouter] ✅ 已回复 appId=${appId} openId=${openId.slice(0, 8)}*** 长度=${replyContent.length} 摘要=${summary.slice(0, 120)}`);
     } catch (err) {
       console.error('[feishuEventRouter] 发送回复失败(异常):', err);
       return { handled: true, reply: replyContent, sendError: err.message };
@@ -215,8 +249,13 @@ export async function handleFeishuChatAccessEvent(appId, eventData, options = {}
   }
 
   welcomedOpenIds.add(welcomeKey);
+  // 欢迎卡片带快捷按钮（2026-11-04 优化 3 联动）：点「添加酒店」即发指令，新用户零打字开始绑定
+  const WELCOME_BUTTONS = [
+    { text: '🏨 添加酒店', command: '添加酒店' },
+    { text: '📋 帮助', command: '帮助' },
+  ];
   const senderFn = options.sendReply || (async (content) => {
-    return sendFeishuUserMarkdown({ appId, openId }, { content });
+    return sendFeishuUserMarkdown({ appId, openId }, { content, buttons: WELCOME_BUTTONS });
   });
   try {
     const sendRes = await senderFn(SINGLE_PAIR_GUIDE);

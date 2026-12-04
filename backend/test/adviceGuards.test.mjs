@@ -13,6 +13,7 @@ import {
   checkBannedTerms,
   runAdviceGuards,
   hasAdvicePayload,
+  DEFAULT_LENGTH_LIMITS,
 } from '../src/services/adviceGuards.mjs';
 
 const readSrc = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -23,6 +24,61 @@ const PAYLOAD = {
   actionData: { direction: 'up', adjustPercent: 3 },
   priceSignals: { todayPrice: 254, competitorRank: 2, undercutCount: 3 },
 };
+
+describe('runAdviceGuards：执行清单 steps 硬校验', () => {
+  const payload = {
+    basis: { nearbyAvg: 250 },
+    priceSignals: { todayPrice: 254 },
+    rooms: [{ name: '标准大床房', minPrice: 254 }, { name: '豪华套房', minPrice: 388 }],
+  };
+
+  it('steps 目标价可在输入价格附近合理推算时通过', () => {
+    const merged = {
+      summary: '稳价观察',
+      actionData: {
+        direction: 'up',
+        steps: [{ room: '标准大床房', action: '提价', targetPrice: 262, condition: '剩 1 间时执行' }],
+      },
+    };
+    const r = runAdviceGuards(merged, payload, { lengthLimits: DEFAULT_LENGTH_LIMITS });
+    assert.equal(r.ok, true, JSON.stringify(r.violations));
+  });
+
+  it('steps 目标价编造（远离所有输入价格）时阻断', () => {
+    const merged = {
+      summary: '稳价观察',
+      actionData: {
+        direction: 'up',
+        steps: [{ room: '标准大床房', action: '提价', targetPrice: 899, condition: '' }],
+      },
+    };
+    const r = runAdviceGuards(merged, payload, { lengthLimits: DEFAULT_LENGTH_LIMITS });
+    assert.equal(r.ok, false);
+    assert.ok(r.violations.some(v => v.type === 'grounding' && v.field === 'steps'), JSON.stringify(r.violations));
+  });
+
+  it('steps 房型名不在本店房型列表时阻断', () => {
+    const merged = {
+      summary: '稳价观察',
+      actionData: {
+        direction: 'hold',
+        steps: [{ room: '不存在的海景房', action: '不动', targetPrice: null, condition: '' }],
+      },
+    };
+    const r = runAdviceGuards(merged, payload, { lengthLimits: DEFAULT_LENGTH_LIMITS });
+    assert.equal(r.ok, false);
+    assert.ok(r.violations.some(v => v.type === 'room_name' && v.field === 'steps'), JSON.stringify(r.violations));
+  });
+
+  it('未提供本店房型列表时不误拦（向后兼容旧 payload）', () => {
+    const merged = {
+      summary: '稳价观察',
+      actionData: { direction: 'hold', steps: [{ room: '任意房型', action: '不动', targetPrice: null, condition: '' }] },
+    };
+    const r = runAdviceGuards(merged, { basis: { nearbyAvg: 250 } }, { lengthLimits: DEFAULT_LENGTH_LIMITS });
+    assert.equal(r.ok, true, JSON.stringify(r.violations));
+  });
+});
 
 describe('collectNumbers：递归收集输入数字', () => {
   it('从嵌套对象/数组里收集所有数字', () => {

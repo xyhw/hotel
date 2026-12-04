@@ -9,9 +9,9 @@ import { triggerScrape } from '../services/scrapeService.mjs';
 import ScrapeJob from '../models/ScrapeJob.mjs';
 import { opLog } from '../middleware/logger.mjs';
 import { getAiRuleConfig } from '../services/aiRuleConfig.mjs';
-import { applyLlmAdviceIfEnabled } from '../services/aiAdviceLlm.mjs';
+import { applyLlmAdviceIfEnabled, getCachedRangeAdviceOnly } from '../services/aiAdviceLlm.mjs';
 import { getFeedbackBundle, normalizeAdviceFeedbackScope, applyFeedbackSignalToAdvice, getFeedbackSignalWeights, extractAdviceReasonSignals, getCandidateSignalsForScope, getDynamicThresholds, buildRulePatternKeys } from '../services/aiAdviceFeedback.mjs';
-import { buildRangeAdviceCore } from '../services/adviceCore.mjs';
+import { buildRangeAdviceCore, buildAdviceSignalsBundle, pickPointAdviceWithFallback } from '../services/adviceCore.mjs';
 import { buildPriceCompareMatrix, buildCompetitorEvents, buildCompetitorSeries, matchCounterpartRoom, aggregateDaily, buildWeekendPremium, buildGapTrend, buildStockCompare, isMainFormRecord } from '../services/compareService.mjs';
 import { cacheGet, cacheSet } from '../config/redis.mjs';
 import { getUserEntitlements } from '../services/entitlements.mjs';
@@ -228,6 +228,59 @@ router.get('/history/:hotelId', authenticate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// —— 首屏 AI 建议后台预热（2026-10-31）——
+// 为什么需要：主引擎为重推理模型时单次生成 60~150 秒。首屏若同步等待必然白屏；
+// 若只返回规则版，用户看到的就是「AI 建议变笨」。折中方案：
+// 首屏 200ms 返回规则版（绝不等），后台 fire-and-forget 把真 AI 建议算好写进
+// RangeAdviceCache（TTL 10 分钟），下次访问即读到真 AI 版本。
+// 防并发：同一 (用户,门店,scope) 同时只允许一个预热在跑，避免慢引擎下请求堆积。
+const warmInFlight = new Set();
+
+async function warmRangeAdviceCache({
+  user, hotelId, scope, hotelName, roomCount, renovationTime,
+  recordsOut, rooms, nearby, futurePrices, slot, rangeDynamicThresholds,
+}) {
+  const key = `${user?._id}:${hotelId}:${scope}`;
+  if (warmInFlight.has(key)) return;
+  warmInFlight.add(key);
+  try {
+    const since45d = dayjs().subtract(44, 'day').format('YYYY-MM-DD');
+    const history45d = await ScrapeRecord.find(
+      { userId: user._id, hotelId, date: { $gte: since45d } },
+      { minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1, rooms: 1, nearby: 1, futurePrices: 1 },
+      { sort: { date: 1, scrapedAt: 1 } }
+    ).lean();
+
+    const signals = buildAdviceSignalsBundle({
+      records: recordsOut,
+      rooms,
+      nearby,
+      futurePrices,
+      history: history45d,
+    }) || {};
+
+    const baseAdvice = buildRangeAdviceCore(scope, recordsOut, futurePrices, rangeDynamicThresholds);
+    await applyLlmAdviceIfEnabled({
+      scope,
+      hotel: { hotelId, hotelName, roomCount, renovationTime },
+      baseAdvice: { ...baseAdvice, ...signals },
+      extra: {
+        futurePrices: (futurePrices || []).slice(0, 7),
+        rooms,
+        slot,
+      },
+      user,
+      // 后台预热无人等待：放宽总时限，让慢引擎也有机会跑完并把结果写进缓存。
+      // 2026-10-31 实测 glm-5.3-flash 在网关排队高峰首块正文要 154~222s，240s 不够用。
+      deadlineMs: 600000,
+    });
+  } catch (e) {
+    console.error('[advice-warm] 后台预热失败（不影响用户响应）:', e?.message || e);
+  } finally {
+    warmInFlight.delete(key);
+  }
+}
+
 // GET /api/monitor/detail/:hotelId?scope=today|yesterday|7d&slot=ISO
 // 详情页全部从本地数据库读，不触发实时采集
 router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
@@ -265,11 +318,27 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       return res.status(404).json({ error: '我的酒店不存在' });
     }
 
-    const records = await ScrapeRecord.find(
+    let records = await ScrapeRecord.find(
       { userId: req.user._id, hotelId, date: dateQuery },
       { raw: 0 },
       { sort: { date: -1, scrapedAt: -1 } }
     ).lean();
+
+    // 跨日空窗兜底（2026-11-01）：每天早上今天还没采集时，scope=today 查不到记录，
+    // 建议会退化成「暂无可用价格样本」，用户看到空白卡片。
+    // 这里回退到最近一条历史记录，并用 dataFallbackFrom 明确标注实际数据日期 —— 不隐瞒。
+    let dataFallbackFrom = null;
+    if (!records.length && (scope === 'today' || scope === 'future7d')) {
+      const latest = await ScrapeRecord.findOne(
+        { userId: req.user._id, hotelId },
+        { raw: 0 },
+        { sort: { date: -1, scrapedAt: -1 } }
+      ).lean();
+      if (latest) {
+        records = [latest];
+        dataFallbackFrom = latest.date || null;
+      }
+    }
 
     const slots = records
       .map(r => r.scrapedAt)
@@ -289,7 +358,10 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
     const planDef = await getUserEntitlements(req.user);
     const canSeeStock = planDef.stockFieldVisible === true;
 
-    const pointAdvice = selected?.pointAdvice || { summary: '', trend: '', inventory: '', action: '', generatedAt: null };
+    // R1（2026-11-07 空建议修复）：selected 是竞对快照（无建议）时，回退同批最近一条有内容的建议；
+    // 价格/房型等数据仍用 selected 最新值，仅建议文案回退（adviceFallbackFrom 标注来源时刻）
+    const { advice: pointAdviceResolved, fallbackFrom: adviceFallbackFrom } = pickPointAdviceWithFallback(records, selected);
+    const pointAdvice = pointAdviceResolved || { summary: '', trend: '', inventory: '', action: '', generatedAt: null };
     const hotelMeta = {
       roomCount: selected?.hotelMeta?.roomCount ?? monitorItem?.roomCount ?? null,
       renovationTime: selected?.hotelMeta?.renovationTime || monitorItem?.renovationTime || '',
@@ -397,21 +469,30 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       gapVsNearbyUp: ruleConfig?.range?.gapVsNearbyUp ?? rangeDynamicThresholdsRaw.gapVsNearbyUp,
     };
     const rangeBaseAdvice = buildRangeAdviceCore(scope, recordsOut, futurePrices, rangeDynamicThresholds);
-    const rangeAdviceRaw = await applyLlmAdviceIfEnabled({
+    // 首屏性能保障（2026-10-29）：绝对不现场阻塞触发远程 LLM！
+    // 仅读缓存；未命中缓存时毫秒级安全回落到纯规则生成的 rangeBaseAdvice
+    const rangeAdviceRaw = await getCachedRangeAdviceOnly({
       scope,
-      hotel: {
+      hotelId,
+      baseAdvice: rangeBaseAdvice,
+    });
+    // 缓存未命中 → 后台预热真 AI 建议（绝不 await，保证首屏仍是 200ms 级）
+    if (rangeAdviceRaw?.llmMeta?.reason === 'cache_miss_fast_fallback') {
+      warmRangeAdviceCache({
+        user: req.user,
         hotelId,
+        scope,
         hotelName: selected?.hotelName || monitorItem?.name || '',
         roomCount: hotelMeta.roomCount,
         renovationTime: hotelMeta.renovationTime || '',
-      },
-      baseAdvice: rangeBaseAdvice,
-      extra: {
-        futurePrices: (futurePrices || []).slice(0, 7),
+        recordsOut,
+        rooms: selected?.rooms || [],
+        nearby: selected?.nearby || [],
+        futurePrices,
         slot: selected?.scrapedAt || null,
-      },
-      user: req.user,
-    });
+        rangeDynamicThresholds,
+      });
+    }
     const rangeAdvice = applyFeedbackSignalToAdvice({ ...rangeAdviceRaw, scope: feedbackScope, dynamicThresholds: rangeDynamicThresholds }, {
       feedbackSummary: feedback.summary,
       signalWeights: rangeSignalWeightsBase,
@@ -422,6 +503,11 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       slots,
       selectedSlot: selected?.scrapedAt || null,
       selectedRecordId: selected?._id || null,
+      // 今日无采集时回退到历史记录，前端据此提示「数据日期」
+      dataFallbackFrom,
+      dataDate: selected?.date || null,
+      // R1：建议文案回退来源（selected 是竞对快照时为上一时点时间，正常时 null）
+      adviceFallbackFrom: adviceFallbackFrom || null,
       hotel: buildMonitorDetailHotel(hotelId, selected, hotelMeta, monitorItem),
       latestRooms,
       futurePrices,
@@ -433,6 +519,130 @@ router.get('/detail/:hotelId', authenticate, async (req, res, next) => {
       feedback,
       entitlement: {
         stockFieldVisible: canSeeStock,
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+// POST /api/monitor/detail/:hotelId/live-advice - 用户主动按需触发实时大模型大盘建议
+// 业务设计（2026-10-29）：将原本阻塞首屏的大模型调用移至此处独立按需触发。
+// 前端有明确 loading/缓冲提示；返回精确数据时间戳（dataSlot）与耗时（durationMs）。
+router.post('/detail/:hotelId/live-advice', authenticate, async (req, res, next) => {
+  const startedAt = Date.now();
+  try {
+    const { hotelId } = req.params;
+    const scope = String(req.body?.scope || req.query?.scope || 'today');
+
+    const today = dayjs().format('YYYY-MM-DD');
+    const yesterday = dayjs().subtract(1, 'day').format('YYYY-MM-DD');
+    const since7d = dayjs().subtract(6, 'day').format('YYYY-MM-DD');
+
+    let dateQuery = { $gte: since7d };
+    if (scope === 'today') dateQuery = today;
+    if (scope === 'yesterday') dateQuery = yesterday;
+    if (scope === 'future7d') dateQuery = today;
+
+    const monitorItem = await MonitorList.findOne(
+      { userId: req.user._id, hotelId },
+      { providerId: 1, providerHotelId: 1, name: 1, roomCount: 1, renovationTime: 1 }
+    ).lean();
+    if (!monitorItem) {
+      return res.status(404).json({ error: '我的酒店不存在' });
+    }
+
+    const records = await ScrapeRecord.find(
+      { userId: req.user._id, hotelId, date: dateQuery },
+      { raw: 0 },
+      { sort: { date: -1, scrapedAt: -1 } }
+    ).lean();
+
+    const selected = records[0] || null;
+    const planDef = await getUserEntitlements(req.user);
+    const canSeeStock = planDef.stockFieldVisible === true;
+    const recordsOut = (records || []).map((r) => sanitizeRecord(r, canSeeStock));
+    const futurePrices = selected?.futurePrices || [];
+
+    const feedbackScope = normalizeAdviceFeedbackScope(scope);
+    const ruleConfig = await getAiRuleConfig();
+    const feedback = await getFeedbackBundle({ userId: req.user._id, hotelId, scope: feedbackScope });
+    const rangeSignalWeightsBase = await getFeedbackSignalWeights({
+      scope: feedbackScope,
+      hotelId,
+      reasonSignals: getCandidateSignalsForScope(feedbackScope),
+      maxDays: 7,
+    });
+    const rangeDynamicThresholdsRaw = getDynamicThresholds(feedbackScope, rangeSignalWeightsBase);
+    const rangeDynamicThresholds = {
+      ...rangeDynamicThresholdsRaw,
+      holdOrUpSoldOutAvg: ruleConfig?.range?.holdOrUpSoldOutAvg ?? rangeDynamicThresholdsRaw.holdOrUpSoldOutAvg,
+      holdOrUpTightRate: ruleConfig?.range?.holdOrUpTightRate ?? rangeDynamicThresholdsRaw.holdOrUpTightRate,
+      weekendPremiumUp: ruleConfig?.range?.weekendPremiumUp ?? rangeDynamicThresholdsRaw.weekendPremiumUp,
+      gapVsNearbyUp: ruleConfig?.range?.gapVsNearbyUp ?? rangeDynamicThresholdsRaw.gapVsNearbyUp,
+    };
+
+    const rangeBaseAdvice = buildRangeAdviceCore(scope, recordsOut, futurePrices, rangeDynamicThresholds);
+
+    // —— 补齐六步决策所需的全量信号（2026-10-31 修复信号失血）——
+    // 不补：priceSignals / historicalPatterns / roomTier / competitorProfiles 全是 null，
+    // 提示词里的六步决策法无据可依，AI 只能凭 14 个 basis 字段泛泛而谈。
+    let signalBundle = {};
+    try {
+      const since45d = dayjs().subtract(44, 'day').format('YYYY-MM-DD');
+      const history45d = await ScrapeRecord.find(
+        { userId: req.user._id, hotelId, date: { $gte: since45d } },
+        { minPrice: 1, soldOutRate: 1, date: 1, scrapedAt: 1, rooms: 1, nearby: 1, futurePrices: 1 },
+        { sort: { date: 1, scrapedAt: 1 } }
+      ).lean();
+      signalBundle = buildAdviceSignalsBundle({
+        records: recordsOut,
+        rooms: selected?.rooms || [],
+        nearby: selected?.nearby || [],
+        futurePrices,
+        history: history45d,
+        todayStr: selected?.date || '',
+      }) || {};
+    } catch (e) {
+      console.error('[live-advice] 信号补齐失败，降级为 basis 模式:', e?.message || e);
+    }
+    const rangeBaseAdviceWithSignals = { ...rangeBaseAdvice, ...signalBundle };
+
+    // 此处为用户明确发起的实时请求，执行完整 LLM 链路（含配额校验、大模型分析与多级兜底）
+    const rangeAdviceRaw = await applyLlmAdviceIfEnabled({
+      scope,
+      hotel: {
+        hotelId,
+        hotelName: selected?.hotelName || monitorItem?.name || '',
+        roomCount: selected?.hotelMeta?.roomCount ?? monitorItem?.roomCount ?? null,
+        renovationTime: selected?.hotelMeta?.renovationTime || monitorItem?.renovationTime || '',
+      },
+      baseAdvice: rangeBaseAdviceWithSignals,
+      extra: {
+        futurePrices: (futurePrices || []).slice(0, 7),
+        rooms: selected?.rooms || [],
+        slot: selected?.scrapedAt || null,
+      },
+      user: req.user,
+      // 2026-10-31 用户拍板：超时也要用完后台配置的全部备选模型，绝不提前退规则版。
+      // 不传具体数字 → 服务层按「主引擎+全部备选超时之和」计算链级总时限。
+      deadlineMs: null,
+    });
+
+    const rangeAdvice = applyFeedbackSignalToAdvice({ ...rangeAdviceRaw, scope: feedbackScope, dynamicThresholds: rangeDynamicThresholds }, {
+      feedbackSummary: feedback.summary,
+      signalWeights: rangeSignalWeightsBase,
+    });
+
+    res.json({
+      ok: true,
+      scope,
+      hotelId,
+      rangeAdvice,
+      meta: {
+        isLive: true,
+        computedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+        dataSlot: selected?.scrapedAt ? new Date(selected.scrapedAt).toISOString() : null,
+        dataSourceText: selected?.scrapedAt ? `基于 ${dayjs(selected.scrapedAt).format('YYYY-MM-DD HH:mm')} 采集数据` : '基于近期综合数据',
       },
     });
   } catch (err) { next(err); }

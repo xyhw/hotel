@@ -53,8 +53,15 @@ export function extractAdviceNumbers(text) {
 
 /** 小数字豁免阈值：≤ 该值的数字视为计数/天数，不做落地校验 */
 const SMALL_NUMBER_EXEMPT = 10;
-/** 相对距离容差：超过此值判编造 */
+/** 相对距离容差：超过此值记警告（保留 AI 文案，不整条作废） */
 const GROUNDING_TOLERANCE = 0.2;
+/**
+ * 相对距离阻断阈值（2026-10-31 误杀治理）：偏差 >35% 判定编造并整条回退。
+ * 20%~35% 属口径差异/合理推算区间（如按 +3%~+35% 幅度算出的目标价），只记警告。
+ * 旧行为在 20% 就阻断，导致大量正常建议被作废退回规则版，用户感知「AI 变笨」；
+ * 但也不能太松——388 元的房报到 899 元是明显编造，必须拦住。
+ */
+const GROUNDING_BLOCK_TOLERANCE = 0.35;
 /**
  * 合理推算区间：LLM 会把「今日价 × 提价幅度」算成具体金额（¥197 × 1.03 = ¥203），
  * 这个值并不在输入里但完全合法。所以对每个输入价格 P，把 [P×0.75, P×1.35]
@@ -85,25 +92,41 @@ export function checkGrounding(text, payload) {
   const allowed = buildAllowedSet(payload);
   if (!allowed.length) return { ok: true, violations: [] };
 
-  const violations = [];
-  for (const item of items) {
-    if (Math.abs(item.value) <= SMALL_NUMBER_EXEMPT) continue;
-    // 找到输入里最近的数字，算相对距离
+  const nearestOf = (value) => {
     let nearest = null;
     let bestRel = Infinity;
     for (const a of allowed) {
-      const denom = Math.max(Math.abs(a), Math.abs(item.value), 1);
-      const rel = Math.abs(item.value - a) / denom;
+      const denom = Math.max(Math.abs(a), Math.abs(value), 1);
+      const rel = Math.abs(value - a) / denom;
       if (rel < bestRel) {
         bestRel = rel;
         nearest = a;
       }
     }
-    if (bestRel > GROUNDING_TOLERANCE) {
-      violations.push({ ...item, nearest, relDist: Number(bestRel.toFixed(3)) });
+    return { nearest, bestRel };
+  };
+
+  const violations = [];
+  for (const item of items) {
+    if (Math.abs(item.value) <= SMALL_NUMBER_EXEMPT) continue;
+    const { nearest, bestRel } = nearestOf(item.value);
+
+    // 百分比只告警、不阻断：它多半是策略阈值（「订单占比低于 40% 就回调」），
+    // 不是对输入数据的断言。把这类建议整条作废，用户只会看到规则模板。
+    if (item.kind === 'percent') {
+      if (bestRel > GROUNDING_TOLERANCE) {
+        violations.push({ ...item, severity: 'warn', nearest, relDist: Number(bestRel.toFixed(3)) });
+      }
+      continue;
+    }
+
+    if (bestRel > GROUNDING_BLOCK_TOLERANCE) {
+      violations.push({ ...item, severity: 'block', nearest, relDist: Number(bestRel.toFixed(3)) });
+    } else if (bestRel > GROUNDING_TOLERANCE) {
+      violations.push({ ...item, severity: 'warn', nearest, relDist: Number(bestRel.toFixed(3)) });
     }
   }
-  return { ok: violations.length === 0, violations };
+  return { ok: violations.every(v => v.severity !== 'block'), violations };
 }
 
 /** 长度校验：超限字段指出（只记警告，不拦截——展示层可截断，不必丢弃整条建议） */
@@ -152,12 +175,12 @@ export function checkBannedTerms(text) {
 
 const VALID_DIRECTIONS = new Set(['up', 'down', 'hold', 'hold_or_up']);
 
-/** 默认长度上限（与晨报/卡片展示容量对齐） */
+/** 默认长度上限（与 v5 提示词契约对齐，避免护栏与提示词两处漂移） */
 export const DEFAULT_LENGTH_LIMITS = {
-  summary: 90,
-  trend: 220,
-  inventory: 120,
-  action: 240,
+  summary: 110,
+  trend: 260,
+  inventory: 160,
+  action: 300,
 };
 
 /**
@@ -181,16 +204,63 @@ export function runAdviceGuards(merged, payload, options = {}) {
   const textFields = ['summary', 'trend', 'inventory', 'action'];
   for (const f of textFields) {
     const g = checkGrounding(merged?.[f], payload);
-    if (!g.ok) {
-      for (const v of g.violations) {
-        violations.push({ type: 'grounding', severity: 'block', field: f, ...v });
-      }
+    for (const v of g.violations) {
+      // 2026-10-31：severity 由 checkGrounding 分级给出（百分比只告警，严重编造才阻断）
+      violations.push({ type: 'grounding', field: f, ...v });
     }
   }
 
   // ③ 长度上限 —— 警告（展示层可截断）
   const lengthResult = checkLength(merged, limits);
   violations.push(...lengthResult.violations);
+
+  // ③-b 执行清单 steps（v4）：房型名防编造 + 目标价可溯源 —— 阻断
+  // 仅在本轮输入确实带了本店房型列表时才校验房型名，避免旧 payload 被误拦。
+  const steps = Array.isArray(merged?.actionData?.steps) ? merged.actionData.steps : [];
+  if (steps.length) {
+    const roomNames = new Set(
+      (Array.isArray(payload?.rooms) ? payload.rooms : [])
+        .map((r) => String(r?.name || '').trim())
+        .filter(Boolean),
+    );
+    const allowedForSteps = buildAllowedSet(payload);
+
+    steps.forEach((step, index) => {
+      const room = String(step?.room || '').trim();
+      if (room && roomNames.size && !roomNames.has(room)) {
+        violations.push({ type: 'room_name', severity: 'block', field: 'steps', index, value: room });
+      }
+
+      const target = Number(step?.targetPrice);
+      if (Number.isFinite(target) && Math.abs(target) > SMALL_NUMBER_EXEMPT && allowedForSteps.length) {
+        let bestRel = Infinity;
+        for (const a of allowedForSteps) {
+          const denom = Math.max(Math.abs(a), Math.abs(target), 1);
+          const rel = Math.abs(target - a) / denom;
+          if (rel < bestRel) bestRel = rel;
+        }
+        if (bestRel > GROUNDING_BLOCK_TOLERANCE) {
+          violations.push({
+            type: 'grounding',
+            severity: 'block',
+            field: 'steps',
+            index,
+            value: target,
+            relDist: Number(bestRel.toFixed(3)),
+          });
+        } else if (bestRel > GROUNDING_TOLERANCE) {
+          violations.push({
+            type: 'grounding',
+            severity: 'warn',
+            field: 'steps',
+            index,
+            value: target,
+            relDist: Number(bestRel.toFixed(3)),
+          });
+        }
+      }
+    });
+  }
 
   // ④ 术语黑名单 —— 警告
   const bannedHits = [];

@@ -5,6 +5,7 @@ import ScrapeRecord from '../models/ScrapeRecord.mjs';
 import User from '../models/User.mjs';
 import dayjs from 'dayjs';
 import * as wecomBot from './wecomBotService.mjs';
+import * as notifyChannels from './notifyChannels.mjs';
 import { ensureBaselineAlertRules } from './alertRuleDefaults.mjs';
 import { getPlanDefinition, getUserEntitlements } from './entitlements.mjs';
 import MonitorList from '../models/MonitorList.mjs';
@@ -54,6 +55,9 @@ function defaultPushDeps() {
   return {
     // B2：套餐权益读取（免费档强制私聊等）
     getPlanDefinition: (plan) => getPlanDefinition(plan),
+    // 企微通道暂停开关（2026-11-05 拍板）：生产默认实现读 admin.channels 后台配置；
+    // 后台停用 wecom_webhook → 群 webhook 跳过、告警退化为纯私聊（可随时恢复）。
+    isChannelEnabled: (code) => notifyChannels.isChannelEnabled(code),
     // 找该用户某酒店的群绑定(userId+hotelId 双键,防多用户同店互串),
     // 并解析出该绑定使用的集团机器人
     findActiveBindingByHotel: async (userId, hotelId) => {
@@ -124,9 +128,10 @@ function buildSingleAlertContent(rule, value, latest, prev, severity) {
     base,
     '',
     `💡 ${SEVERITY_HINT[severity]}。`,
+    // 2026-11-05：告警纯通知化——不再引导回复指令（未来无告警互动），改为 H5 查看引导
     rule?.actionSuggestion
       ? `💡 这么做：${rule.actionSuggestion}`
-      : `💡 这么做：直接回复「概览」看「${hotelName}」今天整体情况，或回「建议」拿调价参考`,
+      : `💡 具体数据与房型明细，到 H5「${hotelName}」详情页查看`,
   ].join('\n');
 }
 
@@ -263,7 +268,6 @@ async function pushViaAibot(user, rule, value, latest, prev, deps, bindingOverri
   if (!hasIdentity) return { success: false, skipped: 'no_private_identity' };
 
   const severity = ['low', 'medium', 'high'].includes(rule.severity) ? rule.severity : 'medium';
-  const botLabel = String(binding?.bot?.label || '').trim();
   const content = wecomBot.buildWecomAlertContent({
     type: resolveAlertType(rule.metric),
     severity,
@@ -271,17 +275,24 @@ async function pushViaAibot(user, rule, value, latest, prev, deps, bindingOverri
     detail: buildAlertDetailText(rule, value, latest, prev),
     actionUrl: `/hotel/${latest?.hotelId || ''}`,
   });
-  const groupContent = [content, '', botLabel
-    ? `需要与系统互动，请在群里 @「${botLabel}」后发送指令。`
-    : '需要与系统互动，请在群里 @群内智能机器人后发送指令。'].join('\n');
+  // 2026-11-05：告警纯通知化——群文案不再引导 @机器人 互动，只保留 H5 查看入口
+  const groupContent = [content, '', '💡 完整数据与房型明细，请到 H5 网页版查看。'].join('\n');
 
   let groupOk = false;
   let groupError = '';
-  if (binding?.webhookKey) {
+  // 企微通道暂停开关（2026-11-05 拍板）：后台关闭 wecom_webhook → 群 webhook 跳过，
+  // 告警退化为纯私聊（飞书单聊不受影响）；deps 未注入时视为启用（降级兼容）。
+  let channelGateOk = true;
+  if (typeof deps.isChannelEnabled === 'function') {
+    try { channelGateOk = (await deps.isChannelEnabled('wecom_webhook')) === true; } catch { channelGateOk = true; }
+  }
+  if (binding?.webhookKey && channelGateOk) {
     const sent = await deps.sendWecomBotText(binding.webhookKey, { content: groupContent });
     groupOk = sent?.success === true;
     groupError = groupOk ? '' : sent?.error || 'webhook 发送失败';
     await deps.recordBindingPushError?.(binding._id, groupError);
+  } else if (!channelGateOk) {
+    groupError = '企微群通道已在后台暂停';
   } else {
     groupError = '该门店未配置群 Webhook';
   }
@@ -550,7 +561,7 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
       if (isNew && rule.notifyMode !== 'silent') {
         Promise.resolve().then(() => pushAlertNotification(user, rule, value, pushLatest, myLatest))
           .then(async (res) => {
-            if (res?.success === true) await Alert.findByIdAndUpdate(created._id, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '' });
+            if (res?.success === true) await Alert.findByIdAndUpdate(created._id, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '', pushChannels: Array.isArray(res?.channels) ? res.channels : [] });
             else if (res?.skipped) await Alert.findByIdAndUpdate(created._id, { pushStatus: 'skipped', pushSkipped: res.skipped, pushError: '' });
           }).catch(async (err) => {
             await Alert.findByIdAndUpdate(created._id, { pushStatus: 'failed', pushError: String(err?.message || err).slice(0, 500) }).catch(() => {});
@@ -655,7 +666,7 @@ export async function checkCompareAlerts(userId, hotelId, latest) {
           .then(() => pushAlertNotification(user, rule, Number(value), pushLatest, myLatest))
           .then(async (res) => {
             if (res?.success === true) {
-              await Alert.findByIdAndUpdate(alertId, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '' });
+              await Alert.findByIdAndUpdate(alertId, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '', pushChannels: Array.isArray(res?.channels) ? res.channels : [] });
             } else if (res?.skipped) {
               await Alert.findByIdAndUpdate(alertId, { pushStatus: 'skipped', pushSkipped: res.skipped, pushError: '' });
             }
@@ -772,7 +783,7 @@ export async function checkAlerts(userId, hotelId, latest) {
         .then(() => pushAlertNotification(user, rule, Number(value), latest, prev))
         .then(async (res) => {
           if (res?.success === true) {
-            await Alert.findByIdAndUpdate(alertId, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '' });
+            await Alert.findByIdAndUpdate(alertId, { pushStatus: 'pushed', pushedAt: new Date(), pushError: '', pushChannels: Array.isArray(res?.channels) ? res.channels : [] });
           } else if (res?.skipped) {
             await Alert.findByIdAndUpdate(alertId, { pushStatus: 'skipped', pushSkipped: res.skipped, pushError: '' });
             console.log(`[alert] 跳过微信推送: ${res.skipped}`);
@@ -892,12 +903,20 @@ export async function archiveExpiredAlerts(options = {}) {
 
   const query = {
     status: { $in: ['pending', 'processing'] },
-    sentAt: { $lt: cutoff },
+    // 主口径：已发送过的按 sentAt 判老；防御：sentAt 缺失（从未推送成功）时用 createdAt 兜底，
+    // 避免这类告警永远归档不到（积压成永久未读）
+    $or: [
+      { sentAt: { $lt: cutoff } },
+      { sentAt: null, createdAt: { $lt: cutoff } },
+      { sentAt: { $exists: false }, createdAt: { $lt: cutoff } },
+    ],
   };
   if (userId) query.userId = userId;
 
   const res = await Alert.updateMany(query, {
-    $set: { status: 'expired' },
+    // 2026-11-05 A2：归档时同步标已读（纯通知语义）——
+    // 过期告警不该继续占未读红点（存量 3819 未读中 2535 条超 30 天，永不消）。
+    $set: { status: 'expired', isRead: true },
   });
 
   return res.modifiedCount || 0;

@@ -33,7 +33,7 @@ describe('提示词注册表', () => {
     assert.match(sys, /禁止凭空编造|禁止编造/);
     assert.match(sys, /去化|转化率|收益管理/);
     // 字数上限实质仍在（v2 起收进「输出四段论规范」章节，不再用「长度要求」字面标题）
-    assert.match(sys, /不超过\s*46\s*字|不超过 46 字/);
+    assert.match(sys, /不超过\s*70\s*字|不超过 70 字/);
     assert.match(sys, /actionData/);
   });
 
@@ -67,7 +67,7 @@ describe('提示词注册表', () => {
 
   it('护栏长度上限与提示词契约一致（避免两处漂移）', () => {
     const p = getPrompt(PROMPT_ADVICE_POINT);
-    assert.equal(p.lengthLimits.summary, 90);
-    assert.equal(p.lengthLimits.action, 240);
+    assert.equal(p.lengthLimits.summary, 110);
+    assert.equal(p.lengthLimits.action, 300);
   });
 });

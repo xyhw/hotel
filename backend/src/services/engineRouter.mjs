@@ -16,12 +16,23 @@ import { normalizeAiEngineConfig } from './aiEngineConfig.mjs';
 export function normalizeFallbackEngines(list) {
   if (!Array.isArray(list)) return [];
   return list
-    .map(item => ({
-      provider: String(item?.provider || 'openai-compatible').trim(),
-      baseUrl: String(item?.baseUrl || '').trim(),
-      apiKey: String(item?.apiKey || '').trim(),
-      model: String(item?.model || '').trim(),
-    }))
+    .map(item => {
+      const out = {
+        provider: String(item?.provider || 'openai-compatible').trim(),
+        baseUrl: String(item?.baseUrl || '').trim(),
+        apiKey: String(item?.apiKey || '').trim(),
+        model: String(item?.model || '').trim(),
+      };
+      // 2026-10-31：支持每个兜底引擎独立超时与输出上限。
+      // 动机：主模型可能是「慢但强」的重推理模型（单次 77~270s），而兜底模型
+      // 5~10s 就能出结果 —— 必须能「主引擎给长超时、兜底引擎快速失败切换」。
+      // 未配置时不注入，保持继承主配置，向后兼容旧配置。
+      const t = Number(item?.timeoutMs);
+      if (Number.isFinite(t) && t >= 1000) out.timeoutMs = Math.floor(t);
+      const m = Number(item?.maxTokens);
+      if (Number.isFinite(m) && m >= 1) out.maxTokens = Math.floor(m);
+      return out;
+    })
     .filter(e => e.baseUrl && e.apiKey && e.model);
 }
 
@@ -129,6 +140,9 @@ export function buildEngineAdapters(cfg, requestFn) {
         text: r?.text,
         provider: r?.provider,
         engineModel: engineCfg.model,
+        // 2026-10-31：透传 finish_reason/usage，供上层识别「推理耗尽预算、正文为空」
+        finishReason: r?.finishReason || '',
+        usage: r?.usage || null,
       };
     },
   });

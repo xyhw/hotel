@@ -33,6 +33,19 @@ export async function getMonitorDetail(
   return res.data
 }
 
+/**
+ * 实时分析（用户主动触发）：现场跑完整 LLM 引擎链，产出基于最新数据的建议。
+ * 与首屏 getMonitorDetail 的区别：首屏只读缓存/规则版（毫秒级），本接口会真的等 AI。
+ * 返回 meta 含 computedAt / dataSlot / dataSourceText / durationMs。
+ */
+export async function requestLiveAdvice(
+  hotelId: string,
+  scope: 'today' | 'yesterday' | '7d' | 'future7d' = 'today',
+) {
+  const res = await http.post(`/api/monitor/detail/${hotelId}/live-advice`, { scope })
+  return res.data
+}
+
 export async function getLatestJob(hotelId: string) {
   const res = await http.get(`/api/monitor/jobs/latest/${hotelId}`)
   return res.data.job
